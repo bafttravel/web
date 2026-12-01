@@ -208,8 +208,9 @@ test('administrative attachments use the shared library picker and never editabl
 test('file validation messages and sizes stay Spanish and match receipt limits', () => {
   assert.equal(fileSizeLabel(512), '512 B');
   assert.equal(fileSizeLabel(1024), '1 KB');
-  assert.equal(fileSizeLabel(RECEIPT_MAX_SIZE), '5 MB');
-  assert.match(fileRejectionLabel('file-too-large', RECEIPT_MAX_SIZE), /5 MB/);
+  assert.equal(RECEIPT_MAX_SIZE, 4 * 1024 * 1024);
+  assert.equal(fileSizeLabel(RECEIPT_MAX_SIZE), '4 MB');
+  assert.match(fileRejectionLabel('file-too-large', RECEIPT_MAX_SIZE), /4 MB/);
   assert.match(fileRejectionLabel('file-invalid-type'), /formato no está permitido/);
   assert.match(fileRejectionLabel('file-too-small'), /vacío/);
   assert.match(fileRejectionLabel('too-many-files', undefined, 3), /hasta 3 archivos/);

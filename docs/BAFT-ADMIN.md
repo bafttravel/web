@@ -36,7 +36,7 @@ Antes de publicar, revisar las reglas desplegadas de Firestore: estas cuatro col
 
 Requiere las credenciales Firebase Admin existentes (`FIREBASE_SERVICE_ACCOUNT` o variables equivalentes). No se agregan secretos al repositorio.
 
-Comprobantes: PDF/JPG/PNG hasta 5 MB, validación básica de firma, claves aleatorias y protección contra sobrescritura/eliminación desde los endpoints genéricos del proyecto. Se usa la infraestructura R2 existente. **El almacenamiento actual sirve URLs públicas a quien conozca el enlace**; para documentación contable sensible, configurar almacenamiento privado y descarga autenticada antes de uso productivo. No enviar comprobantes con secretos ni publicar sus enlaces.
+Comprobantes de pagos: PDF/JPG/PNG hasta 4 MB, validación básica de firma, claves aleatorias y protección contra sobrescritura/eliminación desde los endpoints genéricos del proyecto. Se usa la infraestructura R2 existente. **El almacenamiento actual sirve URLs públicas a quien conozca el enlace**; para documentación contable sensible, configurar almacenamiento privado y descarga autenticada antes de uso productivo. No enviar comprobantes con secretos ni publicar sus enlaces.
 
 ## Emails
 

@@ -27,6 +27,11 @@ test('reservation attachments reject unauthenticated multipart uploads', async (
   });
   expect(response.status()).toBe(401);
   expect(await response.json()).toEqual({ error: 'Autenticación inválida' });
+  const vendorResponse = await request.post('/api/vendor/reservas/test/adjuntos', {
+    multipart: { file: { name: 'test.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7') } },
+  });
+  expect(vendorResponse.status()).toBe(401);
+  expect(await vendorResponse.json()).toEqual({ error: 'Necesitás iniciar sesión.' });
 });
 
 test('reservation PDF preview does not return bytes without authentication', async ({ request }) => {

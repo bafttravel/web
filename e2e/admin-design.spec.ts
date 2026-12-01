@@ -98,6 +98,56 @@ test('complete reservation form has semantic typography on desktop and mobile', 
   }
 });
 
+test('manual reservations attach files after saving and retry only the failed files', async ({ page }, testInfo) => {
+  const reservationId = 'reserva-adjuntos-demo';
+  let creations = 0;
+  const attempts: string[] = [];
+  const genericUploads: string[] = [];
+  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [] } }));
+  await page.route('**/api/upload', async (route) => {
+    genericUploads.push(route.request().method());
+    await route.abort();
+  });
+  await page.route('**/api/admin/reservas', async (route) => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postDataJSON()).not.toHaveProperty('attachments');
+    creations++;
+    await route.fulfill({ json: { id: reservationId } });
+  });
+  await page.route(`**/api/admin/reservas/${reservationId}/adjuntos`, async (route) => {
+    expect(creations).toBe(1);
+    expect(route.request().headers().authorization).toBe('Bearer preview-test-token');
+    const filename = route.request().postData()?.match(/filename="([^"]+)"/)?.[1] ?? '';
+    attempts.push(filename);
+    const fail = filename === 'transferencia.pdf' && attempts.filter((name) => name === filename).length === 1;
+    await route.fulfill(fail ? { status: 502, json: { error: 'No se pudo subir el archivo.' } } : { json: { ok: true } });
+  });
+
+  await page.goto('/e2e/admin-design?screen=reservation-form');
+  await page.getByRole('textbox', { name: 'Nombre', exact: true }).fill('Nombre de prueba');
+  await page.getByRole('textbox', { name: 'Apellido', exact: true }).fill('Ejemplo');
+  const picker = page.getByRole('group', { name: 'Adjuntar comprobantes y archivos', exact: true }).locator('input[type="file"]');
+  await picker.setInputFiles(['seña.pdf', 'transferencia.pdf', 'borrar.pdf'].map((name) => ({
+    name, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7\nprueba'),
+  })));
+  await page.getByRole('button', { name: 'Quitar borrar.pdf', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Quitar seña.pdf', exact: true })).toBeVisible();
+  expect(creations).toBe(0);
+  expect(attempts).toEqual([]);
+
+  await page.getByRole('button', { name: 'Crear reserva', exact: true }).click();
+  await expect(page.getByText('Reserva creada', { exact: true })).toBeVisible();
+  await expect(page.getByText('transferencia.pdf:', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Crear reserva', exact: true })).toHaveCount(0);
+  await readyForScreenshot(page);
+  await page.screenshot({ path: testInfo.outputPath('reserva_creada_con_adjunto_pendiente.png') });
+  await page.getByRole('button', { name: 'Reintentar archivos pendientes', exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`created=${reservationId}$`));
+  expect(creations).toBe(1);
+  expect(attempts).toEqual(['seña.pdf', 'transferencia.pdf', 'transferencia.pdf']);
+  expect(genericUploads).toEqual([]);
+});
+
 test('complete manual editor keeps excursion dates, pickup time and one live summary together', async ({ page }, testInfo) => {
   await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [] } }));
   await page.setViewportSize({ width: 1440, height: 1100 });
@@ -471,7 +521,10 @@ test('payment receipts are files only with Spanish controls and no editable URL'
   const input = dialog.locator('input[type="file"]');
   await expect(input).toHaveCSS('display', 'none');
   await expect(dialog.getByRole('button', { name: 'Seleccionar archivo', exact: true })).toBeVisible();
-  await input.setInputFiles({ name: 'pago_proveedor.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\nComprobante de prueba') });
+  await expect(dialog.getByText('PDF, JPG o PNG · Hasta 4 MB por archivo', { exact: true })).toBeVisible();
+  const atLimit = Buffer.alloc(4 * 1024 * 1024, ' ');
+  atLimit.write('%PDF-1.4\nComprobante de prueba');
+  await input.setInputFiles({ name: 'pago_proveedor.pdf', mimeType: 'application/pdf', buffer: atLimit });
   await expect(dialog.getByText('pago_proveedor.pdf', { exact: true })).toBeVisible();
   await expect(dialog.getByText('Seleccionado en vista de prueba, sin subir', { exact: true })).toBeVisible();
   await readyForScreenshot(page);
@@ -487,8 +540,8 @@ test('dropzone validates formats and size, supports dragging, and shows progress
   const input = page.locator('input[type="file"][aria-label="Comprobante de prueba"]');
   await input.setInputFiles({ name: 'programa.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('invalid') });
   await expect(alert).toContainText('formato no está permitido');
-  await input.setInputFiles({ name: 'grande.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(5 * 1024 * 1024 + 1) });
-  await expect(alert).toContainText('máximo de 5 MB');
+  await input.setInputFiles({ name: 'grande.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(4 * 1024 * 1024 + 1) });
+  await expect(alert).toContainText('máximo de 4 MB');
   await input.setInputFiles({ name: 'vacio.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(0) });
   await expect(alert).toContainText('vacío');
   await expect(page.getByRole('button', { name: 'Completar prueba', exact: true })).toBeDisabled();

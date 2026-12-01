@@ -4,6 +4,7 @@ import ReservationAttachmentPreview from '@/components/admin/ReservationAttachme
 import AdminDatePicker from '@/components/admin/AdminDatePicker';
 import ReservationItineraryEditor from '@/components/admin/ReservationItineraryEditor';
 import { RESERVATION_ATTACHMENT_ACCEPT } from '@/lib/admin/files';
+import { attachReservationFile } from '@/lib/reservas/attachment-client';
 import { MAX_MULTIPART_FILE_BYTES } from '@/lib/utils/imageValidation';
 import { adminDateLabel, adminDateTimeLabel } from '@/lib/admin/dates';
 import ReservationOperationsPanel from '@/components/admin/ReservationOperationsPanel';
@@ -680,17 +681,11 @@ export default function ReservaDetailPage() {
     const token = await authed(); if (!token) throw new Error('Iniciá sesión para adjuntar archivos');
     setUploading(true);
     try {
-      for (const file of Array.from(files)) {
-        const body = new FormData();
-        body.set('file', file);
-        const response = await fetch(`/api/admin/reservas/${encodeURIComponent(reserva.id)}/adjuntos`, {
-          method: 'POST', headers: { Authorization: `Bearer ${token}` }, body,
-        }).catch(() => { throw new Error(`${file.name}: Se perdió la conexión. Podés reintentar sin duplicar el archivo.`); });
-        const result = await response.json().catch(() => null);
-        if (!response.ok || result?.ok !== true) {
-          const message = response.status === 413 ? 'El adjunto no puede superar 4 MB.' : result?.error || 'No se pudo adjuntar el archivo.';
-          const reference = result?.reference ? ` Referencia: ${result.reference}.` : '';
-          throw new Error(`${file.name}: ${message}${reference}`);
+      for (const file of files) {
+        try {
+          await attachReservationFile(`/api/admin/reservas/${encodeURIComponent(reserva.id)}/adjuntos`, token, file);
+        } catch (error) {
+          throw new Error(`${file.name}: ${error instanceof Error ? error.message : 'No se pudo adjuntar el archivo.'}`);
         }
       }
       toast.success(files.length === 1 ? 'Comprobante adjuntado' : 'Comprobantes adjuntados');

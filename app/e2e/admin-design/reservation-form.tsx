@@ -15,8 +15,10 @@ const packages: Paquete[] = [excursion, {
   salidas: ['2030-02-10', '2030-02-12'].map((fecha, i) => ({ id: `glaciers-${i}`, fecha, ciudadSalida: 'El Calafate', precio: 175000, moneda: 'ARS' })),
 }, { ...excursion, id: 'fixture-no-date', titulo: 'Servicio a coordinar', slug: 'fixture-no-date', salidas: [], addons: [] }];
 const loadAddonPackages = async () => packages;
+const getReservationToken = async () => 'preview-test-token';
 
 /** Real form and pricing engine, synthetic catalog. No real catalog reads or writes. */
 export default function ReservationFormPreview() {
-  return <AdminReservaForm paquetes={packages} loadAddonPackages={loadAddonPackages} loadManualHotels={loadManualReservationFixtureHotels} />;
+  return <AdminReservaForm paquetes={packages} loadAddonPackages={loadAddonPackages} loadManualHotels={loadManualReservationFixtureHotels}
+    getReservationToken={getReservationToken} successRedirect="/e2e/admin-design?screen=reservation-form&created=:id" />;
 }

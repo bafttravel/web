@@ -19,7 +19,7 @@ import { adminDateLabel } from '@/lib/admin/dates';
 import { paymentSections, paymentKindForView, paymentPartyKind, paymentLimit, paymentObligationVisible, hotelReceiptExplanation, parsePaymentView, type PaymentView, type PaymentEntryKind } from '@/lib/admin/payments';
 import AdminDatePicker from './AdminDatePicker';
 import AdminFilePicker from './AdminFilePicker';
-import { RECEIPT_ACCEPT, RECEIPT_MAX_SIZE } from '@/lib/admin/files';
+import { fileSizeLabel, RECEIPT_ACCEPT, RECEIPT_MAX_SIZE } from '@/lib/admin/files';
 import Link from 'next/link';
 
 export type FinanceData = Omit<ReturnType<typeof buildFinancialDashboard>, 'cash'> & {
@@ -175,12 +175,17 @@ export default function FinanceManager({ loader = loadFinancials, preview = fals
     if (preview) { setReceiptFile(file); return; }
     setBusy(true);
     try {
-      const body = new FormData(); body.set('file', file); const token = await getAuthInstance().currentUser?.getIdToken();
-      const response = await fetch('/api/admin/comprobantes', { method: 'POST', body, headers: { Authorization: `Bearer ${token}` } }); const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? 'No se pudo adjuntar');
-      if (typeof result.url !== 'string' || !result.url.startsWith('https://')) throw new Error('No se pudo adjuntar el comprobante');
+      const token = await getAuthInstance().currentUser?.getIdToken();
+      if (!token) throw new Error('Iniciá sesión para adjuntar el comprobante.');
+      const body = new FormData();
+      body.set('file', file);
+      const response = await fetch('/api/admin/comprobantes', { method: 'POST', body, headers: { Authorization: `Bearer ${token}` } });
+      const result = await response.json().catch(() => null);
+      if (response.status === 413) throw new Error(`El comprobante no puede superar ${fileSizeLabel(RECEIPT_MAX_SIZE)}.`);
+      if (!response.ok) throw new Error(result?.error ?? 'No se pudo adjuntar el comprobante.');
+      if (typeof result?.url !== 'string' || !result.url.startsWith('https://')) throw new Error('No se pudo adjuntar el comprobante.');
       setEntry((e) => ({ ...e, receiptUrl: result.url })); setReceiptFile(file); toast.success('Comprobante adjuntado');
-    } catch (e) { throw new Error(e instanceof Error ? e.message : 'No se pudo adjuntar'); } finally { setBusy(false); }
+    } finally { setBusy(false); }
   };
   const reverse = async (original: LedgerEntry) => {
     if (preview) { toast.info('Vista de prueba: no se anulan movimientos'); return; }

@@ -4,7 +4,9 @@ import AddonDisclosureButton from './AddonDisclosureButton';
 import { manualReservationPaymentFields } from '@/lib/admin/manual-reservation';
 import AdminDatePicker from './AdminDatePicker';
 import AdminFilePicker from './AdminFilePicker';
-import { RESERVATION_FILE_ACCEPT } from '@/lib/admin/files';
+import { RESERVATION_ATTACHMENT_ACCEPT } from '@/lib/admin/files';
+import { attachReservationFile } from '@/lib/reservas/attachment-client';
+import { MAX_MULTIPART_FILE_BYTES } from '@/lib/utils/imageValidation';
 import { adminDateLabel } from '@/lib/admin/dates';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -60,6 +62,7 @@ type Props = {
   hideStatus?: boolean;
   apiEndpoint?: string;
   successRedirect?: string;
+  getReservationToken?: () => Promise<string>;
   initialData?: {
     packageId?: string;
     date?: string;
@@ -132,15 +135,10 @@ function formatAmountCents(amount: number, currency: string): string {
   return `${value.toFixed(2)} ${currency}`;
 }
 
-type AttachmentPreview = {
-  id: string;
-  key: string;
-  url: string;
-  name: string;
-  type?: string;
-};
+type PendingAttachment = { file: File; error: string };
+type SavedReservation = { id: string; pending: PendingAttachment[] };
 
-export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllPaquetesAdmin, loadManualHotels = loadReservationHotels, hideReferral, hideVendorSelect, hideStatus, apiEndpoint, successRedirect, initialData }: Props) {
+export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllPaquetesAdmin, loadManualHotels = loadReservationHotels, hideReferral, hideVendorSelect, hideStatus, apiEndpoint, successRedirect, getReservationToken, initialData }: Props) {
   const creationRequestId = useRef(crypto.randomUUID());
   const [operations, setOperations] = useState<ReservationOperationsInput>({ ...EMPTY_RESERVATION_OPERATIONS });
   const [initialPaymentMethod, setInitialPaymentMethod] = useState('pending');
@@ -181,8 +179,10 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
     return DEFAULT_FORM_STATE;
   });
   const [submitting, setSubmitting] = useState(false);
-  const [attachments, setAttachments] = useState<AttachmentPreview[]>([]);
+  const [attachments, setAttachments] = useState<File[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [savedReservation, setSavedReservation] = useState<SavedReservation | null>(null);
+  const reservationsEndpoint = apiEndpoint || '/api/admin/reservas';
   const [vendorId, setVendorId] = useState<string>('');
   const [referralLinks, setReferralLinks] = useState<AdminVendorLink[]>([]);
   const [selectedReferralCode, setSelectedReferralCode] = useState<string>('');
@@ -480,62 +480,44 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
     return selectedSeatIds.map((id) => seatLabelById.get(id) || id).filter(Boolean);
   }, [selectedSeatIds, seatLabelById]);
 
-  const handleFileUpload = async (files: File[]) => {
-    if (!files?.length) return;
-    setUploadingFiles(true);
-    const uploaded: AttachmentPreview[] = [];
-    const failed: string[] = [];
-    for (const file of Array.from(files)) {
-      const formData = new FormData();
-      const key = `reservas/${crypto.randomUUID()}-${file.name}`;
-      formData.append('file', file);
-      formData.append('key', key);
+  const reservationHref = (id: string) => successRedirect?.replace(':id', id) ?? `/admin/ventas/${id}`;
+
+  async function sessionToken() {
+    const token = getReservationToken ? await getReservationToken() : await user?.getIdToken();
+    if (!token) throw new Error('Iniciá sesión para continuar.');
+    return token;
+  }
+
+  async function finishReservation(id: string, token: string, files: File[]) {
+    const pending: PendingAttachment[] = [];
+    const endpoint = `${reservationsEndpoint}/${encodeURIComponent(id)}/adjuntos`;
+    for (const file of files) {
       try {
-        const response = await fetch('/api/upload', {
-          method: 'POST',
-          body: formData,
-        });
-        if (!response.ok) {
-          const error = await response.json().catch(() => null);
-          toast.error('No se pudo subir el archivo', {
-            description: error?.error ?? 'Reintentá con otro archivo',
-          });
-          failed.push(file.name);
-          continue;
-        }
-        const data = await response.json();
-        uploaded.push({
-          id: crypto.randomUUID(),
-          key: data.key,
-          url: data.url,
-          name: file.name,
-          type: file.type,
-        });
+        await attachReservationFile(endpoint, token, file);
       } catch (error) {
-        console.error('[AdminReservaForm] Upload error:', error);
-        toast.error('Error subiendo archivo');
-        failed.push(file.name);
+        pending.push({ file, error: error instanceof Error ? error.message : 'No se pudo adjuntar el archivo.' });
       }
     }
-    setAttachments((prev) => [...prev, ...uploaded]);
-    setUploadingFiles(false);
-    if (failed.length) throw new Error(`No se pudieron adjuntar: ${failed.join(', ')}. Seleccioná nuevamente solo esos archivos.`);
-  };
-
-  const handleRemoveAttachment = async (attachment: AttachmentPreview) => {
-    try {
-      await fetch('/api/upload', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key: attachment.key }),
-      });
-    } catch (error) {
-      console.error('[AdminReservaForm] Error deleting blob:', error);
-      toast.error('No pudimos eliminar el archivo');
+    if (pending.length) {
+      setSavedReservation({ id, pending });
+      toast.warning('La reserva está creada, pero quedaron archivos pendientes.');
       return;
     }
-    setAttachments((prev) => prev.filter((item) => item.id !== attachment.id));
-  };
+    toast.success(files.length ? 'Reserva guardada con sus comprobantes' : 'Reserva creada exitosamente');
+    router.push(reservationHref(id));
+  }
+
+  async function retryAttachments() {
+    if (!savedReservation || uploadingFiles) return;
+    setUploadingFiles(true);
+    try {
+      await finishReservation(savedReservation.id, await sessionToken(), savedReservation.pending.map(({ file }) => file));
+    } catch {
+      toast.error('No se pudo validar la sesión. Volvé a iniciar sesión para reintentar.');
+    } finally {
+      setUploadingFiles(false);
+    }
+  }
 
   const sanitizedPassengerDetails = useMemo<ReservationTravelerDetails[]>(
     () =>
@@ -558,13 +540,13 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (uploadingFiles) { toast.info('Esperá a que terminen de subirse los archivos'); return; }
+    if (submitting || savedReservation) return;
     if (!selectedPaquete) {
       toast.error('Seleccioná un paquete antes de continuar');
       return;
     }
     if (!hideVendorSelect && dateOptions.length && !dateOptions.includes(date)) { toast.error('Seleccioná una salida de la excursión elegida'); return; }
-    if (!user) {
+    if (!user && !getReservationToken) {
       toast.error('Debes iniciar sesión para crear la reserva');
       return;
     }
@@ -579,8 +561,8 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
 
     setSubmitting(true);
     try {
-      const token = await user.getIdToken();
-      const response = await fetch(apiEndpoint || '/api/admin/reservas', {
+      const token = await sessionToken();
+      const response = await fetch(reservationsEndpoint, {
          method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -615,17 +597,6 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
               }
             : {}),
           ...(seatsEnabled ? { selectedSeats: selectedSeatLabels } : {}),
-          ...(attachments.length > 0
-            ? {
-                attachments: attachments.map((item) => ({
-                  key: item.key,
-                  url: item.url,
-                  name: item.name,
-                  type: item.type,
-                  uploadedBy: hideVendorSelect ? 'vendor' : 'admin',
-                })),
-              }
-            : {}),
           ...(vendorId ? { vendorId } : {}),
           ...(!hideReferral && (manualReferralCode.trim()
             ? { referralCode: manualReferralCode.trim() }
@@ -642,9 +613,9 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
       }
 
       const payload = await response.json();
+      if (typeof payload.id !== 'string' || !payload.id) throw new Error('No pudimos identificar la reserva. Reintentá el guardado.');
       if (payload.notificationWarning) toast.warning(payload.notificationWarning);
-      toast.success('Reserva creada exitosamente');
-      router.push(successRedirect ? successRedirect.replace(':id', payload.id) : `/admin/ventas/${payload.id}`);
+      await finishReservation(payload.id, token, attachments);
     } catch (error) {
       console.error('[AdminReservaForm] Error creando reserva:', error);
       toast.error(error instanceof Error && error.message ? error.message : 'No pudimos crear la reserva, revisá los datos e intentá otra vez');
@@ -655,6 +626,30 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
 
   const selectedSellerHotel = operationalHotels.find((hotel) => hotel.id === operations.sellerHotelId);
   const selectedPickupHotel = operationalHotels.find((hotel) => hotel.id === operations.pickupHotelId);
+
+  if (savedReservation) {
+    return (
+      <Card>
+        <CardHeader><CardTitle>Reserva creada</CardTitle></CardHeader>
+        <CardContent className="space-y-4">
+          <p role="status">Quedaron comprobantes pendientes. Podés reintentar la carga sin volver a crear la reserva.</p>
+          <ul className="list-disc space-y-1 pl-5">
+            {savedReservation.pending.map(({ file, error }, index) => (
+              <li key={`${file.name}-${index}`}><strong>{file.name}:</strong> {error}</li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" disabled={uploadingFiles} onClick={() => void retryAttachments()}>
+              {uploadingFiles ? 'Subiendo archivos…' : 'Reintentar archivos pendientes'}
+            </Button>
+            <Button type="button" variant="outline" disabled={uploadingFiles} onClick={() => router.push(reservationHref(savedReservation.id))}>
+              Abrir reserva sin los archivos pendientes
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
     <div className={!hideVendorSelect ? 'admin-reservation-page space-y-6' : 'space-y-6'}>
@@ -1230,38 +1225,27 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                 </div>
 
                 <div className="space-y-2">
-                  <AdminFilePicker label="Adjuntar comprobantes y archivos" description="PDF e imágenes" accept={RESERVATION_FILE_ACCEPT} multiple maxFiles={10} busy={uploadingFiles} disabled={submitting} onFilesSelected={handleFileUpload} processingLabel="Subiendo archivos…" successLabel="Archivos adjuntos a la reserva" showSelectedFiles={false} retryable={false} />
-                  {attachments.length > 0 ? (
-                    <div className="space-y-2 rounded-2xl border border-dashed border-gray-200 bg-white p-3">
-                      {attachments.map((attachment) => (
-                        <div
-                          key={attachment.id}
-                          className="flex items-center justify-between gap-3 rounded-lg bg-gray-50 p-3"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-semibold text-gray-900">{attachment.name}</p>
-                            <p className="text-xs text-gray-500">{attachment.type || 'Archivo adjunto'}</p>
-                          </div>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => handleRemoveAttachment(attachment)}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-xs text-gray-500">Aún no cargaste comprobantes.</p>
-                  )}
+                   <AdminFilePicker
+                     label="Adjuntar comprobantes y archivos"
+                     description="PDF, JPG, PNG o WebP. Se suben al crear la reserva."
+                     accept={RESERVATION_ATTACHMENT_ACCEPT}
+                     maxSize={MAX_MULTIPART_FILE_BYTES}
+                     multiple
+                     maxFiles={10}
+                     disabled={submitting}
+                     files={attachments}
+                     onFilesSelected={(files) => setAttachments((current) => [...current, ...files])}
+                     onRemove={(index) => setAttachments((current) => current.filter((_, i) => i !== index))}
+                     successLabel=""
+                     retryable={false}
+                   />
                 </div>
               </section>
 
               {hideVendorSelect && <div className="space-y-3">
                 <Button
                   type="submit"
-                  disabled={submitting || uploadingFiles}
+                   disabled={submitting}
                   className="group h-12 w-full rounded-full bg-neutral-900 text-[15px] font-semibold tracking-[-0.01em] text-white transition-all duration-300 hover:bg-neutral-700 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-40"
                 >
                   {submitting ? (
@@ -1371,8 +1355,8 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                 <p className="admin-eyebrow text-[10px] font-bold uppercase tracking-[0.14em] text-gray-400">Comprobantes</p>
                 {attachments.length > 0 ? (
                   <ul className="mt-0.5 space-y-0.5 text-sm text-gray-600">
-                    {attachments.map((attachment) => (
-                      <li key={attachment.id} className="truncate">
+                     {attachments.map((attachment, index) => (
+                       <li key={`${attachment.name}-${index}`} className="truncate">
                         {attachment.name}
                       </li>
                     ))}
@@ -1382,7 +1366,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                 )}
               </div>
             </div>
-            {!hideVendorSelect && <Button form="manual-reservation-form" type="submit" disabled={submitting || uploadingFiles} className="admin-create-reservation w-full">{submitting ? <><Loader2 className="h-4 w-4 animate-spin" />Guardando reserva</> : uploadingFiles ? 'Esperando archivos…' : 'Crear reserva'}</Button>}
+             {!hideVendorSelect && <Button form="manual-reservation-form" type="submit" disabled={submitting} className="admin-create-reservation w-full">{submitting ? <><Loader2 className="h-4 w-4 animate-spin" />Guardando reserva</> : 'Crear reserva'}</Button>}
           </CardContent>
         </Card>
         </aside>
