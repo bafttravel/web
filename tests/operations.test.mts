@@ -41,6 +41,50 @@ test('finance lists order by creation, preserving excursion and movement dates s
   assert.deepEqual(sortFinanceRecordsByCreation([legacy, early, late]), [late, early, legacy]);
 });
 
+test('liquidations and Dashboard use registered supplier costs without requiring cost confirmation', () => {
+  const d = data();
+  const valid = r();
+  valid.operations!.costsComplete = false;
+  const noCost = r();
+  noCost.id = 'no-cost';
+  noCost.operations!.costsComplete = false;
+  noCost.operations!.providers = [];
+  const legacyNoCost = r();
+  legacyNoCost.id = 'legacy-no-cost';
+  legacyNoCost.operations!.providers = [];
+  const zeroCost = r();
+  zeroCost.id = 'zero-cost';
+  zeroCost.operations!.providers[0].rule.value = 0;
+  const foreignCost = r();
+  foreignCost.id = 'foreign-cost';
+  foreignCost.operations!.providers[0].rule.currency = 'USD';
+  const unidentifiedCurrency = r();
+  unidentifiedCurrency.id = 'unknown-currency';
+  d.reservations = [valid, noCost, legacyNoCost, zeroCost, foreignCost, unidentifiedCurrency];
+  d.payments.push(p(1000, 'cash', { reservationId: unidentifiedCurrency.id, currency: '' }));
+
+  const rows = new Map(buildBaftravelLiquidation(d, 'ARS').reservations.map((row) => [row.reservationId, row]));
+  assert.equal(rows.get(valid.id)?.commission, 80000);
+  assert.equal(rows.get(valid.id)?.commissionReviewReason, null);
+  assert.equal(buildReport({ ...d, reservations: [valid] }, filters()).summary.margin, 70000);
+  assert.equal(rows.get(noCost.id)?.commission, null);
+  assert.equal(rows.get(noCost.id)?.commissionReviewReason, 'Sin costo de proveedor cargado');
+  assert.equal(rows.get(legacyNoCost.id)?.commissionReviewReason, 'Sin costo de proveedor cargado');
+  assert.equal(rows.get(zeroCost.id)?.commission, 100000);
+  assert.equal(rows.get(foreignCost.id)?.commission, null);
+  assert.equal(rows.get(foreignCost.id)?.commissionReviewReason, 'Costo de proveedor inválido o en otra moneda');
+  assert.equal(rows.get(unidentifiedCurrency.id)?.commission, null);
+  assert.equal(rows.get(unidentifiedCurrency.id)?.commissionReviewReason, 'Movimiento sin moneda válida');
+
+  const report = buildReport(d, filters());
+  assert.equal(report.summary.margin, null);
+  assert.equal(report.summary.missingProviderCosts, 2);
+  const details = report.sections.find((section) => section.title === 'Detalle de reservas')!.rows;
+  assert.equal(details[1]['Costo proveedores'], 'Sin costo de proveedor cargado');
+  assert.equal(details[1].Margen, null);
+  assert.equal(details[3]['Costo proveedores'], 0);
+});
+
 test('finance detail reconciles a reservation with reversals, two-sided offsets and passenger payments', () => {
   const d = data();
   const reservation = d.reservations[0];
@@ -263,7 +307,7 @@ test('installments do not duplicate commissions; provisional/missing data never 
   assert.equal(paid.commissionProvisional, false);
   assert.equal(reservationFinancials(r(), [p(40000)]).margin, null);
   assert.equal(reservationFinancials(r(), [p(100000, 'admin')]).margin, null);
-  const reservation = r(); reservation.operations!.costsComplete = false;
+  const reservation = r(); reservation.operations!.providers = [];
   assert.equal(reservationFinancials(reservation, [p(100000)]).margin, null);
 });
 test('extras are excluded from commissions, discounts and refunds reduce the base', () => {
@@ -325,6 +369,7 @@ test('hotel seller operations require an explicit commission method and package 
   assert.equal(reservationOperationsSchema.safeParse({ ...hotelReservation, commissionMethod: 'transfer' }).success, true);
   const legacy = packageOperationsSchema.parse({ hotels: [{ hotelId: 'h1', cash: null, bank: { type: 'percent', value: 12, currency: 'ARS' } }], providers: [], costsComplete: false });
   assert.deepEqual(legacy.hotels[0], { hotelId: 'h1', cash: null, deposit: { type: 'percent', value: 12, currency: 'ARS' }, creditCard: { type: 'percent', value: 12, currency: 'ARS' } });
+  assert.equal(packageOperationsSchema.safeParse({ hotels: [], providers: [] }).success, true);
 });
 test('Excel is a genuine workbook, preserves text as text and numeric money', async () => {
   const buffer = await excelWorkbook([{ title: 'Ventas', rows: [{ Nombre: '=HYPERLINK("https://invalid.test")', Importe: 12345, Margen: null }] }], { currency: 'ARS', from: '2026-11-01' });

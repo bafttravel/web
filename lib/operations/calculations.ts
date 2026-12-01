@@ -2,6 +2,11 @@ import type { CommissionPaymentMethod, CommissionRule, HotelCommissions, LedgerE
 import { currencyCode } from './currency.ts';
 import { reservationServiceExecuted } from '../reservas/business-status.ts';
 
+export const providerCostIssueLabels = {
+  missing: 'Sin costo de proveedor cargado',
+  invalid: 'Costo de proveedor inválido o en otra moneda',
+} as const;
+
 export function dateKey(value: unknown): string {
   if (!value) return '';
   if (typeof value === 'object') {
@@ -120,7 +125,9 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
     cardCommission = 0;
   }
   const providers = (r.operations?.providers ?? []).map((p) => ({ ...p, amount: ruleAmount(p.rule, base, r.people, currency) }));
-  const costComplete = !!r.operations?.costsComplete && providers.every((p) => p.amount !== null);
+  const providerCostIssue: keyof typeof providerCostIssueLabels | null = !providers.length
+    ? 'missing'
+    : providers.some((provider) => provider.amount === null) ? 'invalid' : null;
   const providerCost = cancelled && !serviceExecuted ? 0 : providers.reduce((s, p) => s + (p.amount ?? 0), 0);
   const vendorComplete = !r.referredBy || (!!currency && currencyCode(r.referredBy.commissionCurrency) === currency && Number.isSafeInteger(r.referredBy.commissionAmount) && r.referredBy.commissionAmount >= 0);
   const vendorCommission = cancelled ? 0 : vendorComplete ? (r.referredBy?.commissionAmount ?? 0) : 0;
@@ -143,8 +150,8 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const hotelReceiptReview = !commissionComplete || collectedByHotel > 0 && !cashCommissionComplete || unknownHotelPayments || unknownHotelPaymentsLedger || unknownHotelReceiptsLedger;
   return {
     gross: cancelled ? 0 : gross, base, netPaid, refunds, hotelCommission, vendorCommission, providerCost, providers, allocatedExpenses,
-    margin: !!currency && !unknownPayments && !unknownEntries && !cancelled && costComplete && commissionComplete && vendorComplete && (!r.operations?.sellerHotelId || netPaid >= gross) ? gross - hotelCommission - vendorCommission - providerCost - allocatedExpenses : null,
-    costComplete, commissionComplete, vendorComplete, moneyComplete: !!currency && !unknownPayments && !unknownEntries,
+    margin: !!currency && !unknownPayments && !unknownEntries && !cancelled && !providerCostIssue && commissionComplete && vendorComplete && (!r.operations?.sellerHotelId || netPaid >= gross) ? gross - hotelCommission - vendorCommission - providerCost - allocatedExpenses : null,
+    providerCostIssue, commissionComplete, vendorComplete, moneyComplete: !!currency && !unknownPayments && !unknownEntries,
     hotelPayable: Math.max(0, hotelCommission - hotelPaid - hotelCommissionRetained),
     hotelReceivable: Math.max(0, collectedByHotel - hotelCommissionRetained - hotelReceived),
     hotelPaidInMoney, hotelReceivedInMoney, hotelPayableOffset, hotelReceivableOffset,

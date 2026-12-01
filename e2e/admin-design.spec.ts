@@ -306,6 +306,7 @@ test('Dashboard unifies analysis and supports compact navigation, filters and ke
   await page.goto('/e2e/admin-design');
   await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
   await expect(page.getByLabel('Indicadores del período')).toBeVisible();
+  await expect(page.locator('.dash-metric').filter({ hasText: 'Margen operativo' })).toContainText('Sin costo de proveedor cargado: 1');
   await expect(page.getByText('Estadísticas y reportes', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('navigation', { name: 'Vistas del Dashboard' }).getByRole('button')).toHaveCount(5);
   await expect(page.locator('.dash-advanced')).toHaveCount(0);
@@ -432,6 +433,21 @@ test('payment detail opens from every tab and highlights the movement selected i
   await dialog.getByRole('button', { name: 'Cerrar' }).click();
   await expect(dialog).toBeHidden();
   await expect(search).toHaveValue('DEMO-1001');
+});
+
+test('liquidation calculates commission from registered costs and explains missing costs', async ({ page }) => {
+  await page.goto('/e2e/admin-design?screen=finance');
+  await page.getByRole('button', { name: 'Liquidaciones BAFT', exact: true }).click();
+  const search = page.getByRole('searchbox', { name: 'Buscar en la lista' });
+  const rows = page.getByRole('table').locator('tbody tr');
+  await search.fill('DEMO-1001');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first().getByRole('cell').nth(6)).toContainText('96.000,00');
+  await expect(rows.last().getByRole('cell').nth(6)).toHaveText('—');
+
+  await search.fill('DEMO-1031 costo de proveedor cargado');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first().getByRole('cell').nth(6)).toHaveText('Sin costo de proveedor cargado');
 });
 
 test('payment lists search live and liquidation keeps matching reservations together', async ({ page }) => {

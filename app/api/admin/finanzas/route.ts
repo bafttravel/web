@@ -181,7 +181,7 @@ export async function GET(request: Request) {
           return reservation.providers.map((provider, index) => [
             displayDate(reservation.date), `${reservation.customerName?.trim() || reservation.pax[0] || 'Sin informar'} x ${reservation.people}`, reservation.email, reservation.phone,
             reservation.excursion, provider.name, index === 0 ? major(reservation.total) : null,
-            salesChannelLabel(reservation.channel), index === 0 ? major(reservation.commission) : null,
+            salesChannelLabel(reservation.channel), index === 0 ? reservation.commissionReviewReason ?? major(reservation.commission) : null,
           ]);
         });
       }

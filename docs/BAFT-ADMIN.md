@@ -4,7 +4,7 @@
 
 - `/admin/hoteles`: catálogo, estado activo, contacto y comisiones por efectivo, depósito/transferencia y tarjeta.
 - `/admin/proveedores`: catálogo de proveedores. `/admin/prestadores` conserva compatibilidad mediante redirección.
-- Editor de excursiones: condiciones hoteleras heredadas o particulares; costos por pasajero, reserva o porcentaje; declaración explícita de costos completos.
+- Editor de excursiones: condiciones hoteleras heredadas o particulares y costos de proveedor por pasajero, reserva o porcentaje.
 - Alta manual de reservas: correo y fichas de pasajeros opcionales. El hotel de retiro aporta su dirección del catálogo si existe; se puede guardar sin dirección. El estado inicial se elige al crear. Con seña o Confirmada requieren un cobro real (parcial o total) con importe, medio y fecha, salvo una cortesía de total cero. Reservado sin pago y Cancelada no registran cobros.
 - Detalle de reservas: edición operativa y demográfica, vista previa para cambiar fecha y pasajeros, PDF del voucher y envío de un enlace de consulta. BAFT identifica la venta sin vendedor referido.
 - `/admin/pagos`: Pagos a proveedores, Pagos a hoteles, Pagos de hoteles a BAFT, Balance Hoteles y Liquidaciones BAFT. Los pagos, cobros e historiales se gestionan en su pestaña; las compensaciones del mismo hotel y moneda, desde Balance Hoteles. Liquidaciones BAFT muestra el informe de excursiones, proveedores y recaudación. Caja, cierres e historial general no se ofrecen; sus registros históricos se conservan sin alteraciones. `/admin/finanzas` redirige a `/admin/pagos`.
@@ -26,7 +26,7 @@ El cobrador se asigna automáticamente: venta directa de BAFT siempre cobra BAFT
 
 Los registros antiguos pueden tener monedas o comisiones incompletas. Una comisión de vendedor sin moneda no bloquea Dashboard: su comisión y margen quedan sin calcular. No se asigna ARS por defecto ni se modifican datos guardados. Reservas, cobros y movimientos sin moneda válida se excluyen de importes por moneda con una advertencia visible en Dashboard, Pagos y sus exportaciones. Los movimientos de moneda desconocida bloquean solo los saldos que podrían modificar: un cobro de pasajero incompleto no impide liquidar la comisión hotelera, calculada sobre la venta.
 
-Margen operativo no es ganancia contable neta. Se muestra sin calcular cuando faltan costos, clasificación de cobros o coherencia monetaria. Los filtros demográficos seleccionan reservas con al menos un pasajero coincidente: sus ventas corresponden a la reserva completa, pero los conteos demográficos incluyen solo pasajeros coincidentes. Nacionalidades y edades ausentes no se infieren.
+Margen operativo no es ganancia contable neta. Se calcula con los costos de proveedor registrados, las comisiones y los gastos asociados. Si no se registró ningún costo de proveedor, se indica «Sin costo de proveedor cargado» y no se supone costo cero. El margen también queda sin calcular si faltan otros datos necesarios, como la moneda de un movimiento. Los filtros demográficos seleccionan reservas con al menos un pasajero coincidente: sus ventas corresponden a la reserva completa, pero los conteos demográficos incluyen solo pasajeros coincidentes. Nacionalidades y edades ausentes no se infieren.
 
 ## Datos y permisos
 

@@ -26,6 +26,7 @@ export default function PackageOperationsEditor({ value, onChange }: { value: Pa
     </div>)}
      <Button type="button" variant="outline" onClick={() => onChange({ ...value, hotels: [...value.hotels, { hotelId: '', cash: null, deposit: null, creditCard: null }] })}>Agregar condición por hotel</Button>
     <h3 className="font-semibold">Proveedores y costos acordados</h3>
+     {!value.providers.length && <p className="text-sm text-gray-500">Sin costo de proveedor cargado.</p>}
     {value.providers.map((row, index) => <div key={row.providerId || index} className="space-y-3 border-b pb-4">
       <div className="flex gap-3">
         <AdminCatalogSelect label="Proveedor" className="flex-1" value={row.providerId}
@@ -37,6 +38,5 @@ export default function PackageOperationsEditor({ value, onChange }: { value: Pa
       <CommissionRuleEditor label="Costo del servicio" value={row.rule} onChange={(rule) => onChange({ ...value, providers: value.providers.map((r, i) => i === index ? { ...r, rule } : r) })} />
     </div>)}
     <Button type="button" variant="outline" onClick={() => onChange({ ...value, providers: [...value.providers, { providerId: '', rule: { ...EMPTY_RULE, type: 'per_person' } }] })}>Agregar proveedor</Button>
-    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={value.costsComplete} onChange={(e) => onChange({ ...value, costsComplete: e.target.checked })} />Confirmo que todos los costos operativos están cargados (permite calcular el margen).</label>
   </section>;
 }

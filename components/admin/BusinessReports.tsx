@@ -105,7 +105,9 @@ export default function BusinessReports({ loader = loadDashboard, preview = fals
       <section className="dash-metrics" aria-label="Indicadores del período">{[
         { label: 'Ventas netas', value: money(data.summary.sales), detail: data.previous?.changePercent !== null && data.previous?.changePercent !== undefined ? `${data.previous.changePercent >= 0 ? '+' : ''}${data.previous.changePercent.toFixed(1)}% vs. período anterior` : 'Sin período anterior comparable' },
         { label: 'Cobrado', value: money(data.summary.collected), detail: 'Cobros netos de devoluciones' },
-        { label: 'Margen operativo', value: money(data.summary.margin), detail: data.summary.margin === null ? 'Faltan datos para calcularlo' : 'Después de costos y comisiones' },
+        { label: 'Margen operativo', value: money(data.summary.margin), detail: data.summary.missingProviderCosts > 0
+          ? `Sin costo de proveedor cargado: ${data.summary.missingProviderCosts}`
+          : data.summary.margin === null ? 'Faltan datos para calcularlo' : 'Después de costos y comisiones' },
         { label: 'Pasajeros', value: data.summary.passengers.toLocaleString('es-AR'), detail: `${data.summary.reservations} reservas en el período` },
       ].map((m) => <div className="dash-metric" key={m.label}><p>{m.label}<span>{monetary(m.label) || m.label === 'Ventas netas' || m.label === 'Margen operativo' ? currency : ''}</span></p><strong>{m.value}</strong><small>{m.detail}</small></div>)}</section>
 

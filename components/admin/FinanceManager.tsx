@@ -270,7 +270,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
              <header><Money size={25} aria-hidden="true" /><h3>Recaudación BAFT</h3></header>
              <p><span>Importe comisión</span><strong>{money(liquidationSummary.commission)}</strong></p>
              <small>Venta menos costos registrados de proveedores.</small>
-             {liquidationSummary.commissionNeedsReview > 0 && <small className="admin-balance-review">{liquidationSummary.commissionNeedsReview} excursiones con comisión por revisar.</small>}
+              {liquidationSummary.commissionNeedsReview > 0 && <small className="admin-balance-review">Reservas sin importe calculado: {liquidationSummary.commissionNeedsReview}.</small>}
            </div>
            {liquidationChannels.map((channel) => {
              const style = channel.channel === 'whatsapp' ? 'whatsapp' : channel.channel === 'front' ? 'front' : 'other';
@@ -280,7 +280,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
                <p><span>Cantidad</span><strong>{channel.count}</strong></p>
                <p><span>Monto total</span><strong>{money(channel.total)}</strong></p>
                <p><span>Importe comisión</span><strong>{money(channel.commission)}</strong></p>
-               {channel.commissionNeedsReview > 0 && <small className="admin-balance-review">{channel.commissionNeedsReview} excursiones por revisar.</small>}
+                {channel.commissionNeedsReview > 0 && <small className="admin-balance-review">Reservas sin importe calculado: {channel.commissionNeedsReview}.</small>}
              </div>;
            })}
         </div> : view === 'balance' ? <div className="admin-finance-metrics admin-hotel-balance-metrics">
@@ -330,7 +330,9 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
               <td>{provider.name}</td>
               <td>{index === 0 ? money(reservation.total) : '—'}</td>
               <td>{salesChannelLabel(reservation.channel)}</td>
-               <td>{index > 0 ? '—' : reservation.commission === null ? <span className="admin-balance-review">Por revisar</span> : money(reservation.commission)}</td>
+                <td>{index > 0 ? '—' : reservation.commission === null
+                  ? <span className="admin-balance-review">{reservation.commissionReviewReason ?? 'Por revisar'}</span>
+                  : money(reservation.commission)}</td>
                <td>{viewDetail({ reservationId: reservation.reservationId }, `Ver detalle de la reserva ${reservation.reservationCode}`)}</td>
             </tr>))}
            </tbody></table>{!liquidationReservations.length && <p className="dash-empty">{search ? searchEmpty : 'No hay excursiones que coincidan con estos filtros.'}</p>}</div>

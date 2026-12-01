@@ -58,6 +58,9 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
       Reflect.deleteProperty(fixture.reservations[0], 'currency');
       Reflect.deleteProperty(fixture.payments[1], 'currency');
     }
+    if (screen === 'dashboard' && !legacy) {
+      fixture.reservations[0].operations!.providers = [];
+    }
     if (screen === 'finance') {
       const recentCreation = `${fixture.reservations[4].date}T23:59:00-03:00`;
       fixture.reservations[2].createdAt = recentCreation;
@@ -69,6 +72,8 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
       fixture.reservations[1].operations?.providers.push({
         providerId: 'fixture-p2', name: 'Guías de la Patagonia', rule: { type: 'per_booking', value: 10000, currency: 'ARS' },
       });
+      fixture.reservations[1].operations!.costsComplete = false;
+      fixture.reservations[31].operations!.providers = [];
     }
     return fixture;
   }, [legacy, screen]);

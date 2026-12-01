@@ -118,7 +118,7 @@ function FinanceDetailBody({ detail, movementId }: { detail: FinanceReservationD
     </section>}
     {reservation && !detail.archived && <section aria-labelledby="finance-detail-providers" className="space-y-3 border-t border-slate-200 pt-4">
       <h3 id="finance-detail-providers" className="text-base font-semibold text-slate-900">Proveedores</h3>
-      {detail.providerCostsIncomplete && <p className="text-sm text-amber-900">Hay costos de proveedores por revisar.</p>}
+      {detail.providerCostIssue && <p className="text-sm text-amber-900">{detail.providerCostIssue}.</p>}
       {providers.length ? <ul className="space-y-2">{providers.map((provider) => <li key={provider.id} className="space-y-2 rounded-xl border border-slate-200 p-3">
         <h4 className="font-semibold text-slate-900 [overflow-wrap:anywhere]">{provider.name}</h4>
         <DetailFields fields={[['Costo', amount(provider.cost)], ['Pagado', amount(provider.paid)], ['Saldo por pagar', amount(provider.payable)]]} />

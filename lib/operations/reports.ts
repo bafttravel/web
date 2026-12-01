@@ -1,4 +1,4 @@
-import { ageAt, ageBand, dateKey, isCashPayment, reservationFinancials, signedPayment, type BusinessReservation } from './calculations.ts';
+import { ageAt, ageBand, dateKey, isCashPayment, providerCostIssueLabels, reservationFinancials, signedPayment, type BusinessReservation } from './calculations.ts';
 import type { Counterparty, LedgerEntry, PaymentRecord } from './types';
 import { currencyCode, currencyIssues } from './currency.ts';
 import { directReservationSeller } from '../reservas/seller.ts';
@@ -105,13 +105,31 @@ export function buildReport(data: ReportData, filters: ReportFilters) {
     { title: 'Medios de pago (cobros netos)', rows: [...methods].map(([Método, Cobrado]) => ({ Método, Cobrado })) },
     { title: 'Pagos a proveedores (fecha de pago)', rows: [...providers.values()].sort((a, b) => b.Pagado - a.Pagado) },
     { title: 'Evolución mensual de ventas', rows: [...evolution.values()].sort((a, b) => a.Mes.localeCompare(b.Mes)) },
-    { title: 'Detalle de reservas', rows: facts.map(({ r, f }) => ({ 'Código de reserva': r.reservationCode || 'Sin código', Excursión: r.packageTitle ?? r.experienceTitle ?? '', Fecha: r.date, Estado: statuses.get(r.id) ?? '', Pasajeros: r.people, Venta: f.gross, Cobrado: f.netPaid, 'Costo proveedores': f.providerCost, 'Gastos asignados': f.allocatedExpenses, 'Comisión efectivo hotel': f.hotelCashCommission, 'Comisión depósito': f.hotelDepositCommission, 'Comisión TC': f.hotelCardCommission, 'Comisión hotel': f.hotelCommission, 'Comisión vendedor': f.vendorComplete ? f.vendorCommission : null, Margen: f.margin, 'Datos completos para calcular el margen': f.margin === null ? 'No' : 'Sí' })) },
+    { title: 'Detalle de reservas', rows: facts.map(({ r, f }) => ({
+      'Código de reserva': r.reservationCode || 'Sin código',
+      Excursión: r.packageTitle ?? r.experienceTitle ?? '',
+      Fecha: r.date,
+      Estado: statuses.get(r.id) ?? '',
+      Pasajeros: r.people,
+      Venta: f.gross,
+      Cobrado: f.netPaid,
+      'Costo proveedores': f.providerCostIssue ? providerCostIssueLabels[f.providerCostIssue] : f.providerCost,
+      'Gastos asignados': f.allocatedExpenses,
+      'Comisión efectivo hotel': f.hotelCashCommission,
+      'Comisión depósito': f.hotelDepositCommission,
+      'Comisión TC': f.hotelCardCommission,
+      'Comisión hotel': f.hotelCommission,
+      'Comisión vendedor': f.vendorComplete ? f.vendorCommission : null,
+      Margen: f.margin,
+      'Datos completos para calcular el margen': f.margin === null ? 'No' : 'Sí',
+    })) },
   ];
   const summary = {
     reservations: selected.length, passengers: matchingPeople.length,
     sales: facts.reduce((s, { f }) => s + f.gross, 0), collected: payments.reduce((s, p) => s + signedPayment(p), 0),
     margin: facts.some(({ f }) => f.margin === null) ? null : facts.reduce((s, { f }) => s + (f.margin ?? 0), 0),
     incompleteCosts: facts.filter(({ f }) => f.margin === null).length,
+    missingProviderCosts: facts.filter(({ f }) => f.providerCostIssue === 'missing').length,
     missingNationality: matchingPeople.filter((p) => p.nationality === 'Sin informar').length,
     missingAge: matchingPeople.filter((p) => p.age === null).length,
   };

@@ -3,7 +3,7 @@ import { paymentEntryLabels } from '../admin/payments.ts';
 import { referralStatus } from '../admin/referrals.ts';
 import { reservationBusinessStatus, reservationStatusLabels } from '../reservas/business-status.ts';
 import { computeVentaFinance, normalizeFinanceMovementType } from '../sales/finance.ts';
-import { collectorForPayment, commissionPaymentMethod, isCashPayment, reservationFinancials, type BusinessReservation } from './calculations.ts';
+import { collectorForPayment, commissionPaymentMethod, isCashPayment, providerCostIssueLabels, reservationFinancials, type BusinessReservation } from './calculations.ts';
 import { currencyCode } from './currency.ts';
 import { effectiveLedger, providerPaymentsTotal, sortFinanceRecordsByCreation } from './finance.ts';
 import type { LedgerEntry, PaymentRecord } from './types';
@@ -110,7 +110,7 @@ export function buildFinanceReservationDetail({
       pendingAmount: sale.pendingAmount, paidViaReservaFallback: sale.paidViaReservaFallback,
     } : null,
     providers,
-    providerCostsIncomplete: finance ? !finance.costComplete : false,
+    providerCostIssue: finance?.providerCostIssue ? providerCostIssueLabels[finance.providerCostIssue] : null,
     referral: reservation?.referredBy ? {
       name: reservation.referredBy.vendorName || 'Vendedor sin nombre',
       amount: finance?.vendorComplete === false ? null : finance?.vendorCommission ?? reservation.referredBy.commissionAmount,

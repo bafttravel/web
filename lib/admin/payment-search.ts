@@ -70,7 +70,7 @@ export function createPaymentSearch(query: string, currency: string) {
       return matches([
         row.date, adminDateLabel(row.date), row.reservationCode, row.customerName,
         ...row.pax, row.pax.length ? null : 'Sin informar', `${row.people} ${row.people === 1 ? 'pasajero' : 'pasajeros'}`,
-        row.excursion, salesChannelLabel(row.channel), ...row.providers.map((provider) => provider.name),
+        row.excursion, salesChannelLabel(row.channel), row.commissionReviewReason, ...row.providers.map((provider) => provider.name),
       ], [row.total, row.commission]);
     },
   };

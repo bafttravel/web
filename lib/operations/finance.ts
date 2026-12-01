@@ -1,4 +1,4 @@
-import { collectorForPayment, dateKey, reservationFinancials, signedPayment } from './calculations.ts';
+import { collectorForPayment, dateKey, providerCostIssueLabels, reservationFinancials, signedPayment } from './calculations.ts';
 import type { ReportData, ReportRow } from './reports';
 import type { LedgerEntry } from './types';
 import { currencyCode, currencyIssues } from './currency.ts';
@@ -96,6 +96,7 @@ export type BaftravelLiquidationData = {
     total: number;
     commission: number | null;
     commissionNeedsReview: boolean;
+    commissionReviewReason: string | null;
     providers: Array<{ id: string; name: string; amount: number | null }>;
   }>;
 };
@@ -131,7 +132,10 @@ export function buildBaftravelLiquidation(data: ReportData, currency: string): B
         name: provider.name || 'Proveedor sin nombre',
         amount: provider.amount,
       }));
-      const commissionNeedsReview = !finance.moneyComplete || !finance.costComplete;
+      const commissionReviewReason = [
+        finance.providerCostIssue ? providerCostIssueLabels[finance.providerCostIssue] : null,
+        finance.moneyComplete ? null : 'Movimiento sin moneda válida',
+      ].filter(Boolean).join(' · ') || null;
       const passengerNames = [
         reservation.customerName?.trim() ?? '',
         ...(reservation.passengerDetails ?? []).map((passenger) => `${passenger.firstName} ${passenger.lastName}`.trim()),
@@ -150,8 +154,9 @@ export function buildBaftravelLiquidation(data: ReportData, currency: string): B
         excursion: reservation.packageTitle ?? reservation.experienceTitle ?? 'Sin excursión',
         channel: reservation.operations?.channel ?? 'other',
         total: finance.gross,
-        commission: commissionNeedsReview ? null : finance.gross - finance.providerCost,
-        commissionNeedsReview,
+        commission: commissionReviewReason ? null : finance.gross - finance.providerCost,
+        commissionNeedsReview: !!commissionReviewReason,
+        commissionReviewReason,
         providers: providers.length ? providers : [{ id: '', name: 'Sin proveedor', amount: null }],
       };
     });

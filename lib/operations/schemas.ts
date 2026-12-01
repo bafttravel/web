@@ -11,7 +11,8 @@ export const commissionRuleSchema = z.object({
 export const packageOperationsSchema = z.object({
   hotels: z.array(z.object({ hotelId: z.string().min(1), cash: commissionRuleSchema.nullable(), deposit: commissionRuleSchema.nullable().optional(), creditCard: commissionRuleSchema.nullable().optional(), bank: commissionRuleSchema.nullable().optional() })).max(300),
   providers: z.array(z.object({ providerId: z.string().min(1), rule: commissionRuleSchema })).max(30),
-  costsComplete: z.boolean(),
+  // Retain legacy values; reports use the provider costs themselves.
+  costsComplete: z.boolean().default(false),
 }).superRefine((v, ctx) => {
   for (const key of ['hotels', 'providers'] as const) {
     const ids = v[key].map((r) => 'hotelId' in r ? r.hotelId : r.providerId);
