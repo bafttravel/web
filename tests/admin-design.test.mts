@@ -8,6 +8,17 @@ import { paymentSections, paymentKindForView, paymentPartyKind, paymentLimit, pa
 import { createPaymentSearch } from '../lib/admin/payment-search.ts';
 import { fileSizeLabel, fileRejectionLabel, RECEIPT_MAX_SIZE, RECEIPT_ACCEPT } from '../lib/admin/files.ts';
 import { salesChannels, salesChannelLabel } from '../lib/admin/sales-channels.ts';
+import { normalizeEmailSender } from '../lib/resend.ts';
+
+test('legacy email senders display BAFT without changing their address', () => {
+  const address = 'baft@baftravel.com';
+  for (const name of ['Baft', 'Baft Travel', 'Baftravel', 'BAFT']) {
+    assert.equal(normalizeEmailSender(`${name} <${address}>`), `BAFT <${address}>`);
+  }
+  assert.equal(normalizeEmailSender(`"Baft • Reservas" <${address}>`), `"BAFT • Reservas" <${address}>`);
+  assert.equal(normalizeEmailSender(address), address);
+  assert.equal(normalizeEmailSender(`Otro remitente <${address}>`), `Otro remitente <${address}>`);
+});
 
 test('a payment can be recorded before noon on the current Argentine date', () => {
   const morning = new Date('2026-12-01T12:00:00Z');
@@ -199,7 +210,7 @@ test('all administrative date and time controls use shared pickers, not native d
 });
 
 test('payments use the familiar five tasks and keep operations separate', () => {
-  assert.deepEqual(paymentSections.map((s) => s.label), ['Pagos a proveedores', 'Pagos a hoteles', 'Pagos de hoteles a Baftravel', 'Balance Hoteles', 'Liquidaciones Baftravel']);
+  assert.deepEqual(paymentSections.map((s) => s.label), ['Pagos a proveedores', 'Pagos a hoteles', 'Pagos de hoteles a BAFT', 'Balance Hoteles', 'Liquidaciones BAFT']);
   assert.equal(paymentKindForView('proveedores'), 'provider_payment');
   assert.equal(paymentPartyKind('proveedores'), 'provider');
   assert.equal(paymentKindForView('hoteles'), 'hotel_payment');

@@ -23,7 +23,7 @@ const financeTemplates: Record<FinanceExcelTemplate, { file: string; firstDataRo
   },
   balance: {
     file: 'BalancesHotelesBaftravel-07112026145954.xlsx', firstDataRow: 8, moneyColumns: [7, 8, 9],
-    headers: ['Hotel', 'Pasajeros', 'Adultos', 'Menores', 'Fecha de excursión', 'Excursión', 'A pagar por Baftravel', 'A cobrar por Baftravel', 'Saldo'],
+    headers: ['Hotel', 'Pasajeros', 'Adultos', 'Menores', 'Fecha de excursión', 'Excursión', 'A pagar por BAFT', 'A cobrar por BAFT', 'Saldo'],
   },
   liquidaciones: {
     file: 'LiquidacionesBaftravel-07112026150010.xlsx', firstDataRow: 5, moneyColumns: [7, 9],

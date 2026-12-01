@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { resend, getFromEmail, isResendConfigured } from '@/lib/resend';
+import { resend, getFromEmail, isResendConfigured, normalizeEmailSender } from '@/lib/resend';
 import { db } from '@/lib/firebase';
 import {
   Timestamp,
@@ -149,8 +149,6 @@ async function processEmailQueue(request: Request) {
     if (!locked) continue;
 
     processedIds.push(job.id);
-    const from = job.data.from ?? getFromEmail();
-
     try {
       let attachments: Array<{ filename: string; content: Buffer }> | undefined;
       if (!job.data.reservationId && job.data.type.startsWith('cliente_')) {
@@ -217,7 +215,7 @@ async function processEmailQueue(request: Request) {
         throw new Error('Job incompleto (to/subject/html)');
       }
       const { data, error } = await resend.emails.send({
-        from,
+        from: normalizeEmailSender(job.data.from ?? getFromEmail()),
         to: job.data.to,
         subject: job.data.subject,
         html: job.data.html,

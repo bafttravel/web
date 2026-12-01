@@ -102,8 +102,7 @@ export default function FinanceManager({ loader = loadFinancials, preview = fals
     return paymentObligationVisible(view, settled, o) && (!search || search.obligation(view, o));
   }) : [];
   const hotelBalanceRows = view === 'balance' ? filterHotelBalanceObligations(data?.obligations ?? [], { hotelId: party, excursion, from: departureFrom, to: departureTo, state: settled as 'pending' | 'settled' | 'all' })
-    .filter((row) => !search || search.obligation('balance', row))
-    .sort((a, b) => (a.date || '9999-99-99').localeCompare(b.date || '9999-99-99')) : [];
+    .filter((row) => !search || search.obligation('balance', row)) : [];
   const filteredHotelTotals = hotelBalanceTotals(hotelBalanceRows);
   const allPendingHotelTotals = hotelBalanceTotals(filterHotelBalanceObligations(data?.obligations ?? [], { state: 'pending' }));
   const hotelExcursions = [...new Set((data?.obligations ?? []).filter((o) => o.type === 'hotel').map((o) => o.excursion).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
@@ -186,8 +185,8 @@ export default function FinanceManager({ loader = loadFinancials, preview = fals
       const response = await fetch(`/api/admin/finanzas?${params}`, { headers: { Authorization: `Bearer ${token}` } });
       if (!response.ok) throw new Error('No se pudo generar Excel');
        const fileNames: Record<PaymentView, string> = {
-         proveedores: 'BAFT-Pagos-a-proveedores', hoteles: 'BAFT-Pagos-a-hoteles', 'cobros-hoteles': 'BAFT-Pagos-de-hoteles-a-Baftravel',
-         balance: 'BAFT-Balance-Hoteles', liquidaciones: 'BAFT-Liquidaciones-Baftravel',
+         proveedores: 'BAFT-Pagos-a-proveedores', hoteles: 'BAFT-Pagos-a-hoteles', 'cobros-hoteles': 'BAFT-Pagos-de-hoteles-a-BAFT',
+         balance: 'BAFT-Balance-Hoteles', liquidaciones: 'BAFT-Liquidaciones-BAFT',
        };
        const fileName = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/i)?.[1]
          ?? `${fileNames[view]}-${currency}-${Date.now()}.xlsx`;
@@ -253,7 +252,7 @@ export default function FinanceManager({ loader = loadFinancials, preview = fals
              <p><span>Monto total</span><strong>{money(liquidationSummary.total)}</strong></p>
            </div>
            <div className="admin-liquidation-revenue">
-             <header><Money size={25} aria-hidden="true" /><h3>Recaudación Baftravel</h3></header>
+             <header><Money size={25} aria-hidden="true" /><h3>Recaudación BAFT</h3></header>
              <p><span>Importe comisión</span><strong>{money(liquidationSummary.commission)}</strong></p>
              <small>Venta menos costos registrados de proveedores.</small>
              {liquidationSummary.commissionNeedsReview > 0 && <small className="admin-balance-review">{liquidationSummary.commissionNeedsReview} excursiones con comisión por revisar.</small>}
@@ -270,10 +269,10 @@ export default function FinanceManager({ loader = loadFinancials, preview = fals
              </div>;
            })}
         </div> : view === 'balance' ? <div className="admin-finance-metrics admin-hotel-balance-metrics">
-         <div><header><h3>Pendiente de pagar</h3><span>Baftravel → hoteles</span></header><p><span>Según filtros</span><strong>{money(filteredHotelTotals.payable)}</strong></p><p><span>Total pendiente</span><strong>{money(allPendingHotelTotals.payable)}</strong></p></div>
-         <div><header><h3>Pendiente de cobrar</h3><span>Hoteles → Baftravel</span></header><p><span>Según filtros</span><strong>{money(filteredHotelTotals.receivable)}</strong></p><p><span>Total pendiente</span><strong>{money(allPendingHotelTotals.receivable)}</strong></p></div>
+         <div><header><h3>Pendiente de pagar</h3><span>BAFT → hoteles</span></header><p><span>Según filtros</span><strong>{money(filteredHotelTotals.payable)}</strong></p><p><span>Total pendiente</span><strong>{money(allPendingHotelTotals.payable)}</strong></p></div>
+         <div><header><h3>Pendiente de cobrar</h3><span>Hoteles → BAFT</span></header><p><span>Según filtros</span><strong>{money(filteredHotelTotals.receivable)}</strong></p><p><span>Total pendiente</span><strong>{money(allPendingHotelTotals.receivable)}</strong></p></div>
          <div><header><h3>Balance</h3><span>A pagar − a cobrar</span></header><p><span>Según filtros</span><strong>{money(filteredHotelTotals.balance)}</strong></p><p><span>Balance total</span><strong>{money(allPendingHotelTotals.balance)}</strong></p></div>
-       </div> : <div className="admin-finance-metrics">{[['Baftravel debe a hoteles', data.totals.payable], ['Hoteles deben a Baftravel', data.totals.receivable], ['Por pagar a proveedores', data.totals.providers]].map(([label, value]) => <div key={label}><p>{label}<span>{currency}</span></p><strong>{money(Number(value))}</strong></div>)}</div>}
+       </div> : <div className="admin-finance-metrics">{[['BAFT debe a hoteles', data.totals.payable], ['Hoteles deben a BAFT', data.totals.receivable], ['Por pagar a proveedores', data.totals.providers]].map(([label, value]) => <div key={label}><p>{label}<span>{currency}</span></p><strong>{money(Number(value))}</strong></div>)}</div>}
       <header className="admin-payment-heading"><div><h2>{section?.label}</h2>{section && <p>{section.description}</p>}</div>
          {taskKind && section?.action && <Button disabled={busy || loading || view === 'cobros-hoteles' && !canReceiveHotelMoney} onClick={() => startNew(taskKind)}><Plus size={15} />{section.action}</Button>}
       </header>
@@ -289,7 +288,7 @@ export default function FinanceManager({ loader = loadFinancials, preview = fals
         </div>
         <div className="admin-payment-filter-actions">
           <label>Moneda<select aria-label="Moneda de pagos" disabled={busy || showForm} value={currency} onChange={(e) => { setCurrency(e.target.value); setParty(''); setData(null); }}>{['ARS', 'USD', 'BRL', 'EUR'].map((c) => <option key={c}>{c}</option>)}</select></label>
-          <Button variant="outline" disabled={preview || busy || loading || !data} onClick={() => void exportExcel()}><DownloadSimple size={14} />{({ proveedores: 'Exportar pagos a proveedores', hoteles: 'Exportar pagos a hoteles', 'cobros-hoteles': 'Exportar pagos de hoteles a Baftravel', balance: 'Exportar Balance Hoteles', liquidaciones: 'Exportar Liquidaciones Baftravel' } as Record<PaymentView, string>)[view]}</Button>
+          <Button variant="outline" disabled={preview || busy || loading || !data} onClick={() => void exportExcel()}><DownloadSimple size={14} />{({ proveedores: 'Exportar pagos a proveedores', hoteles: 'Exportar pagos a hoteles', 'cobros-hoteles': 'Exportar pagos de hoteles a BAFT', balance: 'Exportar Balance Hoteles', liquidaciones: 'Exportar Liquidaciones BAFT' } as Record<PaymentView, string>)[view]}</Button>
          </div>
          </div>
          <div className="admin-payment-search">
@@ -321,7 +320,7 @@ export default function FinanceManager({ loader = loadFinancials, preview = fals
            </tbody></table>{!liquidationReservations.length && <p className="dash-empty">{search ? searchEmpty : 'No hay excursiones que coincidan con estos filtros.'}</p>}</div>
         </>}
         {view === 'balance' && <>
-         <div className="admin-data-table admin-hotel-balance-table overflow-x-auto"><table><thead><tr>{['Hotel', 'Fecha de excursión', 'Excursión', 'Nombre pax', 'Cant. pax', 'Monto a pagar · Baftravel', 'Monto a cobrar · Baftravel', 'Saldo', 'Acciones'].map((h) => <th key={h}>{h}</th>)}</tr></thead><tbody>
+         <div className="admin-data-table admin-hotel-balance-table overflow-x-auto"><table><thead><tr>{['Hotel', 'Fecha de excursión', 'Excursión', 'Nombre pax', 'Cant. pax', 'Monto a pagar · BAFT', 'Monto a cobrar · BAFT', 'Saldo', 'Acciones'].map((h) => <th key={h}>{h}</th>)}</tr></thead><tbody>
            {hotelBalanceRows.map((row) => {
              const paymentNeedsReview = row.provisional;
              const receiptNeedsReview = row.receiptStatus === 'review';

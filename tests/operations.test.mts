@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ageAt, collectorForPayment, dateKey, reservationFinancials, ruleAmount, signedPayment, type BusinessReservation } from '../lib/operations/calculations.ts';
 import { buildReport, type ReportData, type ReportFilters } from '../lib/operations/reports.ts';
-import { buildFinancialDashboard } from '../lib/operations/finance.ts';
+import { buildBaftravelLiquidation, buildFinancialDashboard, filterHotelBalanceObligations, sortFinanceRecordsByCreation } from '../lib/operations/finance.ts';
 import { excelWorkbook, financeTemplateWorkbook } from '../lib/operations/excel.ts';
 import { commissionRuleSchema, packageOperationsSchema, reservationOperationsSchema } from '../lib/operations/schemas.ts';
 import { EMPTY_RESERVATION_OPERATIONS, type LedgerEntry, type PaymentRecord } from '../lib/operations/types.ts';
@@ -15,6 +15,30 @@ const p = (amount: number, method = 'cash', extra: Partial<PaymentRecord> = {}):
 const e = (kind: LedgerEntry['kind'], amount: number, extra: Partial<LedgerEntry> = {}): LedgerEntry => ({ id: crypto.randomUUID(), kind, reservationId: 'r1', counterpartyId: kind === 'provider_payment' ? 's1' : 'h1', amount, currency: 'ARS', method: 'transfer', note: 'Prueba', occurredAt: '2026-11-03T12:00:00-03:00', recordedBy: 'admin@example.test', receiptUrl: '', reversalOf: '', ...extra });
 const filters = (): ReportFilters => ({ from: '2026-11-01', to: '2026-11-30', dateBy: 'sale', currency: 'ARS', packageId: '', nationality: '', age: '', vendorId: '', hotelId: '', providerId: '', method: '', status: '', channel: '' });
 const data = (): ReportData => ({ reservations: [r()], payments: [p(100000)], ledger: [], counterparties: [], packages: [{ id: 'p1', titulo: 'Glaciares' }, { id: 'p2', titulo: 'Sin ventas', visible: true }] });
+
+test('finance lists order by creation, preserving excursion and movement dates separately', () => {
+  const d = data();
+  d.reservations = [
+    { ...r(), id: 'missing', date: '2026-12-01', createdAt: undefined },
+    { ...r(), id: 'earlier', date: '2026-12-15', createdAt: '2026-11-01' },
+    { ...r(), id: 'invalid', date: '2026-12-02', createdAt: '2026-11-31' },
+    { ...r(), id: 'recent', date: '2026-12-05', createdAt: { _seconds: Date.parse('2026-11-01T18:00:00Z') / 1000 } },
+  ];
+  const expected = ['recent', 'earlier', 'invalid', 'missing'];
+  const { obligations } = buildFinancialDashboard(d, 'ARS');
+  for (const type of ['hotel', 'provider']) {
+    assert.deepEqual(obligations.filter((row) => row.type === type).map((row) => row.reservationId), expected);
+  }
+  assert.deepEqual(filterHotelBalanceObligations(obligations, { from: '2026-12-03', state: 'all' }).map((row) => row.reservationId), expected.slice(0, 2));
+  const liquidation = buildBaftravelLiquidation(d, 'ARS').reservations;
+  assert.deepEqual(liquidation.map((row) => row.reservationId), expected);
+  assert.equal(liquidation[0].date, '2026-12-05');
+
+  const late = e('hotel_receipt', 100, { id: 'late', occurredAt: '2026-11-01T12:00:00-03:00', createdAt: { toDate: () => new Date('2026-11-03T17:00:00Z') } });
+  const early = e('hotel_receipt', 200, { id: 'early', occurredAt: '2026-11-02T12:00:00-03:00', createdAt: '2026-11-03T13:00:00-03:00' });
+  const legacy = e('hotel_receipt', 300, { id: 'legacy', occurredAt: '2026-11-03T12:00:00-03:00' });
+  assert.deepEqual(sortFinanceRecordsByCreation([legacy, early, late]), [late, early, legacy]);
+});
 
 test('finance Excel exports matching amounts and handles an empty search without template files', async () => {
   const workbook = new ExcelJS.Workbook();

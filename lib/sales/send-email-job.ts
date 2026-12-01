@@ -1,6 +1,6 @@
 import { Timestamp, doc, getDoc, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { getFromEmail, isResendConfigured, resend } from '@/lib/resend';
+import { getFromEmail, isResendConfigured, normalizeEmailSender, resend } from '@/lib/resend';
 import { buildEmailDeliveryState, emailDeliveryPathForJobType } from '@/lib/sales/email-jobs';
 import { currentReservationEmail } from '@/lib/operations/email-content';
 
@@ -83,7 +83,7 @@ export async function sendEmailJobNow(jobId: string): Promise<SendEmailJobResult
       return { ok: false, jobId, error: 'Job incompleto (to/subject/html)', status: 400 };
     }
     const { data, error } = await resend.emails.send({
-      from: String(job.from ?? getFromEmail()),
+      from: normalizeEmailSender(String(job.from ?? getFromEmail())),
       to: String(job.to),
       subject: String(job.subject),
       html: String(job.html),

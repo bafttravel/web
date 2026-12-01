@@ -1063,7 +1063,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         if (prior) {
           const sellerHotelId = String(current.data()?.operations?.sellerHotelId ?? '');
           const collectorPaid = prior.docs.map((d) => d.data() as PaymentRecord).filter((p) => collectorForPayment(sellerHotelId, p.method) === collector && String(p.currency ?? movementCurrency).toLowerCase() === movementCurrency).reduce((sum, p) => sum + signedPayment(p), 0);
-          if (movement.amount > collectorPaid) throw new Error(collector === 'hotel' ? 'El reintegro supera lo que recibió el hotel' : 'La devolución supera lo cobrado por Baftravel');
+          if (movement.amount > collectorPaid) throw new Error(collector === 'hotel' ? 'El reintegro supera lo que recibió el hotel' : 'La devolución supera lo cobrado por BAFT');
         }
         tx.create(ref.collection('payments').doc(paymentRef.id), { ...movementData, ...(collector ? { collectedBy: collector } : {}) });
         tx.update(ref, { financeVersion: (Number(current.data()?.financeVersion) || 0) + 1 });
@@ -1129,7 +1129,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
             .filter((entry) => collectorForPayment(sellerHotelId, entry.method) === collector && String(entry.currency ?? currency).toLowerCase() === currency)
             .reduce((sum, entry) => sum + signedPayment(entry), 0);
           if (correction.amount > alreadyCollected) {
-            throw new Error(collector === 'hotel' ? 'El reintegro supera lo que recibió el hotel.' : 'La devolución supera lo cobrado por Baftravel.');
+            throw new Error(collector === 'hotel' ? 'El reintegro supera lo que recibió el hotel.' : 'La devolución supera lo cobrado por BAFT.');
           }
         }
         let occurredAt = correction.occurredAt ? new Date(correction.occurredAt) : original.occurredAt ?? now.toDate();

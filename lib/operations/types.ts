@@ -83,6 +83,7 @@ export type LedgerEntry = {
   method: string;
   note: string;
   occurredAt: string;
+  createdAt?: unknown;
   recordedBy: string;
   receiptUrl: string;
   reversalOf: string;

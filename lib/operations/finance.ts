@@ -3,12 +3,23 @@ import type { ReportData, ReportRow } from './reports';
 import type { LedgerEntry } from './types';
 import { currencyCode, currencyIssues } from './currency.ts';
 import { hotelReceiptStatus, type HotelReceiptStatus } from '../admin/payments.ts';
+import { adminCreationTime } from '../admin/dates.ts';
+
+export function sortFinanceRecordsByCreation<T extends { id: string; createdAt?: unknown }>(records: readonly T[]): T[] {
+  return records
+    .map((record) => ({ record, time: adminCreationTime(record.createdAt) ?? Number.NEGATIVE_INFINITY }))
+    .sort((a, b) => a.time === b.time ? a.record.id.localeCompare(b.record.id) : b.time - a.time)
+    .map(({ record }) => record);
+}
 
 export function effectiveLedger(ledger: LedgerEntry[]) {
   return ledger.filter((e) => e.kind !== 'reversal' && !ledger.some((x) => x.reversalOf === e.id));
 }
 export function buildFinancialDashboard(data: ReportData, currency: string) {
-  const reservations = data.reservations.filter((r) => !!currencyCode(r.currency) && currencyCode(r.currency) === currency);
+  const reservations = sortFinanceRecordsByCreation(data.reservations.filter((r) => {
+    const code = currencyCode(r.currency);
+    return code && code === currency;
+  }));
   const obligations = reservations.flatMap((r) => {
     const f = reservationFinancials(r, data.payments, data.ledger);
     const rows: Array<{ id: string; reservationId: string; reservationCode: string; counterpartyId: string; name: string; type: 'hotel' | 'provider'; date: string; excursion: string; customer: string; people: number; payable: number; receivable: number; provisional: boolean; receiptStatus?: HotelReceiptStatus }> = [];
@@ -100,11 +111,10 @@ export function summarizeBaftravelLiquidation(reservations: Array<Omit<Baftravel
 }
 
 export function buildBaftravelLiquidation(data: ReportData, currency: string): BaftravelLiquidationData {
-  const reservations = data.reservations
-    .filter((reservation) => {
-      const code = currencyCode(reservation.currency);
-      return code === currency && reservation.status !== 'cancelled' && reservation.status !== 'pending';
-    })
+  const matchingReservations = data.reservations.filter((reservation) =>
+    currencyCode(reservation.currency) === currency && reservation.status !== 'cancelled' && reservation.status !== 'pending',
+  );
+  const reservations = sortFinanceRecordsByCreation(matchingReservations)
     .map((reservation) => {
       const finance = reservationFinancials(reservation, data.payments, data.ledger);
       const providers = finance.providers.map((provider) => ({
@@ -135,8 +145,7 @@ export function buildBaftravelLiquidation(data: ReportData, currency: string): B
         commissionNeedsReview,
         providers: providers.length ? providers : [{ id: '', name: 'Sin proveedor', amount: null }],
       };
-    })
-    .sort((a, b) => a.date.localeCompare(b.date) || a.reservationCode.localeCompare(b.reservationCode));
+    });
 
   return { reservations };
 }

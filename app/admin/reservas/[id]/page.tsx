@@ -804,7 +804,7 @@ export default function ReservaDetailPage() {
                       {paymentRows.map((p) => {
                         const t = movementOf(p);
                         const neg = t === 'discount' || t === 'refund';
-                        const collector = collectorForPayment(reserva.operations?.sellerHotelId ?? '', p.method) === 'hotel' ? reserva.operations?.sellerHotelName || 'el hotel' : 'Baftravel';
+                        const collector = collectorForPayment(reserva.operations?.sellerHotelId ?? '', p.method) === 'hotel' ? reserva.operations?.sellerHotelName || 'el hotel' : 'BAFT';
                         return (
                           <li key={p.id} className="flex items-center justify-between gap-3 px-3.5 py-3">
                             <div className="min-w-0">
@@ -847,7 +847,7 @@ export default function ReservaDetailPage() {
                           </SelectContent>
                         </Select>
                       </div>
-                      {['payment', 'refund'].includes(form.movementType) && <p className="self-center text-sm text-slate-600">{form.movementType === 'refund' ? 'Reintegro a cargo de: ' : 'Recibe: '}<strong>{collectorForPayment(reserva.operations?.sellerHotelId ?? '', form.method) === 'hotel' ? reserva.operations?.sellerHotelName || 'el hotel' : 'Baftravel'}</strong></p>}
+                      {['payment', 'refund'].includes(form.movementType) && <p className="self-center text-sm text-slate-600">{form.movementType === 'refund' ? 'Reintegro a cargo de: ' : 'Recibe: '}<strong>{collectorForPayment(reserva.operations?.sellerHotelId ?? '', form.method) === 'hotel' ? reserva.operations?.sellerHotelName || 'el hotel' : 'BAFT'}</strong></p>}
                       <div className="space-y-1">
                         <Label>Monto</Label>
                         <Input value={form.amount} onChange={(e) => setForm((c) => ({ ...c, amount: e.target.value }))} placeholder="0,00" inputMode="decimal" disabled={savingChanges} />

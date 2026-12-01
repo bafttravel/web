@@ -4,7 +4,7 @@ import { guardAdmin } from '@/lib/vendor-admin';
 import { readOperationsData } from '@/lib/operations/server';
 import { currencySchema } from '@/lib/operations/schemas';
 import { financeEntrySchema } from '@/lib/operations/payment-schemas';
-import { buildBaftravelLiquidation, buildFinancialDashboard, effectiveLedger, filterHotelBalanceObligations, hotelBalanceTotals } from '@/lib/operations/finance';
+import { buildBaftravelLiquidation, buildFinancialDashboard, effectiveLedger, filterHotelBalanceObligations, hotelBalanceTotals, sortFinanceRecordsByCreation } from '@/lib/operations/finance';
 import { ageAt, dateKey, reservationFinancials, type BusinessReservation } from '@/lib/operations/calculations';
 import type { LedgerEntry, PaymentRecord } from '@/lib/operations/types';
 import { financeTemplateWorkbook, type FinanceExcelRow, type FinanceExcelTemplate } from '@/lib/operations/excel';
@@ -23,6 +23,7 @@ export async function GET(request: Request) {
   try {
     const data = await readOperationsData(guard.db); const dashboard = buildFinancialDashboard(data, currency.data);
     const baftravelLiquidation = buildBaftravelLiquidation(data, currency.data);
+    const ledgerByCreation = sortFinanceRecordsByCreation(data.ledger.filter((entry) => currencyCode(entry.currency) === currency.data));
     if (url.searchParams.get('format') === 'xlsx') {
       const view = parsePaymentView(url.searchParams.get('seccion'));
       const party = url.searchParams.get('party') || '';
@@ -49,8 +50,8 @@ export async function GET(request: Request) {
       const reversals = new Map(data.ledger.filter((entry) => entry.reversalOf).map((entry) => [entry.reversalOf, entry]));
       const partyNames = new Map(data.counterparties.map(({ id, name }) => [id, name]));
       const historyKind = mode === 'history' ? paymentKindForView(view) : null;
-      const matchingHistory = historyKind ? data.ledger.filter((entry) => {
-        if (entry.kind !== historyKind || currencyCode(entry.currency) !== currency.data || (party && entry.counterpartyId !== party)) return false;
+      const matchingHistory = historyKind ? ledgerByCreation.filter((entry) => {
+        if (entry.kind !== historyKind || (party && entry.counterpartyId !== party)) return false;
         if (!search) return true;
         const reservation = reservationById.get(entry.reservationId);
         const reservationName = reservation && currencyCode(reservation.currency) === currency.data ? paymentReservationLabel(reservation) : undefined;
@@ -190,15 +191,15 @@ export async function GET(request: Request) {
         : 'Todos los períodos';
       const buffer = await financeTemplateWorkbook(template, rows, { period, currency: currency.data, balanceTotals });
       const fileNames: Record<FinanceExcelTemplate, string> = {
-        proveedores: 'BAFT-Pagos-a-proveedores', hoteles: 'BAFT-Pagos-a-hoteles', 'cobros-hoteles': 'BAFT-Pagos-de-hoteles-a-Baftravel',
-        balance: 'BAFT-Balance-Hoteles', liquidaciones: 'BAFT-Liquidaciones-Baftravel',
+        proveedores: 'BAFT-Pagos-a-proveedores', hoteles: 'BAFT-Pagos-a-hoteles', 'cobros-hoteles': 'BAFT-Pagos-de-hoteles-a-BAFT',
+        balance: 'BAFT-Balance-Hoteles', liquidaciones: 'BAFT-Liquidaciones-BAFT',
       };
       const fileName = `${fileNames[template]}-${currency.data}-${Date.now()}.xlsx`;
       return new Response(new Uint8Array(buffer), { headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="${fileName}"`, 'Cache-Control': 'private, no-store' } });
     }
     const historyKinds = new Set<LedgerEntry['kind']>(['hotel_payment', 'hotel_receipt', 'provider_payment', 'offset']);
-    const historyIds = new Set(data.ledger.filter((e) => currencyCode(e.currency) === currency.data && historyKinds.has(e.kind)).map((e) => e.id));
-    const ledger = data.ledger.filter((e) => currencyCode(e.currency) === currency.data && (historyKinds.has(e.kind) || e.kind === 'reversal' && historyIds.has(e.reversalOf)));
+    const historyIds = new Set(ledgerByCreation.filter((e) => historyKinds.has(e.kind)).map((e) => e.id));
+    const ledger = ledgerByCreation.filter((e) => historyKinds.has(e.kind) || e.kind === 'reversal' && historyIds.has(e.reversalOf));
     const baftravelLiquidationForUi = { reservations: baftravelLiquidation.reservations.map(({ email: _email, phone: _phone, ...reservation }) => reservation) };
     return NextResponse.json({ obligations: dashboard.obligations, balances: dashboard.balances, currencyIssues: dashboard.currencyIssues, totals: dashboard.totals, baftravelLiquidation: baftravelLiquidationForUi, currency: currency.data, reservations: data.reservations.filter((r) => currencyCode(r.currency) === currency.data).map((r) => ({ id: r.id, name: paymentReservationLabel(r), hotelId: r.operations?.sellerHotelId ?? '' })), counterparties: data.counterparties.map((p) => ({ id: p.id, name: p.name, kind: p.kind })), ledger }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (e) { console.error('[finanzas]', e); return NextResponse.json({ error: 'No se pudieron calcular las finanzas; no se muestran totales parciales' }, { status: 500 }); }
@@ -231,7 +232,7 @@ export async function POST(request: Request) {
       const pairedEntries = pairedRef ? await tx.get(guard.db.collection('operationsLedger').where('reservationId', '==', input.pairedReservationId)) : null;
       if (input.reservationId && !reservation?.exists) throw new Error('La reserva no existe');
       if (input.counterpartyId && !party?.exists) throw new Error('No encontramos el hotel o proveedor seleccionado');
-      if (input.kind === 'hotel_receipt' && input.method !== 'cash') throw new Error('La entrega del hotel a Baftravel se registra en efectivo');
+      if (input.kind === 'hotel_receipt' && input.method !== 'cash') throw new Error('La entrega del hotel a BAFT se registra en efectivo');
       if (input.kind === 'reversal') {
         if (!original?.exists || original.data()?.kind === 'reversal' || reversed?.size) throw new Error('Movimiento inexistente o ya revertido');
         const o = original.data()!;

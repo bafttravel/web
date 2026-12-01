@@ -2,10 +2,10 @@ import type { LedgerEntry } from '../operations/types';
 
 export const paymentSections = [
   { id: 'proveedores', label: 'Pagos a proveedores', description: 'Servicios pendientes de pago y pagos realizados.', kind: 'provider_payment', action: 'Registrar pago a proveedor' },
-  { id: 'hoteles', label: 'Pagos a hoteles', description: 'Comisiones que Baftravel debe pagar a los hoteles.', kind: 'hotel_payment', action: 'Registrar pago a hotel' },
-  { id: 'cobros-hoteles', label: 'Pagos de hoteles a Baftravel', description: 'Dinero de reservas que los hoteles deben entregar a Baftravel.', kind: 'hotel_receipt', action: 'Registrar recepción del hotel' },
-  { id: 'balance', label: 'Balance Hoteles', description: 'Pendientes de pago y cobro entre Baftravel y cada hotel.', kind: null, action: null },
-  { id: 'liquidaciones', label: 'Liquidaciones Baftravel', description: 'Consultá las excursiones, sus proveedores y la recaudación por canal.', kind: null, action: null },
+  { id: 'hoteles', label: 'Pagos a hoteles', description: 'Comisiones que BAFT debe pagar a los hoteles.', kind: 'hotel_payment', action: 'Registrar pago a hotel' },
+  { id: 'cobros-hoteles', label: 'Pagos de hoteles a BAFT', description: 'Dinero de reservas que los hoteles deben entregar a BAFT.', kind: 'hotel_receipt', action: 'Registrar recepción del hotel' },
+  { id: 'balance', label: 'Balance Hoteles', description: 'Pendientes de pago y cobro entre BAFT y cada hotel.', kind: null, action: null },
+  { id: 'liquidaciones', label: 'Liquidaciones BAFT', description: 'Consultá las excursiones, sus proveedores y la recaudación por canal.', kind: null, action: null },
 ] as const;
 
 export type PaymentView = typeof paymentSections[number]['id'];
@@ -14,7 +14,7 @@ export type HotelReceiptStatus = 'receivable' | 'settled' | 'not_collected' | 'r
 
 export const paymentEntryLabels: Record<PaymentEntryKind, string> = {
   hotel_payment: 'Pago a hotel',
-  hotel_receipt: 'Pago de hotel a Baftravel',
+  hotel_receipt: 'Pago de hotel a BAFT',
   provider_payment: 'Pago a proveedor',
   offset: 'Compensación con hotel',
   reversal: 'Anulación de movimiento',

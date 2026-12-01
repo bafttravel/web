@@ -1,4 +1,5 @@
 import rawConfig from '@/site-config.json';
+import { normalizeBrandName } from './branding';
 
 export type SiteToken = 'siteName' | 'siteDescription' | 'logoTitleText';
 
@@ -537,16 +538,14 @@ const DEFAULT_SITE_CONFIG: SiteConfig = {
 };
 
 function normalizeSiteConfig(input: SiteConfig): SiteConfig {
-  const rawSiteName = ensureString(input.branding?.siteName, DEFAULT_SITE_CONFIG.branding.siteName);
-  const siteName = rawSiteName.trim().toLowerCase() === 'baft' ? 'BAFT' : rawSiteName;
+  const siteName = normalizeBrandName(ensureString(input.branding?.siteName, DEFAULT_SITE_CONFIG.branding.siteName));
   const siteDescription = ensureString(input.branding?.siteDescription, DEFAULT_SITE_CONFIG.branding.siteDescription);
   const siteUrlDefault = ensureAbsoluteUrl(input.branding?.siteUrlDefault, DEFAULT_SITE_CONFIG.branding.siteUrlDefault);
 
-  const rawLogoTitleText = ensureString(
+  const logoTitleText = normalizeBrandName(ensureString(
     input.branding?.logo?.titleText,
     ensureString(siteName, DEFAULT_SITE_CONFIG.branding.logo.titleText)
-  );
-  const logoTitleText = rawLogoTitleText.trim().toLowerCase() === 'baft' ? 'BAFT' : rawLogoTitleText;
+  ));
 
   return {
     branding: {

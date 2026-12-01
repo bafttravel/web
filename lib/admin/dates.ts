@@ -37,6 +37,13 @@ function instant(value: unknown): Date | undefined {
   } catch { return undefined; }
 }
 
+export function adminCreationTime(value: unknown): number | undefined {
+  const date = instant(value);
+  if (date) return date.getTime();
+  if (dateOnly(value)) return Date.parse(`${value}T00:00:00-03:00`);
+  return undefined;
+}
+
 export function resolveAdminMovementDate(day: string, now = new Date(), previous?: unknown): { date: Date } | { error: string } {
   if (!dateOnly(day)) return { error: 'Ingresá una fecha válida para el movimiento' };
   const today = argentinaDateKey(now);

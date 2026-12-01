@@ -1,4 +1,4 @@
-# BAFT Travel
+# BAFT
 
 Aplicación web de BAFT para publicar experiencias turísticas, gestionar reservas y centralizar operaciones comerciales y administrativas.
 

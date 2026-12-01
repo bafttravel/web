@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { guardAdmin } from '@/lib/vendor-admin';
+import { sortFinanceRecordsByCreation } from '@/lib/operations/finance';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
 
 export const runtime = 'nodejs';
@@ -24,8 +25,8 @@ export async function GET(request: Request) {
         return {
           id: archive.id,
           ...archive.data(),
-          payments: payments.docs.map((payment) => ({ ...payment.data(), id: payment.id })),
-          ledger: ledger.docs.map((entry) => ({ ...entry.data(), id: entry.id })),
+          payments: sortFinanceRecordsByCreation(payments.docs.map((payment) => ({ ...payment.data(), id: payment.id }))),
+          ledger: sortFinanceRecordsByCreation(ledger.docs.map((entry) => ({ ...entry.data(), id: entry.id }))),
         };
       }));
       rows.push(...page);

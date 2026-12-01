@@ -1354,7 +1354,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                 <p className="mt-0.5 text-sm font-semibold text-gray-900">{peopleTotal}</p>
               </div>
               {!hideVendorSelect && <>
-                <div className="px-4 py-2.5"><p className="admin-eyebrow">Venta</p><p>{operations.sellerHotelId ? selectedSellerHotel?.name || 'Hotel por seleccionar' : 'Baftravel'} · {salesChannelLabel(operations.channel)}</p></div>
+                <div className="px-4 py-2.5"><p className="admin-eyebrow">Venta</p><p>{operations.sellerHotelId ? selectedSellerHotel?.name || 'Hotel por seleccionar' : 'BAFT'} · {salesChannelLabel(operations.channel)}</p></div>
                 <div className="px-4 py-2.5"><p className="admin-eyebrow">Retiro</p><p>{selectedPickupHotel?.name || operations.pickupAddress || 'Punto a confirmar'}</p><p className="admin-caption">{operations.pickupTime || 'Horario a confirmar'}</p></div>
               </>}
             </div>
