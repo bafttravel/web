@@ -295,8 +295,19 @@ test('payments show the familiar five tasks and focused dialogs', async ({ page 
   await expect(page.getByRole('dialog').getByRole('combobox', { name: 'Concepto del movimiento', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
   await page.getByRole('button', { name: 'Liquidaciones Baftravel', exact: true }).click();
-  await expect(page.locator('tbody').getByText(/DEMO-1000/).first()).toBeVisible();
-  await expect(page.locator('tbody')).not.toContainText('fixture-r');
+  const liquidation = page.getByRole('table');
+  await expect(liquidation).toHaveCount(1);
+  await expect(liquidation.getByRole('columnheader', { name: 'Importe Comisión', exact: true })).toBeVisible();
+  await expect(liquidation.getByText(/DEMO-1000/).first()).toBeVisible();
+  await expect(liquidation).not.toContainText('fixture-r');
+  await expect(page.getByText('Gestión de saldos de hoteles', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('combobox', { name: 'Estado de saldos' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Exportar Liquidaciones Baftravel', exact: true })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Hotel', exact: true }).selectOption('fixture-h1');
+  await page.getByRole('combobox', { name: 'Excursión', exact: true }).selectOption('Perito Moreno');
+  await expect(liquidation.getByText(/DEMO-1000/)).toBeVisible();
+  await readyForScreenshot(page);
+  await page.screenshot({ path: testInfo.outputPath('liquidaciones_baftravel.png'), fullPage: true });
 });
 
 test('mobile navigation is hidden until requested and the Dashboard does not overflow', async ({ page }, testInfo) => {
@@ -494,19 +505,21 @@ test('payment tasks constrain parties and reset forms without mixing payment con
 
 test('hotel balances lead to the matching settlement and offsets stay with the same hotel', async ({ page }, testInfo) => {
   await page.goto('/e2e/admin-design?screen=finance');
-  await page.getByRole('button', { name: 'Balance Hotel / Baftravel', exact: true }).click();
-  const row = page.getByRole('row').filter({ hasText: 'Hotel Lago Austral' });
+  const balanceTab = page.getByRole('button', { name: 'Balance Hoteles', exact: true });
+  const row = page.getByRole('row').filter({ hasText: 'DEMO-1003' });
+  await balanceTab.click();
   await row.getByRole('button', { name: 'Ver liquidación', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Liquidaciones Baftravel', exact: true })).toBeVisible();
   await expect(page.getByRole('combobox', { name: 'Hotel', exact: true })).toHaveValue('fixture-h1');
-  const settlement = page.getByRole('row').filter({ hasText: 'DEMO-1003' });
-  await settlement.getByRole('button', { name: 'Compensar', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Compensar', exact: true })).toHaveCount(0);
+  await balanceTab.click();
+  await row.getByRole('button', { name: 'Compensar', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: 'Compensación con hotel', exact: true })).toBeVisible();
   await expect(dialog.getByRole('combobox', { name: 'Hotel del movimiento', exact: true })).toHaveValue('fixture-h1');
   await expect(dialog.getByRole('combobox', { name: 'Reserva a compensar', exact: true })).not.toContainText('DEMO-1001');
   await expect(dialog.getByRole('combobox', { name: 'Medio del movimiento', exact: true })).toHaveCount(0);
-  await expect(dialog).toContainText('sin entregar dinero');
+  await expect(dialog).toContainText('sin movimiento de dinero');
   await readyForScreenshot(page);
   await page.screenshot({ path: testInfo.outputPath('admin_pagos_liquidacion_dialog.png'), fullPage: true });
 });

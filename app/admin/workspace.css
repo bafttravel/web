@@ -274,7 +274,6 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
 .admin-baftravel-liquidation-table table { min-width: 1060px; }
 .admin-baftravel-liquidation-table td:nth-child(5), .admin-baftravel-liquidation-table th:nth-child(5), .admin-baftravel-liquidation-table td:nth-child(7), .admin-baftravel-liquidation-table th:nth-child(7) { white-space: nowrap; text-align: right; }
 .admin-baftravel-liquidation-table td:nth-child(2) { min-width: 210px; }
-.admin-liquidation-operations-heading { margin-top: 10px; padding-top: 20px; border-top: 1px solid #e5e8ee; }
 .admin-liquidation-filter-note { margin-top: -8px; color: var(--admin-caption); font-size: 11px; line-height: 1.45; }
 body[data-admin-ui='true'] .admin-finance-dialog form select { width: 100%; min-width: 0; }
 .admin-payment-concept { padding: 12px; background: var(--admin-accent-soft); border-radius: 7px; color: var(--admin-muted); }

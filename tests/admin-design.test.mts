@@ -165,7 +165,7 @@ test('all administrative date and time controls use shared pickers, not native d
 });
 
 test('payments use the familiar five tasks and keep operations separate', () => {
-  assert.deepEqual(paymentSections.map((s) => s.label), ['Pagos a proveedores', 'Pagos a hoteles', 'Pagos de hoteles a Baftravel', 'Balance Hotel / Baftravel', 'Liquidaciones Baftravel']);
+  assert.deepEqual(paymentSections.map((s) => s.label), ['Pagos a proveedores', 'Pagos a hoteles', 'Pagos de hoteles a Baftravel', 'Balance Hoteles', 'Liquidaciones Baftravel']);
   assert.equal(paymentKindForView('proveedores'), 'provider_payment');
   assert.equal(paymentPartyKind('proveedores'), 'provider');
   assert.equal(paymentKindForView('hoteles'), 'hotel_payment');

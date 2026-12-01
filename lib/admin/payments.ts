@@ -5,7 +5,7 @@ export const paymentSections = [
   { id: 'hoteles', label: 'Pagos a hoteles', description: 'Comisiones que Baftravel debe pagar a los hoteles.', kind: 'hotel_payment', action: 'Registrar pago a hotel' },
   { id: 'cobros-hoteles', label: 'Pagos de hoteles a Baftravel', description: 'Dinero de reservas que los hoteles deben entregar a Baftravel.', kind: 'hotel_receipt', action: 'Registrar recepción del hotel' },
   { id: 'balance', label: 'Balance Hoteles', description: 'Pendientes de pago y cobro entre Baftravel y cada hotel.', kind: null, action: null },
-  { id: 'liquidaciones', label: 'Liquidaciones Baftravel', description: 'Revisá las reservas de cada hotel para pagar, recibir o compensar saldos.', kind: null, action: null },
+  { id: 'liquidaciones', label: 'Liquidaciones Baftravel', description: 'Consultá las excursiones, sus proveedores y la recaudación por canal.', kind: null, action: null },
 ] as const;
 
 export type PaymentView = typeof paymentSections[number]['id'];
