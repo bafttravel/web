@@ -13,6 +13,7 @@ import { getPaquetes } from '@/lib/paquetes';
 import type { Paquete } from '@/types';
 import { useAuth } from '@/hooks/useAuth';
 import type { Reservation } from '@/components/landing-reserva/types';
+import { reservationExtraUnitAmount } from '@/lib/reservas/extra-pricing';
 
 type ReservationInitialData = NonNullable<ComponentProps<typeof AdminReservaForm>['initialData']>;
 
@@ -43,7 +44,8 @@ function buildDuplicateData(reservation: Reservation): ReservationInitialData {
     selectedExtraCodes,
     manualExtras: sourceExtras
       .filter((extra) => String(extra.code) === 'manualExtra')
-      .map((extra) => ({ title: extra.label, price: Math.max(0, Number(extra.amount) || 0) / 100 })),
+      .map((extra) => ({ title: extra.label, price: Math.max(0, reservationExtraUnitAmount(extra, people) || 0) / 100,
+        scope: extra.scope === 'per_booking' ? 'per_booking' : 'per_person' })),
     passengerDetails: Array.isArray(reservation.passengerDetails) ? reservation.passengerDetails : [],
   };
 }

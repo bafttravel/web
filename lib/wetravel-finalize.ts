@@ -65,9 +65,9 @@ export async function finalizeWeTravelPaidCheckout(input: {
 
   const pkg = await getPaqueteById(packageId).catch(() => null);
   const finalTitle = packageTitle || pkg?.titulo || SITE_NAME;
-  const customerEmail = event.customerEmail || String(intentData.customerEmail || '').trim();
+  const customerEmail = String(intentData.customerEmail || '').trim() || event.customerEmail;
   if (!customerEmail) throw new Error('El pago WeeTravel no trae email del cliente.');
-  const customerName = event.customerName || String(intentData.customerName || '').trim();
+  const customerName = String(intentData.customerName || '').trim() || event.customerName || '';
   // Booking and payment events for the same checkout must contend on the same document.
   const reservationId = String(intentData.reservationId || `wt_${intentId}`);
   const reservationRef = doc(db, 'reservas', reservationId);

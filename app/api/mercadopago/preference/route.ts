@@ -13,20 +13,9 @@ import { getPeopleBreakdownTotal, normalizePeopleBreakdown, normalizePeopleCateg
 import { formatIsoDateEs, getFirstBookableDateIso, getMinLeadHours, isDateBookable } from '@/lib/packages/booking-rules';
 import { createWeTravelPaymentLink, wetravelEnabled } from '@/lib/wetravel';
 import { getCountryByName } from '@/lib/countries';
+import { passengerAge, reservationBirthDate, webPassengerPhone, webPassengerSchema } from '@/lib/reservas/passengers';
 
 export const runtime = 'nodejs';
-
-const travelerDetailsSchema = z.object({
-  nationality: z.string().trim().max(80).optional(),
-  diet: z.string().trim().max(1000).optional(),
-  firstName: z.string().min(1).max(80),
-  lastName: z.string().min(1).max(80),
-  age: z.number().int().min(0).max(120),
-  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  phone: z.string().min(3).max(50),
-  document: z.string().min(1).max(50),
-  travelerType: z.enum(['adult', 'minor']).optional().nullable(),
-});
 
 const payloadSchema = z.object({
   cartId: z.string().min(1).optional(),
@@ -42,10 +31,9 @@ const payloadSchema = z.object({
   customerCountry: z.string().max(60).optional(),
   customerDocument: z.string().max(50).optional(),
   customerBirthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-  customerAge: z.number().int().min(0).max(120).optional(),
   customerHotel: z.string().max(160).optional(),
   customerComments: z.string().max(500).optional(),
-  passengerDetails: z.array(travelerDetailsSchema).max(50).optional(),
+  passengerDetails: z.array(webPassengerSchema).max(49).optional(),
   successUrl: z.string().url().optional(),
   failureUrl: z.string().url().optional(),
   pendingUrl: z.string().url().optional(),
@@ -55,6 +43,18 @@ const payloadSchema = z.object({
   if (data.cartId) return true;
   return Boolean(data.people && (data.slug || data.packageId));
 }, { message: 'Faltan datos.' });
+
+const webCustomerSchema = z.object({
+  customerEmail: z.string().trim().max(200).email(),
+  customerName: z.string().trim().max(200).refine((name) => {
+    const parts = name.split(/\s+/);
+    return parts.length >= 2 && parts[0].length >= 2 && parts.slice(1).join(' ').trim().length >= 2;
+  }),
+  customerPhone: webPassengerPhone,
+  customerCountry: z.string().trim().min(1).max(60),
+  customerDocument: z.string().trim().min(1).max(50),
+  customerBirthDate: reservationBirthDate,
+});
 
 const getSiteUrl = () => process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000';
 
@@ -237,14 +237,6 @@ export async function POST(request: Request) {
   }
 
   const payload = await request.json().catch(() => null);
-  const requestedPaymentMethod = String((payload as any)?.paymentMethod || 'mercadopago');
-  if (requestedPaymentMethod === 'wetravel' ? !wetravelEnabled : !mercadopagoEnabled) {
-    return NextResponse.json(
-      { error: requestedPaymentMethod === 'wetravel' ? 'Falta configurar WETRAVEL_API_KEY.' : 'Falta configurar MERCADO_PAGO_ACCESS_TOKEN.' },
-      { status: 500 }
-    );
-  }
-
   const parsed = payloadSchema.safeParse(payload);
 
   if (!parsed.success) {
@@ -257,13 +249,6 @@ export async function POST(request: Request) {
     packageId,
     date: dateParam,
     people: peopleMaybe,
-    customerEmail,
-    customerName,
-    customerPhone,
-    customerCountry,
-    customerDocument,
-    customerBirthDate,
-    customerAge,
     customerHotel,
     customerComments,
     successUrl: bodySuccessUrl,
@@ -276,37 +261,44 @@ export async function POST(request: Request) {
       { status: 410 }
     );
   }
+  const customer = webCustomerSchema.safeParse(parsed.data);
+  if (!customer.success) {
+    return NextResponse.json({ error: 'Completá los datos del titular de la reserva.', details: customer.error.flatten().fieldErrors }, { status: 400 });
+  }
+  const { customerEmail, customerName, customerPhone, customerCountry, customerDocument, customerBirthDate } = customer.data;
+  const date = (dateParam?.trim() && dateParam !== 'sin-fecha') ? dateParam : 'sin-fecha';
+  const customerAge = passengerAge(customerBirthDate, date);
+  const travelers = parsed.data.passengerDetails ?? [];
+  if (travelers.some((traveler) => !getCountryByName(traveler.nationality))) {
+    return NextResponse.json({ error: 'Seleccioná la nacionalidad de cada acompañante.' }, { status: 400 });
+  }
+  const travelerAges = travelers.map((traveler) => passengerAge(traveler.birthDate, date));
+  if (customerAge === null || travelerAges.some((age) => age === null)) {
+    return NextResponse.json({ error: 'Revisá las fechas de nacimiento de los pasajeros.' }, { status: 400 });
+  }
   const referralCode = parsed.data.referralCode?.trim() || undefined;
   const paymentMethod = parsed.data.paymentMethod;
-  if (!cartId) {
-    const country = getCountryByName(customerCountry ?? '');
-    if (!country) {
-      return NextResponse.json({ error: 'Seleccioná un país válido.' }, { status: 400 });
-    }
-    const expectedPaymentMethod = country.code === 'AR' ? 'mercadopago' : 'wetravel';
-    if (paymentMethod !== expectedPaymentMethod) {
-      return NextResponse.json(
-        { error: `El medio de pago disponible para ${country.name} es ${expectedPaymentMethod === 'mercadopago' ? 'Mercado Pago' : 'WeTravel'}.` },
-        { status: 400 }
-      );
-    }
+  const country = getCountryByName(customerCountry);
+  if (!country) {
+    return NextResponse.json({ error: 'Seleccioná un país válido.' }, { status: 400 });
   }
-  const passengerDetails = Array.isArray(parsed.data.passengerDetails)
-    ? parsed.data.passengerDetails.map((item) => ({
-        firstName: String(item.firstName ?? '').trim(),
-        lastName: String(item.lastName ?? '').trim(),
-        age: Math.max(0, Math.min(120, Number(item.age) || 0)),
-        birthDate: String(item.birthDate ?? '').trim(),
-        phone: String(item.phone ?? '').trim(),
-        document: String(item.document ?? '').trim(),
-        nationality: String(item.nationality ?? '').trim(),
-        diet: String(item.diet ?? '').trim(),
-        travelerType: item.travelerType === 'adult' || item.travelerType === 'minor'
-          ? item.travelerType
-          : ((Number(item.age) || 0) < 18 ? 'minor' : 'adult'),
-      }))
-    : null;
-  const date = (dateParam?.trim() && dateParam !== 'sin-fecha') ? dateParam : 'sin-fecha';
+  const expectedPaymentMethod = country.code === 'AR' ? 'mercadopago' : 'wetravel';
+  if (paymentMethod !== expectedPaymentMethod) {
+    return NextResponse.json(
+      { error: `El medio de pago disponible para ${country.name} es ${expectedPaymentMethod === 'mercadopago' ? 'Mercado Pago' : 'WeTravel'}.` },
+      { status: 400 }
+    );
+  }
+  if (paymentMethod === 'wetravel' ? !wetravelEnabled : !mercadopagoEnabled) {
+    return NextResponse.json(
+      { error: paymentMethod === 'wetravel' ? 'Falta configurar WETRAVEL_API_KEY.' : 'Falta configurar MERCADO_PAGO_ACCESS_TOKEN.' },
+      { status: 500 }
+    );
+  }
+  const passengerDetails = travelers.map((traveler, index) => {
+    const age = travelerAges[index]!;
+    return { ...traveler, diet: traveler.diet ?? '', age, travelerType: age < 18 ? 'minor' : 'adult' };
+  });
 
   if (cartId) {
     const cartRef = doc(db, 'carts', cartId);
@@ -977,6 +969,9 @@ export async function POST(request: Request) {
     peopleMinors,
     ...(breakdown ? { peopleBreakdown: breakdown } : {}),
     unitPrice,
+    pricingMode: computedPricing.pricingMode,
+    unitAmountAdults: computedPricing.unitAmountAdults,
+    unitAmountMinors: computedPricing.unitAmountMinors,
     selectedExtras: directSelectedExtras.length ? directSelectedExtras : null,
     addonIds: Array.isArray((parsed.data as any).addonIds)
       ? (parsed.data as any).addonIds.map((id: unknown) => String(id ?? '').trim()).filter(Boolean)

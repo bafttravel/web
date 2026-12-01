@@ -210,7 +210,7 @@ export function resolveReservationExtraSelections(params: {
         label,
         amount: toAmountCents(amount),
         source: 'manualExtra',
-        scope: 'per_person',
+        scope: extra.perPerson === false ? 'per_booking' : 'per_person',
       });
     }
   }

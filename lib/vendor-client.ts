@@ -37,7 +37,7 @@ export type VendorReservationDetail = VendorReservationRow & {
   passengerDetails: Array<{
     firstName: string;
     lastName: string;
-    age: number;
+    age?: number;
     birthDate: string;
     phone: string;
     document: string;

@@ -240,7 +240,7 @@ export async function POST(request: Request) {
           if (!f.moneyComplete) throw new Error('Revisá la moneda de los cobros y movimientos de esta reserva antes de pagar al proveedor');
           if (party.data()?.kind !== 'provider') throw new Error('Seleccioná un proveedor');
           const p = f.providers.find((p) => p.providerId === input.counterpartyId);
-          if (!p || p.amount === null || !f.serviceExecuted) throw new Error('La reserva debe estar completada y tener el costo definido');
+           if (!p || p.amount === null || !f.serviceExecuted) throw new Error('Registrá el servicio realizado y verificá el costo del proveedor');
           const paid = ledger.filter((e) => e.kind === 'provider_payment' && e.counterpartyId === input.counterpartyId && !ledger.some((x) => x.reversalOf === e.id)).reduce((s, e) => s + e.amount, 0);
           if (input.amount > p.amount - paid) throw new Error('El importe supera la deuda con el proveedor');
         } else {

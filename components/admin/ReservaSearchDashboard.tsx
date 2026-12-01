@@ -1,4 +1,6 @@
 'use client';
+
+import { reservationStatusLabels } from '@/lib/reservas/business-status';
 import AdminDatePicker from './AdminDatePicker';
 import { adminDateLabel } from '@/lib/admin/dates';
 
@@ -156,10 +158,7 @@ export default function ReservaSearchDashboard({ paquetes }: { paquetes: Paquete
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">Todos</SelectItem>
-                  <SelectItem value="pending">pending</SelectItem>
-                  <SelectItem value="reserved">reserved</SelectItem>
-                  <SelectItem value="completed">completed</SelectItem>
-                  <SelectItem value="cancelled">cancelled</SelectItem>
+                   {Object.entries(reservationStatusLabels).map(([value, label]) => <SelectItem value={value} key={value}>{label}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>

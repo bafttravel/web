@@ -54,3 +54,91 @@ test('seguridad: bloquea origen no autorizado en MP preference', async ({ reques
 
   expect(response.status()).toBe(403);
 });
+
+test('el enlace de reserva abre el detalle sin formulario y actualiza la información al volver a abrirlo', async ({ page }) => {
+  let status = 'reserved';
+  let statusLabel = 'Reservado pendiente con seña';
+  let people = 2;
+  let balance = 8000;
+  let seats: string[] = [];
+  let releaseInitialResponse: () => void = () => {};
+  const initialResponse = new Promise<void>((resolve) => { releaseInitialResponse = resolve; });
+  await page.route('**/api/reservas/detalle', async (route) => {
+    expect(route.request().method()).toBe('POST');
+    const payload = route.request().postDataJSON();
+    if (payload.voucher) {
+      expect(payload).toEqual({ token: 'enlace-de-prueba', voucher: true });
+      expect(status).toBe('completed');
+      await route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF' });
+      return;
+    }
+    expect(payload).toEqual({ token: 'enlace-de-prueba' });
+    await initialResponse;
+    await route.fulfill({ json: { ok: true, reservation: {
+      code: 'BAFT-001', status, statusLabel, title: 'Excursión de prueba', date: '2027-08-24',
+      departureTime: '09:00', pickup: 'Hotel de prueba', pickupTime: '08:30',
+      people, seats, extras: [], total: 10000, paid: 10000 - balance, balance,
+      currency: 'ARS', voucherAvailable: status === 'completed',
+    } } });
+  });
+  await page.goto('/consultar-reserva/detalle#enlace-de-prueba');
+  const card = page.getByRole('article');
+  try {
+    await expect(card).toHaveAttribute('aria-busy', 'true');
+    await expect(page.getByRole('status')).toHaveText('Consultando tu reserva…');
+    await expect(card).toHaveCSS('border-top-left-radius', '36px');
+    const skeleton = card.locator('[class*="skeleton"]').first();
+    await expect(skeleton).toHaveCSS('animation-name', /shimmer/);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(skeleton).toHaveCSS('animation-name', 'none');
+  } finally {
+    releaseInitialResponse();
+  }
+  await expect(page.getByRole('heading', { name: 'Tu reserva está registrada' })).toBeVisible();
+  await expect(page.getByText('Excursión de prueba', { exact: true })).toBeVisible();
+  await expect(card.locator('..')).toHaveCSS('background-image', /radial-gradient/);
+  await expect(card.locator('header')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(page.getByRole('heading', { name: 'Tu salida' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Pago', exact: true })).toBeVisible();
+  await expect(page.getByText('Reservado pendiente con seña')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Descargar voucher' })).toHaveCount(0);
+  await expect(page.getByRole('textbox')).toHaveCount(0);
+  await expect(page.getByText('Butacas', { exact: true })).toHaveCount(0);
+  status = 'completed';
+  statusLabel = 'Confirmada';
+  people = 3;
+  balance = 0;
+  seats = ['A1', 'A2', 'A3'];
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Tu reserva está confirmada' })).toBeVisible();
+  await expect(page.getByText('Pasajeros', { exact: true }).locator('..')).toContainText('3');
+  await expect(page.getByText('Butacas', { exact: true }).locator('..')).toContainText('A1, A2, A3');
+  await expect(page.getByText('Sin saldo pendiente')).toBeVisible();
+  await expect(page.getByText('Sin saldo pendiente').locator('..')).toHaveCSS('background-color', 'rgb(230, 241, 233)');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(card).toHaveCSS('border-top-left-radius', '24px');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Descargar voucher' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe('voucher-BAFT.pdf');
+  expect(await download.failure()).toBeNull();
+});
+
+test('el detalle privado rechaza solicitudes sin enlace', async ({ request }) => {
+  const response = await request.post('/api/reservas/detalle', { data: { code: 'BAFT-001' } });
+  expect(response.status()).toBe(404);
+  expect(response.headers()['cache-control']).toContain('no-store');
+  expect(await response.json()).toEqual({ ok: false });
+});
+
+for (const paymentMethod of ['mercadopago', 'wetravel']) {
+  test(`el checkout valida los datos del titular antes de iniciar ${paymentMethod}`, async ({ request }) => {
+    const response = await request.post('/api/mercadopago/preference', {
+      data: { slug: 'excursion-prueba', people: 1, date: 'sin-fecha', paymentMethod },
+    });
+    expect(response.status()).toBe(400);
+    expect((await response.json()).details).toHaveProperty('customerEmail');
+  });
+}

@@ -1,6 +1,9 @@
 import { ageAt, ageBand, dateKey, isCashPayment, reservationFinancials, signedPayment, type BusinessReservation } from './calculations.ts';
 import type { Counterparty, LedgerEntry, PaymentRecord } from './types';
 import { currencyCode, currencyIssues } from './currency.ts';
+import { directReservationSeller } from '../reservas/seller.ts';
+import { reservationBusinessStatus } from '../reservas/business-status.ts';
+import { computeVentaFinance } from '../sales/finance.ts';
 
 export type ReportFilters = {
   from: string; to: string; dateBy: 'sale' | 'departure' | 'payment'; currency: string;
@@ -19,7 +22,7 @@ export function inPeriod(date: string, f: Pick<ReportFilters, 'from' | 'to'>) {
 }
 export function travelers(r: BusinessReservation) {
   const people = [{ name: r.customerName ?? '', nationality: r.customerCountry?.trim() || 'Sin informar', birthDate: r.customerBirthDate },
-    ...(r.passengerDetails ?? []).map((p) => ({ name: `${p.firstName} ${p.lastName}`.trim(), nationality: p.nationality?.trim() || 'Sin informar', birthDate: p.birthDate }))];
+    ...(r.passengerDetails ?? []).map((p) => ({ name: [p.firstName, p.lastName].filter(Boolean).join(' '), nationality: p.nationality?.trim() || 'Sin informar', birthDate: p.birthDate }))];
   while (people.length < r.people) people.push({ name: '', nationality: 'Sin informar', birthDate: undefined });
   return people.slice(0, r.people).map((p) => ({ ...p, age: ageAt(p.birthDate, r.date), band: ageBand(ageAt(p.birthDate, r.date)) }));
 }
@@ -28,17 +31,27 @@ function paymentIsInScope(p: PaymentRecord, f: ReportFilters) {
 }
 export function filterReservations(data: ReportData, f: ReportFilters, includeAllStates = false) {
   const paymentReservations = new Set(data.payments.filter((p) => isCashPayment(p) && paymentIsInScope(p, f)).map((p) => p.reservationId));
+  const statuses = f.status ? reportStatuses(data) : null;
   return data.reservations.filter((r) => {
-    if (!currencyCode(r.currency) || currencyCode(r.currency) !== f.currency || (f.status ? r.status !== f.status : !includeAllStates && (r.status === 'cancelled' || r.status === 'pending'))) return false;
+    if (!currencyCode(r.currency) || currencyCode(r.currency) !== f.currency || (f.status ? statuses?.get(r.id) !== f.status : !includeAllStates && r.status === 'cancelled')) return false;
     if (f.dateBy === 'payment' ? !paymentReservations.has(r.id) : !inPeriod(f.dateBy === 'departure' ? r.date : dateKey(r.createdAt), f)) return false;
     if (f.packageId && (r.packageId ?? r.experienceId) !== f.packageId) return false;
-    if (f.vendorId && r.referredBy?.vendorId !== f.vendorId) return false;
+    if (f.vendorId && (r.referredBy?.vendorId ?? directReservationSeller.id) !== f.vendorId) return false;
     if (f.hotelId && r.operations?.sellerHotelId !== f.hotelId) return false;
     if (f.providerId && !r.operations?.providers.some((p) => p.providerId === f.providerId)) return false;
     if (f.channel && r.operations?.channel !== f.channel) return false;
     if (f.method && !paymentReservations.has(r.id)) return false;
     return travelers(r).some((p) => (!f.nationality || p.nationality === f.nationality) && (!f.age || p.band === f.age));
   });
+}
+function reportStatuses(data: ReportData) {
+  const payments = new Map<string, Parameters<typeof computeVentaFinance>[1]>();
+  for (const payment of data.payments) {
+    const entries = payments.get(payment.reservationId) ?? [];
+    entries.push(payment as Parameters<typeof computeVentaFinance>[1][number]);
+    payments.set(payment.reservationId, entries);
+  }
+  return new Map(data.reservations.map((r) => [r.id, reservationBusinessStatus(r, computeVentaFinance(r, payments.get(r.id) ?? []))]));
 }
 function groupRows(rows: Array<{ key: string; name: string; amount: number; people?: number; margin?: number | null }>): ReportRow[] {
   const map = new Map<string, { Nombre: string; Reservas: number; Pasajeros: number; Importe: number; Margen: number; Incompletas: number }>();
@@ -52,6 +65,7 @@ function groupRows(rows: Array<{ key: string; name: string; amount: number; peop
 }
 export function buildReport(data: ReportData, filters: ReportFilters) {
   const selected = filterReservations(data, filters);
+  const statuses = reportStatuses(data);
   const facts = selected.map((r) => ({ r, f: reservationFinancials(r, data.payments, data.ledger) }));
   const ids = new Set(selected.map((r) => r.id));
   const payments = data.payments.filter((p) => ids.has(p.reservationId) && isCashPayment(p) && paymentIsInScope(p, filters));
@@ -64,7 +78,7 @@ export function buildReport(data: ReportData, filters: ReportFilters) {
     const sold = new Set(selected.map((r) => r.packageId ?? r.experienceId));
     data.packages.filter((p) => p.visible !== false && !sold.has(p.id) && (!filters.packageId || p.id === filters.packageId)).forEach((p) => excursions.push({ Nombre: String(p.titulo ?? p.id), Reservas: 0, Pasajeros: 0, Importe: 0, Margen: 0, Incompletas: 0 }));
   }
-  const vendorRows = groupRows(facts.filter(({ r }) => !!r.referredBy).map(({ r, f }) => ({ key: r.referredBy!.vendorId, name: r.referredBy!.vendorName, amount: f.gross, people: r.people, margin: f.margin })));
+  const vendorRows = groupRows(facts.map(({ r, f }) => ({ key: r.referredBy?.vendorId ?? directReservationSeller.id, name: r.referredBy?.vendorName ?? directReservationSeller.name, amount: f.gross, people: r.people, margin: f.margin })));
   const hotelRows = groupRows(facts.filter(({ r }) => !!r.operations?.sellerHotelId).map(({ r, f }) => ({ key: r.operations!.sellerHotelId, name: r.operations!.sellerHotelName, amount: f.gross, people: r.people, margin: f.margin })));
   const buyers = groupRows(facts.map(({ r, f }) => ({ key: r.customerEmail?.trim().toLowerCase() || r.id, name: r.customerName ?? 'Sin informar', amount: f.gross, people: r.people })));
   const channels = groupRows(facts.map(({ r, f }) => ({ key: r.operations?.channel ?? 'Sin informar', name: r.operations?.channel ?? 'Sin informar', amount: f.gross, people: r.people, margin: f.margin })));
@@ -91,7 +105,7 @@ export function buildReport(data: ReportData, filters: ReportFilters) {
     { title: 'Medios de pago (cobros netos)', rows: [...methods].map(([Método, Cobrado]) => ({ Método, Cobrado })) },
     { title: 'Pagos a proveedores (fecha de pago)', rows: [...providers.values()].sort((a, b) => b.Pagado - a.Pagado) },
     { title: 'Evolución mensual de ventas', rows: [...evolution.values()].sort((a, b) => a.Mes.localeCompare(b.Mes)) },
-    { title: 'Detalle de reservas', rows: facts.map(({ r, f }) => ({ 'Código de reserva': r.reservationCode || 'Sin código', Excursión: r.packageTitle ?? r.experienceTitle ?? '', Fecha: r.date, Estado: r.status, Pasajeros: r.people, Venta: f.gross, Cobrado: f.netPaid, 'Costo proveedores': f.providerCost, 'Gastos asignados': f.allocatedExpenses, 'Comisión efectivo hotel': f.hotelCashCommission, 'Comisión depósito': f.hotelDepositCommission, 'Comisión TC': f.hotelCardCommission, 'Comisión hotel': f.hotelCommission, 'Comisión vendedor': f.vendorComplete ? f.vendorCommission : null, Margen: f.margin, 'Datos completos para calcular el margen': f.margin === null ? 'No' : 'Sí' })) },
+    { title: 'Detalle de reservas', rows: facts.map(({ r, f }) => ({ 'Código de reserva': r.reservationCode || 'Sin código', Excursión: r.packageTitle ?? r.experienceTitle ?? '', Fecha: r.date, Estado: statuses.get(r.id) ?? '', Pasajeros: r.people, Venta: f.gross, Cobrado: f.netPaid, 'Costo proveedores': f.providerCost, 'Gastos asignados': f.allocatedExpenses, 'Comisión efectivo hotel': f.hotelCashCommission, 'Comisión depósito': f.hotelDepositCommission, 'Comisión TC': f.hotelCardCommission, 'Comisión hotel': f.hotelCommission, 'Comisión vendedor': f.vendorComplete ? f.vendorCommission : null, Margen: f.margin, 'Datos completos para calcular el margen': f.margin === null ? 'No' : 'Sí' })) },
   ];
   const summary = {
     reservations: selected.length, passengers: matchingPeople.length,

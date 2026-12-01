@@ -29,6 +29,12 @@ test('reservation attachments reject unauthenticated multipart uploads', async (
   expect(await response.json()).toEqual({ error: 'Autenticación inválida' });
 });
 
+test('reservation PDF preview does not return bytes without authentication', async ({ request }) => {
+  const response = await request.get('/api/admin/reservas/test/adjuntos/test/vista-previa');
+  expect(response.status()).toBe(401);
+  expect(await response.json()).toEqual({ error: 'Autenticación inválida' });
+});
+
 test('the sale detail bundle compiles without importing server-only R2', async ({ request }) => {
   const response = await request.get('/admin/ventas/test');
   expect(response.status()).toBe(200);

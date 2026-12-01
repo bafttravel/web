@@ -28,6 +28,7 @@ import {
   buildVentaStatuses,
   paymentMethodLabel,
 } from '@/lib/sales/status';
+import { reservationStatusLabels } from '@/lib/reservas/business-status';
 
 import ProtectedRoute from '@/components/admin/ProtectedRoute';
 import AdminLayout from '@/components/admin/AdminLayout';
@@ -114,12 +115,7 @@ const statusBadgeVariant: Record<
   cancelled: 'destructive',
 };
 
-const statusOptions: { label: string; value: Reservation['status'] }[] = [
-  { label: 'Reservadas', value: 'reserved' },
-  { label: 'Completadas', value: 'completed' },
-  { label: 'Pendientes', value: 'pending' },
-  { label: 'Canceladas', value: 'cancelled' },
-];
+const statusOptions = (Object.keys(reservationStatusLabels) as Reservation['status'][]).map((value) => ({ value, label: reservationStatusLabels[value] }));
 
 const paymentOptions = [
   { label: 'Todas', value: 'all' },
@@ -164,7 +160,6 @@ type SaleRow =
 function mapOrderToFilterStatus(order: Order): Reservation['status'] {
   if (order.status === 'paid') return 'completed';
   if (order.status === 'failed' || order.status === 'cancelled' || order.status === 'expired') return 'cancelled';
-  if (order.status === 'needs_review') return 'reserved';
   return 'pending';
 }
 
@@ -267,7 +262,7 @@ export default function ReservasPage() {
       kind: 'reservation',
       id: reservation.id,
       sortAt: toTimestampMs(reservation.createdAt),
-      filterStatus: reservation.status,
+      filterStatus: reservation.businessStatus ?? reservation.status,
       packageId: reservation.packageId || reservation.experienceId || '',
       date: reservation.date,
       paymentMethod: reservation.createdByAdmin ? 'admin' : (reservation.paymentMethod ?? 'mercadopago'),
@@ -1061,13 +1056,9 @@ export default function ReservasPage() {
                                 {paymentLabel}
                               </Badge>
                               <Badge variant="outline" className="text-[11px]">
-                                Reserva
+                                 {reservationStatusLabels[sale.filterStatus]}
                               </Badge>
-                              {r.referredBy?.vendorName ? (
-                                <Badge variant="outline" className="text-[11px]">
-                                  {r.referredBy.vendorName}
-                                </Badge>
-                              ) : null}
+                               <Badge variant="outline" className="text-[11px]">{r.referredBy?.vendorName || 'BAFT'}</Badge>
                               <span className="text-[11px] text-gray-400 font-mono">
                                 {(r as any).reservationCode ? String((r as any).reservationCode) : r.id}
                               </span>

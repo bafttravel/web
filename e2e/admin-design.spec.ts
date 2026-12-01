@@ -1,4 +1,24 @@
 import { test, expect } from '@playwright/test';
+import { jsPDF } from 'jspdf';
+
+test('reservation attachment thumbnails render images and the first PDF page with a fallback for other files', async ({ page }) => {
+  const pdf = new jsPDF();
+  pdf.text('Comprobante de prueba', 20, 20);
+  await page.route('**/api/admin/reservas/test/adjuntos/pdf/vista-previa', (route) => {
+    expect(route.request().headers().authorization).toBe('Bearer test-only');
+    return route.fulfill({ contentType: 'application/pdf', body: Buffer.from(pdf.output('arraybuffer')) });
+  });
+  await page.route('https://example.test/receipt.png', (route) => route.fulfill({
+    contentType: 'image/png',
+    body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64'),
+  }));
+  await page.goto('/e2e/admin-design?screen=uploads');
+  const previews = page.getByRole('region', { name: 'Miniaturas de comprobantes' });
+  await previews.scrollIntoViewIfNeeded();
+  await expect(previews.getByRole('link', { name: /Voucher.pdf/ }).locator('canvas')).toHaveAttribute('data-rendered', 'true');
+  await expect.poll(() => previews.getByRole('link', { name: /Foto.png/ }).locator('img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+  await expect(previews.getByRole('link', { name: /Planilla.xlsx/ })).toContainText('XLSX');
+});
 
 test('reservation PDF download uses the shared attachment renderer and a minimal reminder', async ({ page }, testInfo) => {
   await page.goto('/e2e/admin-design?screen=voucher');

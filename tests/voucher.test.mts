@@ -80,17 +80,27 @@ test('legacy room data is absent from both the voucher model and customer remind
   assert.doesNotMatch(reminder.html + reminder.text + streams(reminder.attachments[0].content), /LEGACY-ROOM-SECRET|LEGACY-TYPE-SECRET|Habitación|Room/);
 });
 
-test('minimal reminder escapes customer data and promises the attached voucher without decorative panels', () => {
+test('reminder renders the voucher copy on a white card, with a safe action on a sage background', () => {
   const data = { customerName: '<script>test</script>', experienceTitle: 'Discovery C/T', dateFormatted: '17/01/2027', pickupTime: '07:30', reservationCode: 'BAFT-5806', lookupUrl: 'javascript:alert(1)' };
   const brand = { name: 'BAFT', email: 'contact@example.test', whatsapp: '+54 9 2966 701907' };
   const html = reminderHtml(data, brand); const text = reminderText(data, brand);
   const withoutContactEmail = reminderText(data, { ...brand, email: '' });
-  assert.match(withoutContactEmail, /respondé este correo\./);
-  assert.doesNotMatch(withoutContactEmail, /escribinos a/);
-  assert.match(withoutContactEmail, /WhatsApp: https:\/\/wa\.me\//);
-  assert.match(html, /&lt;script&gt;test&lt;\/script&gt;/); assert.doesNotMatch(html, /<script>|linear-gradient|box-shadow|<table|javascript:/);
+  assert.doesNotMatch(html + text + withoutContactEmail, /respondé este correo/);
+  assert.match(withoutContactEmail, /escribinos por WhatsApp \(https:\/\/wa\.me\//);
+  assert.match(html, /href="https:\/\/wa\.me\/5492966701907"/);
+  assert.match(html, /href="mailto:contact@example\.test"/);
+  assert.match(text, /correo a contact@example\.test/);
+  assert.match(html, /&lt;script&gt;test&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<script>|linear-gradient|box-shadow|javascript:/);
+  assert.match(html, /<table role="presentation"[^>]+bgcolor="#eef3ef"/);
+  assert.match(html, /<table role="presentation"[^>]+bgcolor="#ffffff"[^>]+border-top:5px solid #174c3c/);
   assert.match(text, /adjuntamos el voucher/); assert.match(text, /07:30/); assert.match(text, /A confirmar/);
   assert.match(text, /BAFT-5806/); assert.match(text, /5492966701907/);
+  const privateUrl = 'https://www.example.test/consultar-reserva/detalle#token-de-prueba';
+  const linkedHtml = reminderHtml({ ...data, lookupUrl: privateUrl }, brand);
+  assert.match(linkedHtml, /<a href="https:\/\/www\.example\.test\/consultar-reserva\/detalle#token-de-prueba"[^>]+background-color:#174c3c[^>]*>.*<span[^>]*>Ver mi reserva<\/span>/);
+  assert.equal(linkedHtml.split(privateUrl).length, 2);
+  assert.match(reminderText({ ...data, lookupUrl: privateUrl }, brand), /Ver mi reserva: https:\/\//);
 });
 
 test('all reminder send paths forward generated attachments and ADMIN downloads the same server renderer', () => {

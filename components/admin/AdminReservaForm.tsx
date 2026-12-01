@@ -29,7 +29,6 @@ import { CalendarDays, Loader2, Receipt, Trash2 } from 'lucide-react';
 import { salesChannelLabel } from '@/lib/admin/sales-channels';
 import { useAuth } from '@/hooks/useAuth';
 import type {
-  ReservationStatus,
   ReservationTravelerDetails,
 } from '@/components/landing-reserva/types';
 import { fetchAdminVendorLinks, type AdminVendorLink } from '@/lib/admin-vendors-client';
@@ -39,7 +38,8 @@ import { getVendorByEmail } from '@/lib/vendors';
 import { getAllPaquetesAdmin } from '@/lib/paquetes';
 import { NationalitySelect } from '@/components/ui/nationality-select';
 import { PhoneWithPrefixInput } from '@/components/ui/phone-with-prefix-input';
-import { DEFAULT_COUNTRY_NAME, applyPhonePrefix, getCountryDialCode } from '@/lib/countries';
+import { applyPhonePrefix, getCountryDialCode } from '@/lib/countries';
+import { reservationStatusLabels } from '@/lib/reservas/business-status';
 import SeatMap from '@/components/seats/SeatMap';
 import {
   computeReservationPricing,
@@ -73,7 +73,7 @@ type Props = {
     customerBirthDate?: string;
     customerComments?: string;
     selectedExtraCodes?: string[];
-    manualExtras?: Array<{ title: string; price: number }>;
+    manualExtras?: Array<{ title: string; price: number; scope?: 'per_booking' | 'per_person' }>;
     passengerDetails?: ReservationTravelerDetails[];
   };
 };
@@ -89,14 +89,13 @@ type FormState = {
   customerComments: string;
 };
 
-const NAME_MIN_LENGTH = 2;
 
 const DEFAULT_FORM_STATE: FormState = {
   customerFirstName: '',
   customerLastName: '',
   customerEmail: '',
   customerPhone: '',
-  customerCountry: DEFAULT_COUNTRY_NAME,
+  customerCountry: '',
   customerDocument: '',
   customerBirthDate: '',
   customerComments: '',
@@ -124,7 +123,6 @@ const EMPTY_TRAVELER: TravelerForm = {
   document: '',
 };
 
-const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 function formatAmountCents(amount: number, currency: string): string {
   const value = Math.max(0, Number(amount) || 0) / 100;
@@ -141,12 +139,6 @@ type AttachmentPreview = {
   name: string;
   type?: string;
 };
-
-const statusOptions: { value: ReservationStatus; label: string }[] = [
-  { value: 'reserved', label: 'Reservada' },
-  { value: 'pending', label: 'Pendiente' },
-  { value: 'completed', label: 'Completada' },
-];
 
 export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllPaquetesAdmin, loadManualHotels = loadReservationHotels, hideReferral, hideVendorSelect, hideStatus, apiEndpoint, successRedirect, initialData }: Props) {
   const creationRequestId = useRef(crypto.randomUUID());
@@ -172,15 +164,15 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
   const [depositPercentAdults, setDepositPercentAdults] = useState<string>('');
   const [depositPercentMinors, setDepositPercentMinors] = useState<string>('');
   const [form, setForm] = useState<FormState>(() => {
-    if (initialData?.customerName) {
-      const parts = String(initialData.customerName).trim().split(/\s+/);
+    if (initialData) {
+      const parts = String(initialData.customerName ?? '').trim().split(/\s+/);
       return {
         ...DEFAULT_FORM_STATE,
         customerFirstName: parts[0] ?? '',
         customerLastName: parts.slice(1).join(' ') ?? '',
         customerEmail: initialData.customerEmail ?? '',
         customerPhone: initialData.customerPhone ?? '',
-        customerCountry: initialData.customerCountry ?? DEFAULT_COUNTRY_NAME,
+         customerCountry: initialData.customerCountry ?? '',
         customerDocument: initialData.customerDocument ?? '',
         customerBirthDate: initialData.customerBirthDate ?? '',
         customerComments: initialData.customerComments ?? '',
@@ -189,7 +181,6 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
     return DEFAULT_FORM_STATE;
   });
   const [submitting, setSubmitting] = useState(false);
-  const [status, setStatus] = useState<ReservationStatus>('reserved');
   const [attachments, setAttachments] = useState<AttachmentPreview[]>([]);
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [vendorId, setVendorId] = useState<string>('');
@@ -207,7 +198,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
    * dependen del catálogo del paquete destino.
    */
   const [manualExtras, setManualExtras] = useState<
-    Array<{ key: string; title: string; price: number; packageTitle?: string }>
+    Array<{ key: string; title: string; price: number; packageTitle?: string; scope?: 'per_booking' | 'per_person' }>
   >(() => (initialData?.manualExtras ?? []).map((item, index) => ({ key: `duplicate-extra-${index}`, ...item })));
   const [showAddonCatalog, setShowAddonCatalog] = useState(false);
   const [catalogQuery, setCatalogQuery] = useState('');
@@ -333,12 +324,6 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
   }, [selectedPaquete, date]);
   const currency = String(resolvedSelectedDeparture?.displayCurrency ?? selectedPaquete?.moneda ?? 'ARS').toUpperCase();
 
-  // Al cambiar de paquete se descartan los adicionales propios (sus ids no
-  // existen en el otro), pero se conservan los importados del catálogo.
-  useEffect(() => {
-    setManualExtras((prev) => prev.filter((item) => item.key.startsWith('catalog:')));
-  }, [selectedPackageId]);
-
   // Catálogo de adicionales de TODAS las excursiones (para importar desde
   // otras). Se carga bajo demanda al abrir el buscador. Precio en unidades.
   useEffect(() => {
@@ -395,7 +380,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
     return resolveReservationExtraSelections({
       paquete: selectedPaquete,
       selectedExtraCodes,
-      manualExtras: manualExtras.map((item) => ({ label: item.title, amount: item.price })),
+      manualExtras: manualExtras.map((item) => ({ label: item.title, amount: item.price, perPerson: item.scope !== 'per_booking' })),
       seatLayoutTemplate: seatData?.template ?? null,
     });
   }, [seatData?.template, manualExtras, selectedExtraCodes, selectedPaquete]);
@@ -554,20 +539,20 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
 
   const sanitizedPassengerDetails = useMemo<ReservationTravelerDetails[]>(
     () =>
-      passengerDetails.map((traveler) => {
-        const age = Math.max(0, Math.min(120, Number(traveler.age) || 0));
+      passengerDetails.map((traveler): ReservationTravelerDetails => {
+        const age = traveler.age.trim() ? Number(traveler.age) : undefined;
         return {
           firstName: traveler.firstName.trim(),
           lastName: traveler.lastName.trim(),
-          age,
+          ...(age === undefined ? {} : { age, travelerType: age < 18 ? 'minor' : 'adult' }),
           birthDate: traveler.birthDate.trim(),
           phone: traveler.phone.trim(),
           document: traveler.document.trim(),
           nationality: traveler.nationality.trim(),
           diet: traveler.diet.trim(),
-          travelerType: age < 18 ? 'minor' : 'adult',
         };
-      }),
+      }).filter(({ firstName, lastName, age, birthDate, phone, document, nationality, diet }) =>
+        Boolean(firstName || lastName || age !== undefined || birthDate || phone || document || nationality || diet)),
     [passengerDetails]
   );
 
@@ -583,21 +568,6 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
       toast.error('Debes iniciar sesión para crear la reserva');
       return;
     }
-    if (!form.customerEmail || !form.customerFirstName.trim() || !form.customerLastName.trim()) {
-      toast.error('Completa nombre, apellido y email del titular');
-      return;
-    }
-    if (
-      form.customerFirstName.trim().length < NAME_MIN_LENGTH ||
-      form.customerLastName.trim().length < NAME_MIN_LENGTH
-    ) {
-      toast.error('Nombre y apellido deben tener al menos 2 caracteres');
-      return;
-    }
-    if (!DATE_REGEX.test(form.customerBirthDate.trim())) {
-      toast.error('Completa la fecha de nacimiento del titular');
-      return;
-    }
     if (peopleTotal < 1) {
       toast.error('La reserva debe incluir al menos una persona');
       return;
@@ -606,22 +576,12 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
       toast.error('Debés seleccionar una butaca por pasajero');
       return;
     }
-    if (sanitizedPassengerDetails.some((traveler) => {
-      const fullNameOk = traveler.firstName.length >= 2 && traveler.lastName.length >= 2;
-      const birthDateOk = DATE_REGEX.test(traveler.birthDate);
-      const phoneOk = traveler.phone.length >= 8;
-      const documentOk = traveler.document.length >= 3;
-      return !fullNameOk || !birthDateOk || !phoneOk || !documentOk;
-    })) {
-      toast.error('Completa los datos de todos los pasajeros');
-      return;
-    }
 
     setSubmitting(true);
     try {
       const token = await user.getIdToken();
       const response = await fetch(apiEndpoint || '/api/admin/reservas', {
-        method: initialData ? 'PATCH' : 'POST',
+         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
@@ -632,7 +592,6 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
           date,
           peopleAdults: Math.max(0, Number(adults) || 0),
           peopleMinors: Math.max(0, Number(minors) || 0),
-          ...(!hideStatus ? { status } : {}),
           customerEmail: form.customerEmail,
           customerName: `${form.customerFirstName.trim()} ${form.customerLastName.trim()}`.trim(),
           customerPhone: form.customerPhone || undefined,
@@ -642,7 +601,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
           customerComments: form.customerComments || undefined,
           passengerDetails: sanitizedPassengerDetails,
           ...(!hideVendorSelect ? { operations } : {}),
-          ...(!hideVendorSelect ? manualReservationPaymentFields(!!initialData) : { initialPayment: { method: initialPaymentMethod, ...(initialAmount.trim() ? { amount: Math.round(Number(initialAmount) * 100) } : {}) } }),
+           ...(!hideVendorSelect ? manualReservationPaymentFields(false) : { initialPayment: { method: initialPaymentMethod, ...(initialAmount.trim() ? { amount: Math.round(Number(initialAmount) * 100) } : {}) } }),
           ...(depositPercentAdults.trim() ? { depositPercentAdults: Number(depositPercentAdults) } : {}),
           ...(depositPercentMinors.trim() ? { depositPercentMinors: Number(depositPercentMinors) } : {}),
           ...(selectedExtraCodes.length ? { selectedExtraCodes } : {}),
@@ -651,6 +610,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                 manualExtras: manualExtras.map((item) => ({
                   title: item.title,
                   price: Math.max(0, Number(item.price) || 0),
+                  scope: item.scope ?? 'per_person',
                 })),
               }
             : {}),
@@ -728,7 +688,10 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                     <Label htmlFor="reservation-package">{hideVendorSelect ? 'Paquete' : 'Excursión'}</Label>
                     <Select
                       value={selectedPackageId}
-                      onValueChange={(value) => setSelectedPackageId(value)}
+                       onValueChange={(value) => {
+                         setSelectedPackageId(value);
+                         setManualExtras((items) => items.filter((item) => item.key.startsWith('catalog:')));
+                       }}
                     >
                     <SelectTrigger id="reservation-package" className="w-full">
                       <SelectValue placeholder="Seleccioná una excursión" />
@@ -742,23 +705,10 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="space-y-1">
-                  <Label htmlFor="reservation-status">Estado</Label>
-                  {!hideStatus && (
-                    <Select value={status} onValueChange={(value) => setStatus(value as ReservationStatus)}>
-                      <SelectTrigger id="reservation-status" className="w-full">
-                        <SelectValue placeholder="Estado" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {statusOptions.map((option) => (
-                          <SelectItem key={option.value} value={option.value}>
-                            {option.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  )}
-                </div>
+                 {!hideStatus && <div className="space-y-1">
+                   <Label htmlFor="reservation-status">Estado inicial</Label>
+                   <output id="reservation-status" className="admin-reservation-departure">{reservationStatusLabels.pending}</output>
+                 </div>}
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
@@ -1032,30 +982,27 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                 </div>
                 <div className="grid grid-cols-2 gap-4 md:grid-cols-3">
                   <div className="space-y-1.5">
-                    <Label htmlFor="reservation-first-name">Nombre *</Label>
+                     <Label htmlFor="reservation-first-name">Nombre</Label>
                     <Input
                       id="reservation-first-name"
-                      required
                       value={form.customerFirstName}
                       onChange={(event) => handleFormChange('customerFirstName', event.target.value)}
                       placeholder="Ej: Juan"
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="reservation-last-name">Apellido *</Label>
+                     <Label htmlFor="reservation-last-name">Apellido</Label>
                     <Input
                       id="reservation-last-name"
-                      required
                       value={form.customerLastName}
                       onChange={(event) => handleFormChange('customerLastName', event.target.value)}
                       placeholder="Ej: Garcia"
                     />
                   </div>
                   <div className="col-span-2 space-y-1.5 md:col-span-1">
-                    <Label htmlFor="reservation-email">Email *</Label>
+                     <Label htmlFor="reservation-email">Email (opcional)</Label>
                     <Input
                       id="reservation-email"
-                      required
                       type="email"
                       value={form.customerEmail}
                       onChange={(event) => handleFormChange('customerEmail', event.target.value)}
@@ -1068,7 +1015,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                   <div className="space-y-1.5">
                     <Label>Nacionalidad</Label>
                     <NationalitySelect
-                      value={form.customerCountry || DEFAULT_COUNTRY_NAME}
+                       value={form.customerCountry}
                       onChange={handleNationalityChange}
                       placeholder="Seleccioná la nacionalidad"
                     />
@@ -1094,10 +1041,9 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="reservation-birth-date">Fecha de nacimiento *</Label>
+                     <Label htmlFor="reservation-birth-date">Fecha de nacimiento</Label>
                     <AdminDatePicker
                       id="reservation-birth-date"
-                      required
                       aria-label="Nacimiento del titular"
                       value={form.customerBirthDate}
                       onValueChange={(value) => handleFormChange('customerBirthDate', value)}

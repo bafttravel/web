@@ -32,6 +32,9 @@ type EmailJob = {
   attempts: number;
   lastError: string | null;
   nextAttemptAt: object;
+  createdAt?: Timestamp;
+  scheduledDepartureAtMs?: number;
+  statusLinkVersion?: string | null;
   reservationId?: string;
 };
 
@@ -150,15 +153,17 @@ async function processEmailQueue(request: Request) {
 
     try {
       let attachments: Array<{ filename: string; content: Buffer }> | undefined;
-      if ((job.data.type === 'cliente_voucher_48hs' || job.data.type === 'cliente_confirmacion') && !job.data.reservationId) throw new Error('El recordatorio no tiene una reserva asociada');
+      if (!job.data.reservationId && job.data.type.startsWith('cliente_')) {
+        throw new Error(job.data.type === 'cliente_confirmacion_compra' ? 'El correo no tiene una reserva asociada' : 'El recordatorio no tiene una reserva asociada');
+      }
       if (job.data.reservationId) {
         await prepareReservationOperations(job.data.reservationId).catch((error) => console.error('[emails] operaciones:', error));
-        const content = await currentReservationEmail(job.data.reservationId, job.data.type);
+        const content = await currentReservationEmail(job.data.reservationId, job.data.type, job.data.to, Math.max(job.data.createdAt?.toMillis?.() ?? 0, job.data.scheduledDepartureAtMs ?? 0) || Date.now(), job.data.statusLinkVersion);
         if (content.suppressed) {
           const now = Timestamp.now();
-          const reason = 'Envío automático desactivado o reserva cancelada';
+          const reason = 'La reserva no está activa o cambió el destinatario.';
           await updateDoc(jobRef, { status: 'cancelled', updatedAt: now, lastError: reason });
-          if (job.data.type === 'cliente_voucher_48hs' || job.data.type === 'cliente_confirmacion') {
+          if (!content.recipientChanged && (job.data.type === 'cliente_voucher_48hs' || job.data.type === 'cliente_confirmacion')) {
             await updateDoc(doc(db, 'reservas', job.data.reservationId), {
               'emailDelivery.customerVoucher.status': 'cancelled',
               'emailDelivery.customerVoucher.error': reason,
@@ -204,6 +209,8 @@ async function processEmailQueue(request: Request) {
         }
         if (content.html) job.data.html = content.html;
         if (content.text) job.data.text = content.text;
+        if (content.subject) job.data.subject = content.subject;
+        if (content.replyTo) job.data.replyTo = content.replyTo;
         attachments = content.attachments;
       }
       if (!job.data.to || !job.data.subject || !job.data.html) {

@@ -1,14 +1,15 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { db } from '@/lib/firebase';
-import { collection, doc, getDoc, getDocs, limit as firestoreLimit, query, where } from 'firebase/firestore';
+import { adminDb } from '@/lib/firebaseAdmin';
 import { normalizeDigits, normalizeEmail } from '@/lib/reservas/code';
 import { buildVentaStatuses } from '@/lib/sales/status';
+import { computeVentaFinance } from '@/lib/sales/finance';
+import { reservationBusinessStatus, reservationStatusLabels } from '@/lib/reservas/business-status';
 
 export const runtime = 'nodejs';
 
 const schema = z.object({
-  code: z.string().min(1).max(80),
+  code: z.string().trim().regex(/^[\w-]{1,80}$/),
   email: z.string().email().optional(),
   document: z.string().min(3).max(40).optional(),
 });
@@ -79,20 +80,14 @@ async function findReservationByCodeOrId(raw: string) {
   if (!code) return null;
   const codeUp = normalizeCode(code);
 
-  const direct = await getDoc(doc(db, 'reservas', code));
-  if (direct.exists()) return { id: direct.id, ...(direct.data() as any) };
-
-  const col = collection(db, 'reservas');
-
-  const byCode = await getDocs(query(col, where('reservationCode', '==', codeUp), firestoreLimit(1)));
-  if (!byCode.empty) return { id: byCode.docs[0].id, ...(byCode.docs[0].data() as any) };
-
-  const byOrder = await getDocs(query(col, where('orderId', '==', code), firestoreLimit(1)));
-  if (!byOrder.empty) return { id: byOrder.docs[0].id, ...(byOrder.docs[0].data() as any) };
-
-  const byPayment = await getDocs(query(col, where('mercadoPagoPaymentId', '==', code), firestoreLimit(1)));
-  if (!byPayment.empty) return { id: byPayment.docs[0].id, ...(byPayment.docs[0].data() as any) };
-
+  if (!adminDb) return null;
+  const col = adminDb.collection('reservas');
+  const direct = await col.doc(code).get();
+  if (direct.exists) return direct;
+  for (const [field, value] of [['reservationCode', codeUp], ['orderId', code], ['mercadoPagoPaymentId', code]]) {
+    const match = await col.where(field, '==', value).limit(1).get();
+    if (!match.empty) return match.docs[0];
+  }
   return null;
 }
 
@@ -115,8 +110,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, error: 'No pudimos verificar la reserva. Revisá los datos.' }, { status: 400 });
   }
 
-  const reserva = await findReservationByCodeOrId(code);
-  if (!reserva) {
+  const snapshot = await findReservationByCodeOrId(code);
+  const reserva = snapshot?.data();
+  if (!snapshot || !reserva) {
     return NextResponse.json({ ok: false, error: 'No pudimos verificar la reserva. Revisá los datos.' }, { status: 200 });
   }
 
@@ -129,29 +125,33 @@ export async function POST(request: Request) {
   }
 
   const codeOut = String(reserva.reservationCode ?? '').trim() || null;
-  const reservationId = String(reserva.id ?? '');
+  const reservationId = snapshot.id;
   const packageTitle = String(reserva.packageTitle ?? reserva.experienceTitle ?? 'Paquete');
   const departureDate = String(reserva.date ?? 'sin-fecha');
   const people = Number(reserva.people ?? 0);
   const selectedSeats = Array.isArray(reserva.selectedSeats) ? reserva.selectedSeats.map((s: any) => String(s)) : null;
-  const amountTotal = Number(reserva.amountTotal ?? 0);
   const currency = String(reserva.currency ?? 'ARS').toUpperCase();
   const ventaStatuses = buildVentaStatuses(reserva as any);
+  const payments = await snapshot.ref.collection('payments').get();
+  const finance = computeVentaFinance(reserva as Parameters<typeof computeVentaFinance>[0], payments.docs.map((doc) => doc.data()) as Parameters<typeof computeVentaFinance>[1]);
+  const status = reservationBusinessStatus({ status: reserva.status, complimentary: reserva.complimentary }, finance);
+  const statusLabel = reservationStatusLabels[status];
 
   return NextResponse.json({
     ok: true,
     reservation: {
       code: codeOut || reservationId,
-      status: String(reserva.status ?? 'unknown'),
+      status,
       paymentStatus: ventaStatuses.paymentStatus,
       paymentStatusLabel: ventaStatuses.paymentStatusLabel,
       commercialStatus: ventaStatuses.commercialStatus,
-      commercialStatusLabel: ventaStatuses.commercialStatusLabel,
+      commercialStatusLabel: statusLabel,
       operationalStatus: ventaStatuses.operationalStatus,
       operationalStatusLabel: ventaStatuses.operationalStatusLabel,
       voucherStatus: ventaStatuses.voucherStatus,
       customerEmailStatus: ventaStatuses.customerEmailStatus,
-      publicState: ventaStatuses.publicState,
+      publicState: { tone: status === 'cancelled' ? 'error' : status === 'completed' ? 'success' : 'pending',
+        title: statusLabel, description: 'Este es el estado actual de tu reserva.' },
       packageTitle,
       departureDate,
       people,
@@ -163,7 +163,7 @@ export async function POST(request: Request) {
             amount: Number(item?.amount ?? 0),
           }))
         : [],
-      amountTotal,
+      amountTotal: finance.billedTotal,
       currency,
       customerMasked: {
         name: maskName(String(reserva.customerName ?? '')),
@@ -172,5 +172,5 @@ export async function POST(request: Request) {
       orderId: reserva.orderId ? String(reserva.orderId) : null,
       createdAt: reserva.createdAt ?? null,
     },
-  });
+  }, { headers: { 'Cache-Control': 'private, no-store' } });
 }

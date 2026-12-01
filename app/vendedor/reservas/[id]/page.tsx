@@ -18,15 +18,6 @@ import { fetchVendorReservation, formatDate, formatMoney, vendorFetch, type Vend
 
 type Traveler = VendorReservationDetail['passengerDetails'][number];
 
-const ageFrom = (birth: string) => {
-  const d = new Date(`${birth}T12:00:00`);
-  if (Number.isNaN(d.getTime())) return 0;
-  const now = new Date();
-  let age = now.getFullYear() - d.getFullYear();
-  if (now.getMonth() < d.getMonth() || (now.getMonth() === d.getMonth() && now.getDate() < d.getDate())) age -= 1;
-  return Math.max(0, Math.min(120, age));
-};
-
 const Field = ({ label, value }: { label: string; value?: React.ReactNode }) => (
   <div>
     <dt className="text-xs uppercase tracking-wide text-gray-500">{label}</dt>
@@ -78,20 +69,20 @@ function Detail() {
       customerBirthDate: r.customerBirthDate ?? '',
       customerComments: r.customerComments ?? '',
     });
-    setTravelers(r.passengerDetails.map((t) => ({ ...t })));
+    setTravelers(Array.from({ length: Math.max(0, r.people - 1) }, (_, index) => ({
+      ...r.passengerDetails[index],
+      firstName: r.passengerDetails[index]?.firstName ?? '',
+      lastName: r.passengerDetails[index]?.lastName ?? '',
+      birthDate: r.passengerDetails[index]?.birthDate ?? '',
+      phone: r.passengerDetails[index]?.phone ?? '',
+      document: r.passengerDetails[index]?.document ?? '',
+    })));
     setEditing(true);
   };
 
   const save = async () => {
     if (!user || !r) return;
-    if (form.customerName.trim().length < 2) return toast.error('Ingresá el nombre del cliente');
-    if (!/^\S+@\S+\.\S+$/.test(form.customerEmail.trim())) return toast.error('El email no es válido');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(form.customerBirthDate)) return toast.error('La fecha de nacimiento del cliente es obligatoria');
-    for (const [i, t] of travelers.entries()) {
-      if (t.firstName.trim().length < 2 || t.lastName.trim().length < 2 || !/^\d{4}-\d{2}-\d{2}$/.test(t.birthDate) || t.phone.trim().length < 8 || t.document.trim().length < 3) {
-        return toast.error(`Completá los datos del pasajero ${i + 2}`);
-      }
-    }
+    if (form.customerEmail.trim() && !/^\S+@\S+\.\S+$/.test(form.customerEmail.trim())) return toast.error('El email no es válido');
     setSaving(true);
     try {
       await vendorFetch(user, '/api/vendor/reservas', {
@@ -107,10 +98,10 @@ function Detail() {
           customerBirthDate: form.customerBirthDate,
           customerComments: form.customerComments.trim() || null,
           passengerDetails: travelers.map((t) => ({
+            ...t,
             firstName: t.firstName.trim(),
             lastName: t.lastName.trim(),
             birthDate: t.birthDate,
-            age: ageFrom(t.birthDate),
             phone: t.phone.trim(),
             document: t.document.trim(),
             travelerType: t.travelerType ?? null,

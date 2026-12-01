@@ -356,12 +356,10 @@ export async function POST(request: Request) {
       const isRejected = isPaymentRejected(paymentStatus);
 
       const payer = paymentInfo.payer;
-      const customerEmail = payer?.email || intentData.customerEmail || '';
-      const customerName = payer?.first_name
-        ? `${payer.first_name} ${payer.last_name || ''}`.trim()
-        : intentData.customerName || '';
-      const customerPhone = payer?.phone?.number || intentData.customerPhone || '';
-      const customerDocument = payer?.identification?.number || intentData.customerDocument || '';
+      const customerEmail = intentData.customerEmail || payer?.email || '';
+      const customerName = intentData.customerName || `${payer?.first_name ?? ''} ${payer?.last_name ?? ''}`.trim();
+      const customerPhone = intentData.customerPhone || payer?.phone?.number || '';
+      const customerDocument = intentData.customerDocument || payer?.identification?.number || '';
       const customerBirthDate =
         (orderData?.customer?.birthDate ? String(orderData.customer.birthDate) : '') ||
         (intentData.customerBirthDate ? String(intentData.customerBirthDate) : '') ||
@@ -1327,12 +1325,10 @@ export async function POST(request: Request) {
 
     // Datos del pagador (del pago de MP)
     const payer = paymentInfo.payer;
-    const customerEmail = payer?.email || intentEmail || '';
-    const customerName = payer?.first_name 
-      ? `${payer.first_name} ${payer.last_name || ''}`.trim() 
-      : intentName || '';
-    const customerPhone = payer?.phone?.number || intentPhone || '';
-    const customerDocument = payer?.identification?.number || intentDocument || '';
+    const customerEmail = intentEmail || payer?.email || '';
+    const customerName = intentName || `${payer?.first_name ?? ''} ${payer?.last_name ?? ''}`.trim();
+    const customerPhone = intentPhone || payer?.phone?.number || '';
+    const customerDocument = intentDocument || payer?.identification?.number || '';
     const customerBirthDate = intentBirthDate ? String(intentBirthDate) : null;
     const customerAge = typeof intentData.customerAge === 'number' ? intentData.customerAge : null;
     const customerHotel = intentData.customerHotel ? String(intentData.customerHotel) : null;
@@ -1399,6 +1395,8 @@ export async function POST(request: Request) {
       const emailClienteConfirmRef = doc(db, 'emailJobs', `mp_${reservationId}_cliente_confirm`);
       const emailClienteVoucherRef = doc(db, 'emailJobs', `mp_${reservationId}_cliente_voucher`);
       const emailAdminRef = doc(db, 'emailJobs', `mp_${reservationId}_admin`);
+      const directPaymentRef = doc(db, 'reservas', reservationId, 'payments', String(paymentId));
+      const refundedPaymentRef = doc(db, 'reservas', reservationId, 'payments', `${paymentId}_refund`);
 
       const txResult = await runTransaction(db, async (tx) => {
         // ============================================
@@ -1408,6 +1406,8 @@ export async function POST(request: Request) {
         const emailClienteConfirmSnap = await tx.get(emailClienteConfirmRef);
         const emailClienteVoucherSnap = await tx.get(emailClienteVoucherRef);
         const emailAdminSnap = await tx.get(emailAdminRef);
+        const directPayment = await tx.get(directPaymentRef);
+        const refundedPayment = await tx.get(refundedPaymentRef);
 
         const voucherSchedule = calculateVoucherReminderSchedule({
           date,
@@ -1476,6 +1476,8 @@ export async function POST(request: Request) {
             ...(departureTime ? { departureTime } : {}),
             ...(timeZone ? { timeZone } : {}),
             people,
+            peopleAdults: typeof intentData.peopleAdults === 'number' ? intentData.peopleAdults : null,
+            peopleMinors: typeof intentData.peopleMinors === 'number' ? intentData.peopleMinors : null,
             selectedExtras: Array.isArray((intentData as any).selectedExtras) ? (intentData as any).selectedExtras : null,
             baseSubtotalAmount:
               typeof (intentData as any).baseSubtotalAmount === 'number'
@@ -1580,8 +1582,12 @@ export async function POST(request: Request) {
           });
         } else {
           // Actualizar reserva existente
+          const rawExisting = reservaSnap.data() as any;
+          const nextReservationStatus = rawExisting?.cancelledByOperator ? 'cancelled'
+            : rawExisting?.operations?.serviceExecuted && reservationStatus !== 'cancelled' ? 'completed'
+            : reservationStatus;
           const updates: any = {
-            status: reservationStatus,
+            status: nextReservationStatus,
             mercadoPagoStatus: paymentStatus,
             mercadoPagoStatusDetail: paymentInfo.status_detail || null,
             updatedAt: now,
@@ -1591,7 +1597,6 @@ export async function POST(request: Request) {
             updates.paidAt = now;
           }
 
-          const rawExisting = reservaSnap.data() as any;
           const hasDelivery = Boolean(rawExisting?.emailDelivery);
           if (isApproved && !hasDelivery) {
             updates.emailDelivery = buildQueuedEmailDelivery({
@@ -1607,12 +1612,32 @@ export async function POST(request: Request) {
           tx.update(reservaRef, {
             ...updates,
             statusHistory: arrayUnion({
-              status: reservationStatus,
+              status: nextReservationStatus,
               actor: 'system',
               note: `Actualización de Mercado Pago: ${paymentStatus}`,
               createdAt: now,
             }),
           });
+        }
+
+        const grossPaid = Math.round(Number(paymentInfo.transaction_amount) * 100);
+        const refunded = Math.round(Number(paymentInfo.transaction_amount_refunded ?? 0) * 100);
+        if (Number.isSafeInteger(grossPaid) && grossPaid > 0) {
+          const movementCurrency = String(paymentInfo.currency_id ?? currency).toLowerCase();
+          tx.set(directPaymentRef, {
+            method: 'mercadopago', status: paymentStatus, amount: grossPaid, currency: movementCurrency,
+            movementType: 'payment', mercadoPagoPaymentId: String(paymentId), updatedAt: now,
+            ...(directPayment.exists() ? {} : { createdAt: now }),
+          }, { merge: true });
+          if (isApproved && Number.isSafeInteger(refunded) && refunded > 0 && refunded <= grossPaid) {
+            tx.set(refundedPaymentRef, {
+              method: 'mercadopago', status: 'refunded', amount: refunded, currency: movementCurrency,
+              movementType: 'refund', mercadoPagoPaymentId: String(paymentId), updatedAt: now,
+              ...(refundedPayment.exists() ? {} : { createdAt: now }),
+            }, { merge: true });
+          } else if (refundedPayment.exists()) {
+            tx.update(refundedPaymentRef, { status: 'voided', updatedAt: now });
+          }
         }
 
         // Email al cliente (solo si aprobado). Si el envío inmediato

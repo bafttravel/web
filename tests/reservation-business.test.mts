@@ -1,0 +1,89 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { reservationBusinessStatus, reservationServiceExecuted } from '../lib/reservas/business-status.ts';
+import { repriceItinerary } from '../lib/reservas/itinerary-pricing.ts';
+import { manualPassengerSchema, optionalReservationEmail, passengerAge, webPassengerSchema } from '../lib/reservas/passengers.ts';
+import { matchesReservationRecipient, readReservationStatusToken, reservationStatusUrl } from '../lib/reservas/status-link.ts';
+import { computeVentaFinance } from '../lib/sales/finance.ts';
+
+test('reserva manual permite fichas parciales, checkout exige identidad y deriva edad a la salida', () => {
+  assert.equal(optionalReservationEmail.safeParse(' ').success, true);
+  assert.equal(optionalReservationEmail.safeParse('invalido').success, false);
+  assert.deepEqual(manualPassengerSchema.parse({ document: '12345' }), { firstName: '', lastName: '', document: '12345' });
+  assert.equal(webPassengerSchema.safeParse({ firstName: 'Ana', lastName: 'Paz' }).success, false);
+  const passenger = { firstName: 'Ana', lastName: 'Paz', birthDate: '2008-02-29', phone: '11 5555 5500', document: 'AB123', nationality: 'Argentina' };
+  assert.equal(webPassengerSchema.safeParse(passenger).success, true);
+  assert.equal(webPassengerSchema.safeParse({ ...passenger, birthDate: '2009-02-29' }).success, false);
+  assert.equal(webPassengerSchema.safeParse({ ...passenger, nationality: ' ' }).success, false);
+  assert.equal(passengerAge(passenger.birthDate, '2026-02-28'), 17);
+  assert.equal(passengerAge(passenger.birthDate, '2026-03-01'), 18);
+});
+
+test('sólo los cobros acreditados en la moneda de la reserva cambian el estado', () => {
+  const reservation = { status: 'reserved', amountTotal: 10000, currency: 'ARS', paymentTrackingVersion: 1 };
+  const movement = (amount: number, status: string, movementType: string = 'payment', currency = 'ars') => (
+    { amount, status, method: 'transfer', movementType, currency }
+  );
+  const state = (...payments: ReturnType<typeof movement>[]) => reservationBusinessStatus(reservation, computeVentaFinance(reservation, payments));
+  assert.equal(state(movement(10000, 'pending'), movement(10000, 'paid', 'payment', 'USD')), 'pending');
+  assert.equal(state(movement(2000, 'paid')), 'reserved');
+  assert.equal(state(movement(10000, 'paid')), 'completed');
+  assert.equal(state(movement(10000, 'paid'), movement(1000, 'paid', 'refund')), 'reserved');
+  assert.equal(state(movement(10000, 'voided')), 'pending');
+  assert.equal(reservationBusinessStatus({ status: 'cancelled' }, { billedTotal: 100, totalPaid: 100 }), 'cancelled');
+  assert.equal(reservationBusinessStatus({ status: 'completed' }, { billedTotal: 100, totalPaid: 0 }), 'pending');
+  assert.equal(reservationBusinessStatus({ status: 'reserved', complimentary: true }, { billedTotal: 0, totalPaid: 0 }), 'completed');
+  assert.equal(reservationServiceExecuted({ status: 'completed', createdByAdmin: false }), false);
+  assert.equal(reservationServiceExecuted({ status: 'completed', createdByAdmin: false, operations: { serviceExecuted: true } }), true);
+});
+
+test('editar pasajeros conserva tarifas pactadas y sólo escala adicionales por persona', () => {
+  const reservation = {
+    people: 2, peopleMinors: 1, baseSubtotalAmount: 15000, amountTotal: 18000,
+    unitAmountAdults: 10000, unitAmountMinors: 5000,
+    selectedExtras: [
+      { code: 'packageAddon', label: 'Almuerzo', amount: 1000, scope: 'per_person' },
+      { code: 'manualExtra', label: 'Traslado', amount: 1000, scope: 'per_booking' },
+    ],
+  } as const;
+  const increased = repriceItinerary({ ...reservation, selectedExtras: [...reservation.selectedExtras] }, undefined, 2, 1);
+  assert.equal(increased.baseSubtotalAmount, 25000);
+  assert.equal(increased.amountTotal, 29000);
+  assert.deepEqual(increased.selectedExtras.map((extra) => extra.amount), [3000, 1000]);
+  const reduced = repriceItinerary({ ...increased, people: 3, peopleMinors: 1 }, undefined, 1, 0);
+  assert.equal(reduced.amountTotal, 12000);
+  assert.throws(() => repriceItinerary({ ...increased, people: 3, amountTotal: 28000 }, undefined, 1, 0), /no coincide/);
+});
+
+test('el enlace privado cifra la reserva, se puede reintentar y rechaza alteraciones, vencimiento y cambio de contacto', (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2027-01-02T00:00:00Z'));
+  const previousSecret = process.env.RESERVATION_STATUS_LINK_SECRET;
+  const previousSite = process.env.NEXT_PUBLIC_SITE_URL;
+  process.env.RESERVATION_STATUS_LINK_SECRET = randomBytes(32).toString('base64url');
+  process.env.NEXT_PUBLIC_SITE_URL = 'https://example.test';
+  t.after(() => {
+    if (previousSecret === undefined) delete process.env.RESERVATION_STATUS_LINK_SECRET;
+    else process.env.RESERVATION_STATUS_LINK_SECRET = previousSecret;
+    if (previousSite === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
+    else process.env.NEXT_PUBLIC_SITE_URL = previousSite;
+  });
+
+  const issue = () => reservationStatusUrl('reserve-123', 'cliente@example.test', 'version-1', Date.now());
+  const url = new URL(issue());
+  assert.equal(url.pathname, '/consultar-reserva/detalle');
+  assert.equal(url.search, '');
+  assert.equal(url.href, issue());
+  assert.doesNotMatch(Buffer.from(url.hash.slice(1), 'base64url').toString(), /reserve-123|cliente@example/);
+  const parsed = readReservationStatusToken(url.hash.slice(1));
+  assert.equal(parsed?.id, 'reserve-123');
+  assert.ok(parsed);
+  assert.equal(matchesReservationRecipient(parsed.recipient, 'CLIENTE@example.test', 'version-1'), true);
+  assert.equal(matchesReservationRecipient(parsed.recipient, 'otro@example.test', 'version-1'), false);
+  assert.equal(matchesReservationRecipient(parsed.recipient, 'cliente@example.test', 'version-2'), false);
+  const tampered = Buffer.from(url.hash.slice(1), 'base64url');
+  tampered[29] ^= 1;
+  assert.equal(readReservationStatusToken(tampered.toString('base64url')), null);
+  const expired = reservationStatusUrl('reserve-123', 'cliente@example.test', 'version-1', Date.parse('2025-01-01T00:00:00Z'));
+  assert.equal(readReservationStatusToken(new URL(expired).hash.slice(1)), null);
+});

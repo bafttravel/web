@@ -135,10 +135,10 @@ export type ReservationTravelerDetails = {
   diet?: string;
   firstName: string;
   lastName: string;
-  age: number;
-  birthDate: string;
-  phone: string;
-  document: string;
+  age?: number;
+  birthDate?: string;
+  phone?: string;
+  document?: string;
   travelerType?: 'adult' | 'minor' | null;
 };
 
@@ -146,19 +146,24 @@ export type ReservationExtraCode =
   | 'cocheCama'
   | 'panoramicos'
   | 'cafeteras'
-  | 'packageAddon';
+  | 'packageAddon'
+  | 'manualExtra';
 
 export type ReservationExtraSelection = {
   id?: string;
   code: ReservationExtraCode;
   label: string;
   amount: number;
+  unitAmount?: number;
   source?: 'seatLayout' | string | null;
   scope?: 'per_person' | 'per_booking' | string | null;
 };
 
 export type Reservation = {
   paymentTrackingVersion?: 1;
+  complimentary?: boolean;
+  statusLinkVersion?: string;
+  businessStatus?: import('@/lib/reservas/business-status').ReservationBusinessStatus;
   operations?: import('@/lib/operations/types').ReservationOperations;
   id: string;
   // Paquete (nuevo modelo)

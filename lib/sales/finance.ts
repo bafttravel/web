@@ -21,7 +21,7 @@ export type VentaFinance = {
   gatewayPaymentId: string;
 };
 
-const PAID_STATUSES = new Set(['paid', 'approved', 'accredited', 'completed', 'manual_confirmed']);
+const PAID_STATUSES = new Set(['paid', 'approved', 'accredited', 'completed', 'manual_confirmed', 'succeeded']);
 const PENDING_STATUSES = new Set(['pending', 'in_process', 'in_mediation', 'authorized', 'pending_waiting_payment', 'unknown']);
 const REFUND_OK_STATUSES = new Set(['refunded', 'paid', 'approved', 'completed', '']);
 
@@ -48,21 +48,15 @@ function isPendingStatus(status: string): boolean {
  *
  * - Suma movimientos manuales + automáticos respetando su estado real.
  * - Un pago de Mercado Pago en `pending`/`in_process` NO suma a cobrado (va a pendiente).
- * - Si no hay movimientos pero la reserva está pagada (paidAt / completed / MP approved),
- *   se considera cobrada vía fallback para no mostrar "saldo pendiente" falso (bug legacy MP).
+ * - Las reservas antiguas sin movimientos sólo usan una constancia de pago de la reserva.
  */
 export function computeVentaFinance(
-  reserva: Pick<Reservation, 'amountTotal' | 'currency' | 'status' | 'paymentMethod'> &
+  reserva: Pick<Reservation, 'amountTotal' | 'currency'> & { status: string } &
     Record<string, unknown>,
   payments: Array<Pick<ReservaPaymentEvent, 'amount' | 'movementType' | 'status' | 'method' | 'currency'> & Record<string, unknown>>,
 ): VentaFinance {
-  const currency =
-    String(
-      (payments.find((p) => typeof (p as { currency?: unknown }).currency === 'string' && String((p as { currency?: unknown }).currency).trim()) as { currency?: unknown } | undefined)?.currency ??
-        (reserva as { currency?: unknown }).currency ??
-        'ars',
-    ).trim() || 'ars';
-
+  const currency = String(reserva.currency ?? '').trim();
+  const knownCurrency = /^(ARS|USD|BRL|EUR)$/i.test(currency);
   const baseTotal = Math.max(0, Number((reserva as { amountTotal?: unknown }).amountTotal ?? 0) || 0);
 
   let adjustments = 0;
@@ -76,18 +70,14 @@ export function computeVentaFinance(
     const status = lowerStatus((payment as { status?: unknown }).status);
     const method = lowerStatus((payment as { method?: unknown }).method);
     if (status === 'voided' || (payment as { correctedBy?: unknown }).correctedBy) continue;
+    if (!knownCurrency || String(payment.currency ?? '').trim().toUpperCase() !== currency.toUpperCase()) continue;
 
     if (movementType === 'payment') {
       if (isPaidStatus(status)) {
         totalPaid += amount;
       } else if (isPendingStatus(status)) {
         // MP pendiente: no suma a cobrado.
-        if (method === 'mercadopago' || status === 'pending' || status === 'in_process' || status === 'authorized' || status === 'unknown') {
-          pendingAmount += amount;
-        } else {
-          // Movimiento manual sin estado claro: por defecto cuenta como cobrado.
-          totalPaid += amount;
-        }
+        pendingAmount += amount;
       } else if (status === 'refunded') {
         // Pago revertido: no suma.
         continue;
@@ -113,21 +103,17 @@ export function computeVentaFinance(
   const mpStatus = lowerStatus((reserva as { mercadoPagoStatus?: unknown }).mercadoPagoStatus);
   const mpPaymentId = String((reserva as { mercadoPagoPaymentId?: unknown }).mercadoPagoPaymentId ?? '').trim();
   const paidAt = (reserva as { paidAt?: unknown }).paidAt;
-  const reservaStatus = String((reserva as { status?: unknown }).status ?? '').toLowerCase();
 
-  const hasGatewayProof =
-    Boolean(mpPaymentId) && (mpStatus === 'approved' || mpStatus === 'accredited' || reservaStatus === 'completed' || Boolean(paidAt));
-  const hasReservaPaidSignal = reservaStatus === 'completed' || Boolean(paidAt) || mpStatus === 'approved' || mpStatus === 'accredited';
+  const hasGatewayProof = Boolean(mpPaymentId) && ['approved', 'accredited'].includes(mpStatus);
+  const wtStatus = lowerStatus(reserva.wetravelStatus);
+  const hasReservaPaidSignal = hasGatewayProof || Boolean(paidAt) &&
+    !['refunded', 'charged_back', 'cancelled', 'in_mediation'].includes(mpStatus) &&
+    !['refunded', 'disputed'].includes(wtStatus);
 
   let paidViaReservaFallback = false;
   const explicitPaymentTracking = (reserva as { paymentTrackingVersion?: unknown }).paymentTrackingVersion === 1;
-  if (!explicitPaymentTracking && payments.length === 0 && billedTotal > 0 && totalPaid === 0 && pendingAmount === 0 && hasReservaPaidSignal) {
-    totalPaid = billedTotal;
-    paidViaReservaFallback = true;
-  }
-  // Caso borde: hay docs pero ninguno contado (ej. solo "unknown") y la reserva prueba pago.
-  if (!explicitPaymentTracking && !paidViaReservaFallback && billedTotal > 0 && totalPaid === 0 && pendingAmount === 0 && payments.length > 0 && hasGatewayProof) {
-    totalPaid = billedTotal;
+  if (!explicitPaymentTracking && payments.length === 0 && baseTotal > 0 && hasReservaPaidSignal && knownCurrency) {
+    totalPaid = baseTotal;
     paidViaReservaFallback = true;
   }
 

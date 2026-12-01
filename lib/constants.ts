@@ -34,6 +34,7 @@ const adminEmailCandidate = String(
 export const ADMIN_EMAIL = adminEmailCandidate || 'admin@example.com';
 
 export const INTERNAL_NOTIFICATIONS_EMAIL = siteConfig.company.internalNotificationsEmail || siteConfig.company.contact.email;
+export const RESERVATIONS_EMAIL = siteConfig.company.internalNotificationsEmail || 'reservas@baftravel.com';
 
 export const CONTACT_INFO = {
   direccion: siteConfig.company.contact.direccion,

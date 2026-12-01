@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { verifyWeTravelSignature } from '@/lib/wetravel-webhook-signature';
-import { arrayUnion, collection, doc, getDocs, query, setDoc, Timestamp, updateDoc, where } from 'firebase/firestore';
+import { collection, doc, getDocs, query, setDoc, Timestamp, updateDoc, where } from 'firebase/firestore';
+import { FieldValue } from 'firebase-admin/firestore';
 import { db } from '@/lib/firebase';
+import { adminDb } from '@/lib/firebaseAdmin';
 import { normalizeWeTravelEvent } from '@/lib/wetravel-events';
 import { finalizeWeTravelPaidCheckout, releaseWeTravelHold } from '@/lib/wetravel-finalize';
 
@@ -78,11 +80,23 @@ export async function POST(request: Request) {
     if (event.status === 'refunded' || event.status === 'disputed') {
       const reservationId = String(intentData.reservationId || '').trim();
       if (reservationId) {
-        await updateDoc(doc(db, 'reservas', reservationId), {
-          status: event.status === 'refunded' ? 'cancelled' : 'pending',
-          wetravelStatus: event.status,
-          statusHistory: arrayUnion({ status: event.status === 'refunded' ? 'cancelled' : 'pending', actor: 'system', note: `WeTravel informó ${event.status}.`, createdAt: Timestamp.now() }),
-          updatedAt: Timestamp.now(),
+        if (!adminDb) throw new Error('Firebase Admin no está configurado');
+        const reservationRef = adminDb.collection('reservas').doc(reservationId);
+        await adminDb.runTransaction(async (tx) => {
+          const reservation = await tx.get(reservationRef);
+          if (!reservation.exists) return;
+          const payments = await tx.get(reservationRef.collection('payments').where('method', '==', 'wetravel'));
+          const status = event.status === 'refunded' || reservation.data()?.status === 'cancelled' ? 'cancelled' : 'pending';
+          const now = new Date();
+          for (const payment of payments.docs) {
+            if (!payment.data().movementType || payment.data().movementType === 'payment') {
+              tx.update(payment.ref, { status: event.status, updatedAt: now });
+            }
+          }
+          tx.update(reservationRef, {
+            status, wetravelStatus: event.status, updatedAt: now, financeVersion: FieldValue.increment(1),
+            statusHistory: FieldValue.arrayUnion({ status, actor: 'system', note: `WeTravel informó ${event.status}.`, createdAt: now }),
+          });
         });
       }
       await updateDoc(doc(db, 'checkoutIntents', intentId), { status: 'needs_review', wetravelStatus: event.status, updatedAt: Timestamp.now() });

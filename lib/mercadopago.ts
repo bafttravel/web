@@ -125,7 +125,7 @@ export function mapPaymentStatusToReservationStatus(
 ): 'pending' | 'reserved' | 'completed' | 'cancelled' {
   switch (mpStatus) {
     case 'approved':
-      return 'completed';
+      return 'reserved';
     case 'authorized':
     case 'in_process':
       return 'reserved';

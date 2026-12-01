@@ -5,8 +5,8 @@
 - `/admin/hoteles`: catálogo, estado activo, contacto y comisiones por efectivo, depósito/transferencia y tarjeta.
 - `/admin/proveedores`: catálogo de proveedores. `/admin/prestadores` conserva compatibilidad mediante redirección.
 - Editor de excursiones: condiciones hoteleras heredadas o particulares; costos por pasajero, reserva o porcentaje; declaración explícita de costos completos.
-- Alta manual de reservas: hotel vendedor independiente del retiro, dirección del catálogo, horario y nacionalidades. Sin sección de cobro ni pago inicial; los cobros se registran después desde los movimientos financieros.
-- Detalle de reservas: edición operativa/demográfica, PDF del voucher, compartir por WhatsApp.
+- Alta manual de reservas: correo y fichas de pasajeros opcionales. El hotel de retiro aporta su dirección del catálogo si existe; se puede guardar sin dirección. Sin sección de cobro ni pago inicial; los cobros se registran después desde los movimientos financieros.
+- Detalle de reservas: edición operativa y demográfica, vista previa para cambiar fecha y pasajeros, PDF del voucher y envío de un enlace de consulta. BAFT identifica la venta sin vendedor referido.
 - `/admin/pagos`: Pagos a proveedores, Pagos a hoteles, Pagos de hoteles a Baftravel, Balance Hotel / Baftravel y Liquidaciones Baftravel. Cada tarea tiene su concepto y formulario específicos, con reservas y hoteles/proveedores compatibles. Pagos parciales, compensación entre reservas del mismo hotel y moneda, historial por tarea, anulaciones con motivo y comprobantes conservan el motor existente. Caja, cierres e historial general no se ofrecen; sus registros históricos se conservan sin alteraciones. `/admin/finanzas` redirige a `/admin/pagos`.
 - `/admin` (Dashboard): análisis integrado con fechas de venta/salida/cobro, excursión, nacionalidad, edad, vendedor, hotel, proveedor, canal, medio, estado y moneda. Exporta todos los resultados a `.xlsx` con criterios de cálculo. La ruta anterior `/admin/reportes` redirige al Dashboard.
 
@@ -20,7 +20,7 @@ La comisión hotelera se calcula sobre la base de la excursión de la reserva �
 
 Las reglas aplicadas se conservan en la reserva. Cambiar el catálogo no recalcula su historia. El retiro no genera comisión. No puede reasignarse el hotel vendedor si hay movimientos financieros registrados.
 
-La reserva completada habilita automáticamente los pagos a proveedores; no hay un control separado de `Servicio realizado`. Cancelar una reserva completada no elimina la deuda con su proveedor.
+El estado comercial se calcula con los cobros acreditados: Reservado sin pago, Reservado pendiente con seña, Confirmada o Cancelada. Registrar el servicio realizado desde el detalle habilita el pago a proveedores. Cancelar una reserva cuyo servicio se realizó no elimina la deuda con su proveedor.
 
 El cobrador se asigna automáticamente: venta directa de Baftravel siempre cobra Baftravel; venta de hotel cobra el hotel en efectivo y Baftravel por transferencia o tarjeta. El hotel entrega a Baftravel en efectivo lo que recibió, descontando la comisión en efectivo que retiene. Baftravel puede pagar la comisión hotelera completa sobre la venta aunque el pasajero aún no haya pagado. Los pagos y recepciones de hoteles no dependen del estado de la reserva ni de `Servicio realizado`. Las confirmaciones y vouchers se gestionan automáticamente. Las compensaciones no mueven caja y pueden vincular dos reservas del mismo hotel y moneda. Los costos se reconocen una vez; pagar al proveedor no vuelve a descontarlos del margen. Los gastos vinculados a una reserva sí reducen su margen; gastos generales no se distribuyen automáticamente.
 
@@ -39,6 +39,8 @@ Requiere las credenciales Firebase Admin existentes (`FIREBASE_SERVICE_ACCOUNT` 
 Comprobantes: PDF/JPG/PNG hasta 5 MB, validación básica de firma, claves aleatorias y protección contra sobrescritura/eliminación desde los endpoints genéricos del proyecto. Se usa la infraestructura R2 existente. **El almacenamiento actual sirve URLs públicas a quien conozca el enlace**; para documentación contable sensible, configurar almacenamiento privado y descarga autenticada antes de uso productivo. No enviar comprobantes con secretos ni publicar sus enlaces.
 
 ## Emails
+
+Configurar `NEXT_PUBLIC_SITE_URL` con el dominio público y `RESERVATION_STATUS_LINK_SECRET` con 32 bytes aleatorios en base64url (`node -p "require('crypto').randomBytes(32).toString('base64url')"`). Usar la misma clave en el proceso que envía y el que verifica. El enlace vence al año; un cambio de email o de clave anterior lo invalida. La consulta con código y email/documento se conserva para correos viejos.
 
 Se mantiene confirmación y recordatorio/voucher 48 h antes. Altas manuales usan la cola existente; sin fecha no se programa un recordatorio. Reservas de último momento quedan listas para enviar en la próxima ejecución de la cola. La confirmación y el voucher se procesan automáticamente; se conserva el reenvío manual. El contenido operativo se vuelve a leer al enviar para no usar direcciones antiguas.
 

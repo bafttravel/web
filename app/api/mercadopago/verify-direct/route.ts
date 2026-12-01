@@ -342,17 +342,20 @@ export async function POST(request: Request) {
   }
   const currency = String(intentData.currency ?? 'ars');
   const amountTotal = Number(intentData.amountTotal ?? 0) || 0;
+  const paidAmount = Math.round(Number(paymentInfo?.transaction_amount) * 100);
+  const gatewayCurrency = String(paymentInfo?.currency_id ?? '').toLowerCase();
+  if (!Number.isSafeInteger(paidAmount) || paidAmount <= 0 || gatewayCurrency !== currency.toLowerCase()) {
+    return NextResponse.json({ error: 'No se pudo verificar el importe y la moneda del pago.' }, { status: 409 });
+  }
   const reservationStatus = mapPaymentStatusToReservationStatus(directPaymentStatus);
   const payer = paymentInfo?.payer;
-  const customerEmail = payer?.email || intentData.customerEmail || '';
-  const customerName = payer?.first_name
-    ? `${payer.first_name} ${payer.last_name || ''}`.trim()
-    : intentData.customerName || '';
+  const customerEmail = intentData.customerEmail || payer?.email || '';
+  const customerName = intentData.customerName || `${payer?.first_name ?? ''} ${payer?.last_name ?? ''}`.trim();
   if (!customerEmail) {
     return NextResponse.json({ error: 'El pago no trae email para confirmar.' }, { status: 400 });
   }
-  const customerPhone = payer?.phone?.number || intentData.customerPhone || '';
-  const customerDocument = payer?.identification?.number || intentData.customerDocument || '';
+  const customerPhone = intentData.customerPhone || payer?.phone?.number || '';
+  const customerDocument = intentData.customerDocument || payer?.identification?.number || '';
   const from = getFromEmail(true);
   const replyTo = process.env.SUPPORT_EMAIL || getFromEmail(false);
   const now = Timestamp.now();
@@ -417,7 +420,7 @@ export async function POST(request: Request) {
     pkg,
     amountTotal,
     people,
-    status: reservationStatus === 'completed' ? 'completed' : 'pending',
+    status: 'completed',
   });
 
   const reservationId = `mp_${directPaymentId}`;
@@ -591,8 +594,8 @@ export async function POST(request: Request) {
         {
           method: 'mercadopago',
           status: String(directPaymentStatus ?? 'unknown'),
-          amount: amountTotal || 0,
-          currency: String(currency || 'ars').toLowerCase(),
+           amount: paidAmount,
+           currency: gatewayCurrency,
           message: `Pago aprobado (ID: ${directPaymentId})`,
           mercadoPagoPaymentId: String(directPaymentId),
           createdAt: now,

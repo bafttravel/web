@@ -10,7 +10,6 @@ import { z } from 'zod';
 import {
   addReservaAttachments,
   getReservaById,
-  updateReservaStatus,
 } from '@/lib/reservas';
 import { getPaqueteById } from '@/lib/paquetes';
 import { randomUUID } from 'crypto';
@@ -19,7 +18,6 @@ import { db } from '@/lib/firebase';
 import { getVendorById, getReferralByCode } from '@/lib/vendors';
 import {
   computeCommission,
-  nextPayoutStatusForReservationStatus,
   reservationHasConfirmedPayment,
   resolvePayoutStatus,
   syncReservationPayoutStatus,
@@ -51,9 +49,13 @@ import {
   resolveReservationExtraSelections,
 } from '@/lib/packages/resolve-departure';
 import { buildReservationPricingSnapshot } from '@/lib/sales/orchestrator';
-import { calculateVoucherReminderSchedule } from '@/lib/vouchers/schedule';
 import { buildReservationAttachment } from '@/lib/reservas/attachments';
 import { removeReservaAttachmentsById } from '@/lib/admin/reservation-attachments';
+import { manualPassengerSchema, optionalBirthDate, optionalReservationEmail } from '@/lib/reservas/passengers';
+import { changeReservationItinerary, itinerarySchema } from '@/lib/admin/reservation-itinerary';
+import { reservationExtraLineAmount } from '@/lib/reservas/extra-pricing';
+import { reservationServiceExecuted } from '@/lib/reservas/business-status';
+import { computeVentaFinance } from '@/lib/sales/finance';
 
 const COLLECTION = 'reservas';
 
@@ -80,30 +82,6 @@ const paymentMovementSchema = z.object({
   reference: z.string().max(80).optional(),
   message: z.string().trim().max(160).default(''),
   occurredAt: z.string().datetime().optional(),
-});
-
-const travelerSchema = z.object({
-  nationality: z.string().trim().max(80).optional(),
-  diet: z.string().trim().max(1000).optional(),
-  firstName: z.string().min(2).max(80),
-  lastName: z.string().min(2).max(80),
-  age: z.number().int().min(0).max(120),
-  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  phone: z.string().min(8).max(40),
-  document: z.string().min(3).max(40),
-  travelerType: z.enum(['adult', 'minor']).nullable().optional(),
-});
-
-const editableTravelerSchema = z.object({
-  nationality: z.string().trim().max(80).optional(),
-  diet: z.string().trim().max(1000).optional(),
-  firstName: z.string().trim().max(80).optional(),
-  lastName: z.string().trim().max(80).optional(),
-  age: z.number().int().min(0).max(120).optional(),
-  birthDate: z.string().max(10).optional(),
-  phone: z.string().trim().max(40).optional(),
-  document: z.string().trim().max(40).optional(),
-  travelerType: z.enum(['adult', 'minor']).nullable().optional(),
 });
 
 /**
@@ -144,14 +122,14 @@ const adminReservaSchema = z.object({
   peopleMinors: z.number().int().min(0).max(50).optional(),
   depositPercentAdults: z.number().min(0).max(100).optional(),
   depositPercentMinors: z.number().min(0).max(100).optional(),
-  customerEmail: z.string().email(),
-  customerName: z.string().min(2),
+  customerEmail: optionalReservationEmail.default(''),
+  customerName: z.string().trim().max(120).default(''),
   customerPhone: z.string().max(40).optional(),
   customerCountry: z.string().max(40).optional(),
   customerDocument: z.string().max(40).optional(),
-  customerBirthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  customerBirthDate: optionalBirthDate.optional(),
   customerComments: z.string().max(500).optional(),
-  passengerDetails: z.array(travelerSchema).max(49).optional(),
+  passengerDetails: z.array(manualPassengerSchema).max(49).optional(),
   attachments: z.array(attachmentSchema).optional(),
   status: reservationStatusEnum.optional(),
   statusNote: z.string().max(500).optional(),
@@ -173,15 +151,8 @@ const adminReservaSchema = z.object({
   const total = a + m;
   const people = total > 0 ? total : typeof data.people === 'number' ? data.people : 0;
   const additionalTravelers = Math.max(0, people - 1);
-  if (!data.customerBirthDate) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['customerBirthDate'],
-      message: 'La fecha de nacimiento es obligatoria.',
-    });
-  }
   const passengerCount = Array.isArray(data.passengerDetails) ? data.passengerDetails.length : 0;
-  if (passengerCount !== additionalTravelers) {
+  if (passengerCount > additionalTravelers) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['passengerDetails'],
@@ -197,6 +168,9 @@ const adminUpdateSchema = z.object({
   attachments: z.array(attachmentSchema).optional(),
   removeAttachments: z.array(z.object({ id: z.string().min(1) })).optional(),
   date: z.string().min(1).optional(),
+  itinerary: itinerarySchema.optional(),
+  complimentary: z.literal(true).optional(),
+  enqueueCustomerConfirmationEmail: z.boolean().optional(),
   vendorId: z.string().min(1).optional(),
   referralCode: z.string().max(60).optional(),
   clearReferredBy: z.boolean().optional(),
@@ -206,14 +180,14 @@ const adminUpdateSchema = z.object({
   addPaymentEvent: paymentMovementSchema.optional(),
   correctPaymentEvent: correctionMovementSchema.optional(),
   updateCustomer: z.object({
-    customerName: z.string().trim().min(2).max(120),
-    customerEmail: z.string().trim().email().max(200),
+    customerName: z.string().trim().max(120),
+    customerEmail: optionalReservationEmail,
     customerPhone: z.string().trim().max(40).optional(),
     customerCountry: z.string().trim().max(80).optional(),
     customerDocument: z.string().trim().max(40).optional(),
-    customerBirthDate: z.string().trim().max(10).optional(),
+    customerBirthDate: optionalBirthDate.optional(),
     customerComments: z.string().trim().max(1000).optional(),
-    passengerDetails: z.array(editableTravelerSchema).max(49).optional(),
+    passengerDetails: z.array(manualPassengerSchema).max(49).optional(),
   }).optional(),
   /** Sumar un adicional existente a una venta ya creada (edición). */
   addAddonExtra: manualExtraSchema.optional(),
@@ -234,11 +208,6 @@ function parseDate(value: unknown): string {
 
 function getErrorMessage(error: unknown, fallback = 'Error desconocido'): string {
   return error instanceof Error ? error.message : fallback;
-}
-
-function isEnabledDate(paquete: Awaited<ReturnType<typeof getPaqueteById>> | null, date: string): boolean {
-  if (!paquete) return false;
-  return resolveDepartureConfig(paquete, date).enabled;
 }
 
 function formatEmailDate(date: string): string {
@@ -422,6 +391,7 @@ async function enqueueReservationEmailJob(options: {
     options.type === 'cliente_confirmacion_compra' || options.type === 'cliente_voucher_48hs'
       ? reservation.customerEmail
       : INTERNAL_NOTIFICATIONS_EMAIL;
+  if (!to) throw new Error('La reserva no tiene un destinatario para este correo.');
   const html =
     options.type === 'cliente_confirmacion_compra'
       ? buildClienteCompraConfirmadaHtml(emailData)
@@ -447,9 +417,10 @@ async function enqueueReservationEmailJob(options: {
       reservationId: options.reservationId,
       now,
       nextAttemptAt: options.nextAttemptAt || now,
-      extra: typeof options.scheduledDepartureAtMs === 'number'
-        ? { scheduledDepartureAtMs: options.scheduledDepartureAtMs }
-        : undefined,
+      extra: {
+        ...(typeof options.scheduledDepartureAtMs === 'number' ? { scheduledDepartureAtMs: options.scheduledDepartureAtMs } : {}),
+        ...(options.type.startsWith('cliente_') ? { statusLinkVersion: reservation.statusLinkVersion ?? null } : {}),
+      },
     })
   );
 
@@ -532,7 +503,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
     if (people > maxPeople) {
       return NextResponse.json({ error: `Máximo permitido por reserva: ${maxPeople}` }, { status: 400 });
     }
-    if (!isEnabledDate(paquete, payload.date)) {
+    if (!departureConfig.enabled || payload.date === 'sin-fecha' && paquete.salidas?.some((departure) => departure.fecha)) {
       return NextResponse.json({ error: 'La fecha seleccionada no está habilitada para este paquete.' }, { status: 400 });
     }
 
@@ -606,10 +577,11 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
       packageId: paquete.id,
       amountTotal: repriced.subtotalAmount,
       people,
-      status: payload.status ?? 'reserved',
+      status: payload.status === 'cancelled' ? 'cancelled' : 'reserved',
       vendorId: payload.vendorId,
       referralCode: payload.referralCode,
-      hasConfirmedPayment: (payload.status ?? 'reserved') === 'reserved' || payload.status === 'completed',
+      hasConfirmedPayment: Boolean(payload.status !== 'cancelled' && payload.initialPayment &&
+        payload.initialPayment.method !== 'pending' && (payload.initialPayment.amount ?? repriced.subtotalAmount) > 0),
     });
 
     // El código se reserva en su propia transacción ANTES: así la transacción
@@ -626,13 +598,15 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
     }
 
     const now = Timestamp.now();
-    const status = payload.status ?? 'reserved';
+    const status = payload.status === 'cancelled' ? 'cancelled' : 'reserved';
+    const initialPaymentAmount = status !== 'cancelled' && payload.initialPayment && payload.initialPayment.method !== 'pending'
+      ? payload.initialPayment.amount ?? repriced.subtotalAmount : 0;
     const packageOperationsDoc = await adminDb?.collection('packageOperations').doc(paquete.id).get();
-    const operationInput = { ...(payload.operations ?? { ...EMPTY_RESERVATION_OPERATIONS }), serviceExecuted: status === 'completed', automaticEmails: true };
+    const operationInput = { ...(payload.operations ?? { ...EMPTY_RESERVATION_OPERATIONS }), serviceExecuted: false, automaticEmails: true };
     const operations = await snapshotOperations(operationInput, packageOperationsDoc?.data() as PackageOperations | undefined);
     if (payload.initialPayment?.amount !== undefined && payload.initialPayment.amount > repriced.subtotalAmount) return NextResponse.json({ error: 'El cobro inicial no puede superar el total de la reserva' }, { status: 400 });
     const reservaRef = payload.requestId ? doc(db, COLLECTION, payload.requestId) : doc(collection(db, COLLECTION));
-    const seatsNeeded = Boolean(seatsEnabled && seatLayoutId && payload.date !== 'sin-fecha');
+    const seatsNeeded = Boolean(status !== 'cancelled' && seatsEnabled && seatLayoutId && payload.date !== 'sin-fecha');
     const departureId = getSeatDepartureId(paquete.id, payload.date);
     const seatResRef = doc(db, 'seatReservations', departureId);
 
@@ -685,7 +659,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
             if (s !== 'available') throw new Error('Una o más butacas no están disponibles.');
           }
 
-          const seatTargetStatus: SeatStatus = status === 'completed' ? 'paid' : 'reserved';
+          const seatTargetStatus: SeatStatus = initialPaymentAmount > 0 && initialPaymentAmount >= repriced.subtotalAmount ? 'paid' : 'reserved';
           for (const seatId of seatIds) {
             seatsMap[seatId] = {
               status: seatTargetStatus,
@@ -732,7 +706,9 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
           depositPercentMinors: repriced.depositPercentMinors,
           baseSubtotalAmount: repriced.baseSubtotalAmount,
           extrasTotalAmount: repriced.extrasTotalAmount,
-          selectedExtras: selectedExtras.length ? selectedExtras : null,
+          selectedExtras: selectedExtras.length ? selectedExtras.map((extra) => ({ ...extra,
+            unitAmount: extra.amount, amount: reservationExtraLineAmount(extra, people),
+          })) : null,
           amountTotal: repriced.subtotalAmount,
           currency,
           paymentMethod: 'admin',
@@ -787,7 +763,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
               createdAt: now,
             },
           ],
-          paidAt: status === 'completed' && payload.initialPayment?.method !== 'pending' && (payload.initialPayment?.amount ?? repriced.subtotalAmount) >= repriced.subtotalAmount ? now : null,
+          paidAt: initialPaymentAmount > 0 && initialPaymentAmount >= repriced.subtotalAmount ? now : null,
           voucherSent: false,
           voucherSentAt: null,
           emailDelivery: buildDefaultEmailDelivery(),
@@ -796,7 +772,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
           ...(referredBy ? { referredBy } : {}),
         });
 
-        if ((status === 'reserved' || status === 'completed') && payload.initialPayment?.method !== 'pending' && (payload.initialPayment?.amount ?? repriced.subtotalAmount) > 0) {
+        if (status === 'reserved' && initialPaymentAmount > 0 && payload.initialPayment) {
           const paymentRef = doc(collection(db, COLLECTION, reservaRef.id, 'payments'), `admin_${reservaRef.id}`);
           tx.set(
             paymentRef,
@@ -804,7 +780,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
               method: payload.initialPayment?.method ?? 'admin',
               collectedBy: collectorForPayment(operations.sellerHotelId, payload.initialPayment?.method ?? 'admin'),
               status: 'paid',
-              amount: payload.initialPayment?.amount ?? repriced.subtotalAmount,
+              amount: initialPaymentAmount,
               currency,
               message: payload.statusNote ?? (isVendor ? 'Reserva cargada por vendedor' : 'Pago registrado por admin'),
               createdAt: now,
@@ -857,203 +833,121 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
   }
 
   try {
-    if (payload.status && payload.status !== reservation.status) {
-      const hasSeats = Array.isArray((reservation as any).selectedSeats) && (reservation as any).selectedSeats.length > 0;
-      const seatLayoutId = (reservation as any).seatLayoutId ? String((reservation as any).seatLayoutId) : '';
-      const shouldTouchSeats = hasSeats && seatLayoutId && reservation.date && reservation.date !== 'sin-fecha';
-      if (shouldTouchSeats) {
-        const paquete = await getPaqueteById(reservation.packageId ?? reservation.experienceId);
-        const seatsEnabled = paquete ? resolveDepartureConfig(paquete, reservation.date).seatsEnabled : false;
-        if (seatsEnabled) {
-          const selectedSeatLabels = (reservation as any).selectedSeats.map((s: any) => String(s));
-          const nextSeatStatus: SeatStatus = payload.status === 'completed' ? 'paid' : payload.status === 'cancelled' ? 'available' : 'reserved';
-          const seatDepartureId = getSeatDepartureId(String(reservation.packageId ?? reservation.experienceId), reservation.date);
-          const seatResRef = doc(db, 'seatReservations', seatDepartureId);
-          const templateRef = doc(db, 'seatLayouts', seatLayoutId);
-          try {
-            await runTransaction(db, async (tx) => {
-              const templateSnap = await tx.get(templateRef);
-              if (!templateSnap.exists()) throw new Error('Plantilla de micro no encontrada.');
-              const template = { id: templateSnap.id, ...(templateSnap.data() as any) } as SeatLayoutTemplate;
-              const seatIds = seatIdsFromLabels(template, selectedSeatLabels);
-              if (seatIds.length !== selectedSeatLabels.length) throw new Error('Una o más butacas no existen en la plantilla.');
-
-              const seatResSnap = await tx.get(seatResRef);
-              if (!seatResSnap.exists()) throw new Error('No se encontró el mapa de butacas para esta salida.');
-              const seatResData: any = seatResSnap.data();
-              const seatsMap: Record<string, any> = { ...(seatResData?.seats ?? {}) };
-
-              if (payload.status !== 'cancelled') {
-                for (const seatId of seatIds) {
-                  const seat = seatsMap[seatId];
-                  if (!seat) throw new Error('Una o más butacas no existen en la salida.');
-                  const s = String(seat.status ?? 'available') as SeatStatus;
-                  if (s === 'available') continue;
-                  if (String(seat.reservationId ?? '') === reservation.id) continue;
-                  throw new Error('Una o más butacas ya no están disponibles.');
-                }
-              }
-
-              for (const seatId of seatIds) {
-                const seat = seatsMap[seatId];
-                if (!seat) continue;
-                if (payload.status === 'cancelled') {
-                  if (String(seat.reservationId ?? '') !== reservation.id) continue;
-                  seatsMap[seatId] = { status: 'available', holdId: null, cartId: null, cartItemId: null, orderId: null, reservationId: null, expiresAt: null, blockedBy: null, updatedAt: Timestamp.now() };
-                } else {
-                  seatsMap[seatId] = { status: nextSeatStatus, holdId: null, cartId: null, cartItemId: null, orderId: (reservation as any).orderId ?? null, reservationId: reservation.id, expiresAt: null, blockedBy: null, updatedAt: Timestamp.now() };
-                }
-              }
-
-              tx.set(seatResRef, { seats: seatsMap, updatedAt: Timestamp.now() }, { merge: true });
-            });
-          } catch (error) {
-            return NextResponse.json(
-              { error: getErrorMessage(error, 'No se pudo actualizar butacas') },
-              { status: 400 }
-            );
-          }
+    const itinerary = payload.itinerary ?? (payload.date && payload.date !== reservation.date
+      ? itinerarySchema.parse({ date: payload.date }) : null);
+    if (itinerary) {
+      if (!adminDb || ctx.role !== 'admin') return NextResponse.json({ error: 'No se pudo verificar el acceso' }, { status: 403 });
+      try {
+        const preview = await changeReservationItinerary(adminDb, reservation, itinerary, ctx.email, payload.note);
+        if (!itinerary.preview) {
+          await prepareReservationOperations(reservation.id, true).catch((error) => console.error('[reservas] actualización de avisos:', error));
         }
-      }
-
-      await updateReservaStatus(payload.reservationId, payload.status, {
-        note: payload.note,
-      });
-      if (payload.status === 'completed' || payload.status === 'cancelled') {
-        const voucherJobId = String((reservation as any).emailDelivery?.customerVoucher?.jobId ?? '');
-        if (voucherJobId) {
-          const voucherJobRef = doc(db, 'emailJobs', voucherJobId);
-          const voucherJob = await getDoc(voucherJobRef).catch(() => null);
-          const now = Timestamp.now();
-          if (voucherJob?.exists() && voucherJob.data()?.status !== 'sent') {
-            const reason = `La reserva cambió a ${payload.status}; se canceló el voucher pendiente.`;
-            await updateDoc(voucherJobRef, { status: 'cancelled', lastError: reason, updatedAt: now }).catch(() => null);
-            await updateDoc(doc(db, COLLECTION, payload.reservationId), {
-              'emailDelivery.customerVoucher.status': 'cancelled',
-              'emailDelivery.customerVoucher.error': reason,
-              voucherScheduledAt: null,
-              updatedAt: now,
-            }).catch(() => null);
-          }
-        }
-      }
-      if (payload.status === 'completed' || payload.status === 'cancelled') {
-        const payoutStatus = nextPayoutStatusForReservationStatus(payload.status);
-        await updateDoc(doc(db, COLLECTION, payload.reservationId), {
-          'referredBy.payoutStatus': payoutStatus,
-          ...(payload.status === 'completed' ? { 'operations.serviceExecuted': true } : {}),
-          updatedAt: Timestamp.now(),
-        }).catch(() => null);
+        return NextResponse.json({ success: true, itinerary: preview });
+      } catch (error) {
+        return NextResponse.json({ error: getErrorMessage(error, 'No se pudo actualizar el viaje') }, { status: 409 });
       }
     }
-    if (payload.date && payload.date !== reservation.date) {
-      const paquete = await getPaqueteById(reservation.packageId ?? reservation.experienceId);
-      if (!paquete) {
-        return NextResponse.json({ error: 'Paquete no encontrado' }, { status: 404 });
+    if (payload.status) {
+      const status = payload.status;
+      if (status !== 'cancelled' && (status !== 'completed' || ctx.role !== 'admin')) {
+        return NextResponse.json({ error: 'El estado de la reserva se actualiza a partir de sus cobros.' }, { status: 400 });
       }
-      if (!isEnabledDate(paquete, payload.date)) {
-        return NextResponse.json({ error: 'La nueva fecha no está habilitada para este paquete.' }, { status: 400 });
-      }
-      const historyEntry = {
-        status: reservation.status,
-        actor: 'admin' as const,
-        note: payload.note ?? `Reprogramada a ${payload.date}`,
-        createdAt: Timestamp.now(),
-      };
-      await updateDoc(doc(db, COLLECTION, payload.reservationId), {
-        date: payload.date,
-        updatedAt: Timestamp.now(),
-        statusHistory: arrayUnion(historyEntry),
-        capacitySnapshot: {
-          date: payload.date,
-          maxPeoplePerBooking: typeof paquete.bookingConfig?.maxPeoplePerBooking === 'number' ? paquete.bookingConfig.maxPeoplePerBooking : null,
-          hasSpecificDates: Boolean(paquete.bookingConfig?.hasSpecificDates),
-          enabled: paquete.bookingConfig?.enabled !== false,
-        },
-      });
-
-      const paidAt = (reservation as any).paidAt;
-      const voucherAlreadySent = Boolean((reservation as any).voucherSent);
-      const customerEmail = String((reservation as any).customerEmail ?? '').trim();
-      const resultingReservationStatus = payload.status ?? reservation.status;
-      const now = Timestamp.now();
-      const existingJobId = String((reservation as any).emailDelivery?.customerVoucher?.jobId ?? '');
-      const shouldManageVoucher = Boolean(customerEmail && (paidAt || existingJobId));
-      if (shouldManageVoucher) {
-        const schedule = calculateVoucherReminderSchedule({
-          date: payload.date,
-          departureTime: (reservation as any).operations?.pickupTime || (reservation as any).departureTime,
-          timeZone: (reservation as any).timeZone ?? (reservation as any).timezone,
-          nowMs: now.toMillis(),
-        });
-        const previousJobRef = existingJobId ? doc(db, 'emailJobs', existingJobId) : null;
-        const previousJob = previousJobRef ? await getDoc(previousJobRef).catch(() => null) : null;
-        const previousWasSent = voucherAlreadySent || previousJob?.data()?.status === 'sent';
-
-        if (schedule.kind === 'scheduled' && resultingReservationStatus === 'reserved') {
-          const nextAttemptAt = Timestamp.fromMillis(schedule.nextAttemptAtMs);
-          const jobId = previousWasSent
-            ? `${payload.reservationId}_cliente_voucher_48hs_${schedule.departureAtMs}`
-            : existingJobId || `${payload.reservationId}_cliente_voucher`;
-          await enqueueReservationEmailJob({
-            reservationId: payload.reservationId,
-            type: 'cliente_voucher_48hs',
-            nextAttemptAt,
-            jobId,
-            scheduledDepartureAtMs: schedule.departureAtMs,
-          });
-          await updateDoc(doc(db, COLLECTION, payload.reservationId), {
-            voucherScheduledAt: nextAttemptAt,
-            voucherSent: false,
-            voucherSentAt: null,
-            updatedAt: now,
-          }).catch(() => null);
-        } else {
-          const reason = schedule.kind === 'skipped'
-            ? schedule.reason === 'departure_already_passed'
-              ? 'La salida ya ocurrió; se canceló el recordatorio vencido.'
-              : 'No hay una fecha y hora de salida válidas para programar el voucher.'
-            : 'La reserva ya no está activa.';
-          if (previousJobRef && previousJob?.data()?.status !== 'sent') {
-            await updateDoc(previousJobRef, { status: 'cancelled', lastError: reason, updatedAt: now }).catch(() => null);
-          }
-          await updateDoc(doc(db, COLLECTION, payload.reservationId), {
-            voucherScheduledAt: null,
-            voucherSent: false,
-            voucherSentAt: null,
-            'emailDelivery.customerVoucher.status': 'cancelled',
-            'emailDelivery.customerVoucher.error': reason,
-            updatedAt: now,
-          }).catch(() => null);
+      const ref = doc(db, COLLECTION, reservation.id);
+      await runTransaction(db, async (tx) => {
+        const snapshot = await tx.get(ref);
+        if (!snapshot.exists()) throw new Error('La reserva no existe.');
+        const current = snapshot.data();
+        if (current.status === status && (status === 'cancelled' || reservationServiceExecuted({ status: current.status,
+          createdByAdmin: current.createdByAdmin, operations: current.operations, statusHistory: current.statusHistory }))) return;
+        if (current.status === 'cancelled') throw new Error('La reserva ya está cancelada.');
+        if (ctx.role === 'vendor' && (current.referredBy?.vendorId !== ctx.vendor?.id ||
+            !current.createdByAdmin || !['pending', 'reserved'].includes(current.status))) {
+          throw new Error('La reserva no se puede cancelar desde el portal del vendedor.');
         }
-      }
+        const mapRef = status === 'cancelled' && current.date !== 'sin-fecha' && current.seatLayoutId
+          ? doc(db, 'seatReservations', getSeatDepartureId(current.packageId ?? current.experienceId, current.date)) : null;
+        const seatMap = mapRef ? await tx.get(mapRef) : null;
+        const jobId = current.emailDelivery?.customerVoucher?.jobId;
+        const jobRef = jobId ? doc(db, 'emailJobs', jobId) : null;
+        const job = jobRef ? await tx.get(jobRef) : null;
+        const now = Timestamp.now();
+        if (mapRef && seatMap?.exists()) {
+          const seats = { ...seatMap.data().seats };
+          for (const [id, seat] of Object.entries(seats)) {
+            if ((seat as { reservationId?: string })?.reservationId !== reservation.id) continue;
+            seats[id] = { status: 'available', reservationId: null, holdId: null, cartId: null, cartItemId: null, orderId: null, expiresAt: null, blockedBy: null, updatedAt: now };
+          }
+          tx.update(mapRef, { seats, updatedAt: now });
+        }
+        const note = status === 'cancelled' ? 'Reserva cancelada' : 'Servicio realizado';
+        const cancelVoucher = job?.exists() && !['sent', 'sending'].includes(job.data().status);
+        if (cancelVoucher && jobRef) tx.update(jobRef, { status: 'cancelled', lastError: note, updatedAt: now });
+        tx.update(ref, {
+          status, updatedAt: now,
+          ...(status === 'cancelled' ? { cancelledByOperator: true } : {}),
+          ...(status === 'completed' ? { 'operations.serviceExecuted': true } : {}),
+          ...(cancelVoucher ? { 'emailDelivery.customerVoucher.status': 'cancelled', 'emailDelivery.customerVoucher.error': note, voucherScheduledAt: null } : {}),
+          statusHistory: arrayUnion({ status, actor: ctx.role, actorEmail: ctx.email, note: payload.note?.trim() || note, createdAt: now }),
+        });
+      });
     }
     if (payload.updateCustomer) {
       const customer = payload.updateCustomer;
-      const customerEmail = normalizeEmail(customer.customerEmail) ?? customer.customerEmail.trim().toLowerCase();
+      const customerEmail = normalizeEmail(customer.customerEmail) ?? '';
       const customerName = customer.customerName.trim();
-      const now = Timestamp.now();
-      await updateDoc(doc(db, COLLECTION, payload.reservationId), {
-        customerName,
-        customerNameLower: customerName.toLowerCase(),
-        customerEmail,
-        customerEmailLower: customerEmail,
-        customerPhone: customer.customerPhone?.trim() ?? '',
-        customerPhoneNormalized: normalizeDigits(customer.customerPhone),
-        customerCountry: customer.customerCountry?.trim() ?? '',
-        customerDocument: customer.customerDocument?.trim() ?? '',
-        customerDocumentNormalized: normalizeDigits(customer.customerDocument),
-        customerBirthDate: customer.customerBirthDate?.trim() ?? '',
-        customerComments: customer.customerComments?.trim() ?? '',
-        ...(customer.passengerDetails ? { passengerDetails: customer.passengerDetails } : {}),
-        updatedAt: now,
-        statusHistory: arrayUnion({
-          status: reservation.status,
-          actor: 'admin',
-          note: 'Datos del cliente y pasajeros actualizados en esta reserva.',
-          createdAt: now,
-        }),
-      });
+      const ref = doc(db, COLLECTION, reservation.id);
+      try {
+        await runTransaction(db, async (tx) => {
+          const current = (await tx.get(ref)).data();
+          if (!current || current.createdByAdmin === false && (!customerEmail || !customerName) ||
+              (customer.passengerDetails?.length ?? 0) > current.people - 1) {
+            throw new Error('Revisá los datos del cliente y la cantidad de acompañantes.');
+          }
+          const now = Timestamp.now();
+          const emailChanged = customerEmail !== (normalizeEmail(current.customerEmail) ?? '');
+          const emailDelivery = buildDefaultEmailDelivery();
+          tx.update(ref, {
+            customerName, customerNameLower: customerName.toLowerCase(), customerEmail, customerEmailLower: customerEmail,
+            ...(emailChanged ? { statusLinkVersion: randomUUID(), voucherSent: false, voucherSentAt: null, voucherScheduledAt: null,
+              'emailDelivery.customerConfirmation': emailDelivery.customerConfirmation,
+              'emailDelivery.customerVoucher': emailDelivery.customerVoucher } : {}),
+            customerPhone: customer.customerPhone?.trim() ?? '',
+            customerPhoneNormalized: normalizeDigits(customer.customerPhone),
+            customerCountry: customer.customerCountry?.trim() ?? '',
+            customerDocument: customer.customerDocument?.trim() ?? '',
+            customerDocumentNormalized: normalizeDigits(customer.customerDocument),
+            customerBirthDate: customer.customerBirthDate?.trim() ?? '',
+            customerComments: customer.customerComments?.trim() ?? '',
+            ...(customer.passengerDetails ? { passengerDetails: customer.passengerDetails } : {}),
+            updatedAt: now,
+            statusHistory: arrayUnion({ status: current.status, actor: ctx.role, actorEmail: ctx.email,
+              note: 'Datos del cliente y pasajeros actualizados en esta reserva.', createdAt: now }),
+          });
+        });
+      } catch (error) {
+        return NextResponse.json({ error: getErrorMessage(error, 'No se pudieron actualizar los datos del cliente') }, { status: 409 });
+      }
+    }
+    if (payload.complimentary) {
+      if (!adminDb || ctx.role !== 'admin') return NextResponse.json({ error: 'No autorizado' }, { status: 403 });
+      const ref = adminDb.collection(COLLECTION).doc(reservation.id);
+      try {
+        await adminDb.runTransaction(async (tx) => {
+          const current = (await tx.get(ref)).data();
+          if (!current || current.status === 'cancelled') throw new Error('La reserva no está activa.');
+          if (current.complimentary) return;
+          const payments = await tx.get(ref.collection('payments'));
+          const finance = computeVentaFinance(current as Parameters<typeof computeVentaFinance>[0], payments.docs.map((doc) => doc.data()) as Parameters<typeof computeVentaFinance>[1]);
+          if (finance.billedTotal !== 0 || finance.totalPaid !== 0 || finance.pendingAmount !== 0) {
+            throw new Error('Registrá el descuento correspondiente y verificá los cobros antes de marcar la cortesía.');
+          }
+          const now = Timestamp.now();
+          tx.update(ref, { complimentary: true, updatedAt: now.toDate(), statusHistory: [...(current.statusHistory ?? []),
+            { status: current.status, actor: ctx.role, actorEmail: ctx.email, createdAt: now.toDate(), note: 'Cortesía registrada' }] });
+        });
+      } catch (error) {
+        return NextResponse.json({ error: getErrorMessage(error, 'No se pudo registrar la cortesía') }, { status: 409 });
+      }
     }
     if (payload.attachments?.length) {
       try {
@@ -1073,6 +967,9 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
     }
 
     if (payload.clearReferredBy) {
+      if (reservation.referredBy?.payoutStatus === 'paid') {
+        return NextResponse.json({ error: 'No se puede cambiar el vendedor de una comisión ya liquidada.' }, { status: 409 });
+      }
       await updateDoc(doc(db, COLLECTION, payload.reservationId), {
         referredBy: null,
         updatedAt: Timestamp.now(),
@@ -1265,21 +1162,23 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         const extraId = String(selected.id ?? randomUUID());
         const matchingExtraMovement = paymentSnapshot.docs.find((entry) => {
           const movement = entry.data();
-          if (movement.source !== 'manual' || movement.movementType !== 'extra' || movement.includedInTotal !== true || String(movement.status ?? '').toLowerCase() === 'voided' || Number(movement.amount ?? 0) !== Number(selected.amount ?? 0)) return false;
+          if (movement.source !== 'manual' || movement.movementType !== 'extra' || movement.includedInTotal !== true || String(movement.status ?? '').toLowerCase() === 'voided') return false;
           if (selected.id) return movement.extraId === selected.id;
-          return !movement.extraId && String(movement.message ?? '') === `Adicional sumado: ${String(selected.label ?? '')}`;
+          return !movement.extraId && Number(movement.amount ?? 0) === Number(selected.amount ?? 0) &&
+            String(movement.message ?? '') === `Adicional sumado: ${String(selected.label ?? '')}`;
         });
         let historyNote = '';
         if (payload.updateAddonExtra) {
           const update = payload.updateAddonExtra;
-          const previousAmount = Number(selected.amount ?? 0) || 0;
-          nextExtras[update.index] = { ...selected, id: extraId, label: update.title, amount: update.amount, scope: update.scope };
+          const previousAmount = reservationExtraLineAmount(selected, Number(current.people));
+          nextExtras[update.index] = { ...selected, id: extraId, label: update.title, amount: update.amount, scope: update.scope,
+            unitAmount: update.scope === 'per_person' ? update.amount / Math.max(1, Number(current.people) || 1) : null };
           historyNote = `Adicional editado: ${String(selected.label)} → ${update.title} (${previousAmount} → ${update.amount} centavos).`;
         } else {
           const removed = nextExtras.splice(edit.index, 1)[0];
           historyNote = `Adicional eliminado: ${String(removed?.label ?? 'Adicional')} (${Number(removed?.amount ?? 0)} centavos).`;
         }
-        const previousAmount = Number(selected.amount ?? 0) || 0;
+        const previousAmount = reservationExtraLineAmount(selected, Number(current.people));
         const nextAmount = payload.updateAddonExtra ? payload.updateAddonExtra.amount : 0;
         const delta = nextAmount - previousAmount;
         const replacementMovementRef = matchingExtraMovement && payload.updateAddonExtra
@@ -1319,7 +1218,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         tx.update(reservationRef, {
           selectedExtras: nextExtras,
           amountTotal: Math.max(0, (Number(current.amountTotal) || 0) + delta),
-          extrasTotalAmount: nextExtras.reduce((sum, item) => sum + (Number(item.amount) || 0), 0),
+          extrasTotalAmount: nextExtras.reduce((sum, item) => sum + reservationExtraLineAmount(item, Number(current.people)), 0),
           financeVersion: (Number(current.financeVersion) || 0) + 1,
           updatedAt: now.toDate(),
           statusHistory: [...history, {
@@ -1359,6 +1258,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
           code: 'manualExtra',
           label: title,
           amount: extraInCents,
+          unitAmount: Math.round(price * 100),
           source: 'manualExtra',
           scope: perPerson ? 'per_person' : 'per_booking',
         }];
@@ -1367,7 +1267,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         tx.update(reservationRef, {
           selectedExtras: nextExtras,
           amountTotal: Math.max(0, Number(current.amountTotal ?? 0) || 0) + extraInCents,
-          extrasTotalAmount: nextExtras.reduce((sum, item) => sum + (Number(item.amount) || 0), 0),
+          extrasTotalAmount: nextExtras.reduce((sum, item) => sum + reservationExtraLineAmount(item, peopleCount), 0),
           financeVersion: (Number(current.financeVersion) || 0) + 1,
           updatedAt: nowAddon.toDate(),
           statusHistory: [...history, {
@@ -1401,7 +1301,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
     await prepareReservationOperations(payload.reservationId, true).catch((error) => console.error('[reservas] preparación de avisos:', error));
 
     const emailResults: Array<{ type: string; sent: boolean; deferred?: boolean; error?: string }> = [];
-    const queueEmail = async (type: 'cliente_voucher_48hs' | 'admin_aviso') => {
+    const queueEmail = async (type: 'cliente_confirmacion_compra' | 'cliente_voucher_48hs' | 'admin_aviso') => {
       const jobId = await enqueueReservationEmailJob({ reservationId: payload.reservationId, type });
       if (!payload.sendEmailNow) {
         emailResults.push({ type, sent: false });
@@ -1414,6 +1314,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
     };
 
     if (payload.enqueueCustomerVoucherEmail) await queueEmail('cliente_voucher_48hs');
+    if (payload.enqueueCustomerConfirmationEmail) await queueEmail('cliente_confirmacion_compra');
     if (payload.enqueueAdminNotificationEmail) await queueEmail('admin_aviso');
 
     const emailError = emailResults.find((r) => r.error);

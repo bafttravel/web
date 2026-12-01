@@ -21,8 +21,12 @@ export async function GET(request: Request, { params }: RouteContext) {
   try {
     const snapshot = await guard.db.collection('reservas').doc(id).get();
     if (!snapshot.exists) return NextResponse.json({ error: 'Reserva inexistente' }, { status: 404 });
+    const payments = new URL(request.url).searchParams.get('payments') === '1'
+      ? (await snapshot.ref.collection('payments').get()).docs.map((doc) => ({ ...doc.data(), id: doc.id }))
+      : null;
     return NextResponse.json(
-      { reservation: serializeFirestoreData({ id: snapshot.id, ...snapshot.data() }) },
+      { reservation: serializeFirestoreData({ ...snapshot.data(), id: snapshot.id }),
+        ...(payments ? { payments: serializeFirestoreData(payments) } : {}) },
       { headers: { 'Cache-Control': 'private, no-store' } },
     );
   } catch (error) {

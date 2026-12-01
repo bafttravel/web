@@ -6,6 +6,7 @@ import { reservationOperationsSchema } from '@/lib/operations/schemas';
 import { snapshotOperations } from '@/lib/operations/server';
 import type { PackageOperations, ReservationOperations } from '@/lib/operations/types';
 import { calculateVoucherReminderSchedule } from '@/lib/vouchers/schedule';
+import { reservationServiceExecuted } from '@/lib/reservas/business-status';
 
 export const runtime = 'nodejs';
 const schema = z.object({
@@ -39,7 +40,8 @@ export async function PATCH(request: Request) {
       const voucherJobSnap = voucherJobRef ? await tx.get(voucherJobRef) : null;
       const operations = {
         ...next,
-        serviceExecuted: Boolean(previous?.serviceExecuted || current.data()?.status === 'completed'),
+        serviceExecuted: reservationServiceExecuted({ status: currentData.status, createdByAdmin: currentData.createdByAdmin,
+          operations: previous, statusHistory: currentData.statusHistory }),
         automaticEmails: true,
         ...(previous && 'room' in previous ? { room: previous.room } : {}),
         ...(previous ? { providers: previous.providers, costsComplete: previous.costsComplete, ...(previous.sellerHotelId === next.sellerHotelId ? { commissions: previous.commissions, sellerHotelName: previous.sellerHotelName } : {}), ...(previous.pickupHotelId === next.pickupHotelId ? { pickupAddress: input.operations.pickupAddress } : {}) } : {}),
@@ -59,7 +61,7 @@ export async function PATCH(request: Request) {
           timeZone: currentData.timeZone ?? currentData.timezone,
           nowMs: now.getTime(),
         });
-        const statusAllowsVoucher = currentData.status === 'reserved';
+        const statusAllowsVoucher = ['reserved', 'completed'].includes(currentData.status) && !operations.serviceExecuted;
         const sent = voucherJob.status === 'sent';
         const oldDepartureAtMs = Number(voucherJob.scheduledDepartureAtMs) || (() => {
           const oldSchedule = calculateVoucherReminderSchedule({

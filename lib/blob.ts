@@ -1,5 +1,5 @@
 import 'server-only';
-import { DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
 const R2_ACCESS_KEY_ID = process.env.R2_ACCESS_KEY_ID;
 const R2_SECRET_ACCESS_KEY = process.env.R2_SECRET_ACCESS_KEY;
@@ -29,6 +29,21 @@ export async function deleteBlobAsset(key: string): Promise<void> {
   const { client, bucket } = getR2Storage();
   try {
     await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+  } finally {
+    client.destroy();
+  }
+}
+
+export async function readBlobForPreview(key: string, maxBytes: number, signal: AbortSignal) {
+  const { client, bucket } = getR2Storage();
+  try {
+    // A range limits the response even for older objects that predate the upload cap.
+    const object = await client.send(new GetObjectCommand({
+      Bucket: bucket, Key: key, Range: `bytes=0-${maxBytes}`,
+    }), { abortSignal: signal });
+    if (!object.Body) return null;
+    const bytes = await object.Body.transformToByteArray();
+    return bytes.length <= maxBytes ? bytes : null;
   } finally {
     client.destroy();
   }

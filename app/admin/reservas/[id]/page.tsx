@@ -1,6 +1,8 @@
 'use client';
 import AdminFilePicker from '@/components/admin/AdminFilePicker';
+import ReservationAttachmentPreview from '@/components/admin/ReservationAttachmentPreview';
 import AdminDatePicker from '@/components/admin/AdminDatePicker';
+import ReservationItineraryEditor from '@/components/admin/ReservationItineraryEditor';
 import { RESERVATION_ATTACHMENT_ACCEPT } from '@/lib/admin/files';
 import { MAX_MULTIPART_FILE_BYTES } from '@/lib/utils/imageValidation';
 import { adminDateLabel, adminDateTimeLabel } from '@/lib/admin/dates';
@@ -12,7 +14,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/hooks/useAuth';
-import { getReservaById, getReservaPayments, type ReservaPaymentEvent } from '@/lib/reservas';
+import type { ReservaPaymentEvent } from '@/lib/reservas';
 import type {
   Reservation,
   ReservationAttachment,
@@ -60,19 +62,14 @@ import VendorCombobox from '@/components/admin/VendorCombobox';
 import { getAllPaquetesAdmin } from '@/lib/paquetes';
 import { getPackageAddonOptions } from '@/lib/packages/resolve-departure';
 import { getCountryByName } from '@/lib/countries';
-import { buildVentaStatuses, ventaStatusLabel } from '@/lib/sales/status';
+import { buildVentaStatuses } from '@/lib/sales/status';
+import { reservationBusinessStatus, reservationServiceExecuted, reservationStatusLabels } from '@/lib/reservas/business-status';
+import { reservationExtraLineAmount, reservationExtraUnitAmount } from '@/lib/reservas/extra-pricing';
 import { computeVentaFinance, financeStatusLabel, type VentaFinance } from '@/lib/sales/finance';
 import { EMPTY_RESERVATION_OPERATIONS, type ReservationOperationsInput } from '@/lib/operations/types';
 import { operationsFetch } from '@/lib/operations/client';
 
 /* ---------------------------------- types --------------------------------- */
-
-const reservationStatusOptions: { value: ReservationStatus; label: string }[] = [
-  { value: 'pending', label: 'Pendiente' },
-  { value: 'reserved', label: 'Reservada' },
-  { value: 'completed', label: 'Completada' },
-  { value: 'cancelled', label: 'Cancelada' },
-];
 
 type PaymentMovementType = 'payment' | 'extra' | 'discount' | 'refund' | 'adjustment';
 type PaymentFormState = { movementType: PaymentMovementType; amount: string; method: string; reference: string; message: string; occurredAt: string };
@@ -239,11 +236,9 @@ export default function ReservaDetailPage() {
 
   const [reserva, setReserva] = useState<Reservation | null>(null);
   const [loading, setLoading] = useState(true);
-  const [status, setStatus] = useState<ReservationStatus>('completed');
+  const [status, setStatus] = useState<'completed' | 'cancelled' | null>(null);
   const [statusNote, setStatusNote] = useState('');
-  const [dateDraft, setDateDraft] = useState('');
   const [editingDate, setEditingDate] = useState(false);
-  const [savingDate, setSavingDate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [attachments, setAttachments] = useState<ReservationAttachment[]>([]);
@@ -282,21 +277,26 @@ export default function ReservaDetailPage() {
   const [customerPassengersDraft, setCustomerPassengersDraft] = useState<Array<Record<string, unknown>>>([]);
 
   const load = useCallback(async (withSkeleton = false, syncStatus = false, syncOperations = false) => {
+    if (!user) return;
     if (withSkeleton) setLoading(true);
     try {
-      const data = await getReservaById(params.id);
-      if (!data) {
+      setPaymentsLoading(true);
+      const response = await fetch(`/api/admin/reservas/${encodeURIComponent(params.id)}?payments=1`, {
+        headers: { Authorization: `Bearer ${await user.getIdToken()}` },
+        cache: 'no-store',
+      });
+      if (response.status === 404) {
         toast.error('Venta no encontrada');
         router.replace('/admin/ventas');
         return;
       }
+      if (!response.ok) throw new Error('No se pudo cargar la venta');
+      const { reservation: data, payments: movements } = await response.json() as { reservation: Reservation; payments: ReservaPaymentEvent[] };
       setReserva(data);
-      setDateDraft(data.date === 'sin-fecha' ? '' : data.date);
-      if (syncStatus) setStatus(data.status);
+      if (syncStatus) setStatus(null);
       if (syncOperations) setOperationDraft(operationDraftFrom(data));
       setAttachments(data.attachments ?? []);
-      setPaymentsLoading(true);
-      setPayments(await getReservaPayments(params.id, { limit: 50 }));
+      setPayments(movements);
       return data;
     } catch (e) {
       console.error(e);
@@ -305,7 +305,7 @@ export default function ReservaDetailPage() {
       if (withSkeleton) setLoading(false);
       setPaymentsLoading(false);
     }
-  }, [params.id, router]);
+  }, [params.id, router, user]);
 
   useEffect(() => { load(true, true, true); }, [load]);
 
@@ -419,8 +419,7 @@ export default function ReservaDetailPage() {
 
   const openAddonEditor = (index: number, extra: Record<string, unknown>) => {
     const scope = String(extra.scope ?? 'per_booking') === 'per_person' ? 'per_person' : 'per_booking';
-    const amount = Math.max(0, Number(extra.amount ?? 0) || 0);
-    const unitAmount = amount / (scope === 'per_person' ? Math.max(1, reserva?.people ?? 1) : 1);
+    const unitAmount = reservationExtraUnitAmount(extra, reserva?.people ?? 1);
     setEditingAddonIndex(index);
     setAddonScope(scope);
     setAddonTitle(String(extra.label ?? ''));
@@ -447,6 +446,9 @@ export default function ReservaDetailPage() {
     );
   }
   if (!reserva || !finance) return null;
+  const currentBusinessStatus = reservationBusinessStatus(reserva, finance);
+  const serviceExecuted = reservationServiceExecuted(reserva);
+  const manual = reserva.createdByAdmin === true || reserva.paymentMethod === 'admin';
 
   const r = reserva as Reservation & Record<string, unknown>;
   const title = reserva.packageTitle || reserva.experienceTitle || 'Venta';
@@ -455,7 +457,7 @@ export default function ReservaDetailPage() {
   const extras = (Array.isArray(r.selectedExtras) ? r.selectedExtras as Array<Record<string, unknown>> : [])
     .map((extra, index) => ({ extra, index }))
     .filter(({ extra }) => String(extra.label ?? '').trim());
-  const extrasTotalForDisplay = extras.reduce((sum, { extra }) => sum + (Number(extra.amount) || 0), 0);
+  const extrasTotalForDisplay = extras.reduce((sum, { extra }) => sum + reservationExtraLineAmount(extra, reserva.people), 0);
   const baseSubtotal = Number(r.baseSubtotalAmount ?? Math.max(0, Number(r.amountTotal ?? 0) - extrasTotalForDisplay));
   const travelers: Array<Record<string, unknown>> = Array.isArray(r.passengerDetails) ? (r.passengerDetails as unknown as Array<Record<string, unknown>>) : [];
   const pickup = String(r.pickupPoint ?? '').trim();
@@ -469,13 +471,14 @@ export default function ReservaDetailPage() {
     return user.getIdToken();
   };
 
-  const customerPassengers = customerPassengersDraft.map(passengerDraftShape);
+  const customerPassengers = customerPassengersDraft.map(passengerDraftShape).filter((passenger) =>
+    Object.values(passenger).some((value) => value !== undefined && value !== ''));
   const originalPassengers = (reserva.passengerDetails ?? []).map((passenger) => passengerDraftShape(passenger as unknown as Record<string, unknown>));
   const customerDirty = showCustomerEditor && (
     JSON.stringify(customerDraft) !== JSON.stringify(customerDraftFrom(reserva)) ||
     JSON.stringify(customerPassengers) !== JSON.stringify(originalPassengers)
   );
-  const statusDirty = status !== reserva.status;
+  const statusDirty = status !== null;
   const operationDirty = JSON.stringify(operationDraft) !== JSON.stringify(operationDraftFrom(reserva));
   const referralCodeDraft = manualCode.trim() || pickedCode.trim();
   const referralDirty = referralReady && (vendorId !== String(reserva.referredBy?.vendorId ?? '') || referralCodeDraft !== String(reserva.referredBy?.code ?? ''));
@@ -484,7 +487,7 @@ export default function ReservaDetailPage() {
   const editedAddonAmount = moneyToCents(addonPrice) * (addonScope === 'per_person' ? Math.max(1, reserva.people || 1) : 1);
   const addonEditDirty = Boolean(showAddonForm && editedExtra && (
     addonTitle.trim() !== String(editedExtra.label ?? '').trim() ||
-    editedAddonAmount !== Number(editedExtra.amount ?? 0) ||
+    editedAddonAmount !== reservationExtraLineAmount(editedExtra, reserva.people) ||
     addonScope !== (String(editedExtra.scope ?? 'per_booking') === 'per_person' ? 'per_person' : 'per_booking')
   ));
   const addonAddDirty = Boolean(showAddonForm && editingAddonIndex === null && (addonTitle.trim() || addonPrice.trim()));
@@ -511,37 +514,16 @@ export default function ReservaDetailPage() {
     return result;
   };
 
-  const saveDepartureDate = async () => {
-    if (!reserva || !dateDraft || dateDraft === reserva.date || savingDate || savingChanges) return;
-    const token = await authed();
-    if (!token) return;
-    setSavingDate(true);
-    try {
-      await patchReservation(token, { date: dateDraft, note: `Reprogramada a ${dateDraft}` });
-      await load(false);
-      setEditingDate(false);
-      toast.success('Fecha de salida actualizada');
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'No se pudo reprogramar la salida');
-    } finally {
-      setSavingDate(false);
-    }
-  };
-
   const saveAllChanges = async () => {
     if (savingChanges || !hasUnsavedChanges) return;
     const token = await authed();
     if (!token) return;
 
     if (customerDirty) {
-      if (customerDraft.customerName.trim().length < 2 || !/^\S+@\S+\.\S+$/.test(customerDraft.customerEmail.trim())) {
+      if ((!manual && (!customerDraft.customerName.trim() || !customerDraft.customerEmail.trim())) ||
+          (customerDraft.customerEmail.trim() && !/^\S+@\S+\.\S+$/.test(customerDraft.customerEmail.trim()))) {
         toast.error('Revisá el nombre y el email del cliente'); return;
       }
-      if (customerPassengers.some((passenger) => {
-        const firstName = String(passenger.firstName ?? '').trim();
-        const lastName = String(passenger.lastName ?? '').trim();
-        return Boolean(firstName || lastName) && (firstName.length < 2 || lastName.length < 2);
-      })) { toast.error('Completá nombre y apellido de cada acompañante que tenga datos'); return; }
     }
     if (operationDirty && operationDraft.sellerHotelId && !operationDraft.commissionMethod) {
       toast.error('Elegí el medio de pago de comisión para el hotel vendedor'); return;
@@ -577,10 +559,11 @@ export default function ReservaDetailPage() {
         await load(false, false, true);
       }
 
-      if (statusDirty) {
+      if (status) {
         await patchReservation(token, { status, note: statusNote.trim() || undefined });
-        setReserva((current) => current ? { ...current, status } : current);
+        setStatus(null);
         setStatusNote('');
+        await load(false);
         await load(false, true, true);
       }
 
@@ -591,7 +574,8 @@ export default function ReservaDetailPage() {
       }
 
       if (pendingAddonRemoval) {
-        await patchReservation(token, { removeAddonExtra: pendingAddonRemoval });
+        await patchReservation(token, { removeAddonExtra: { index: pendingAddonRemoval.index,
+          expectedLabel: pendingAddonRemoval.label, expectedAmount: pendingAddonRemoval.amount } });
         setPendingAddonRemoval(null);
         await load(false);
       } else if (addonEditDirty && editedExtra && editingAddonIndex !== null) {
@@ -652,7 +636,8 @@ export default function ReservaDetailPage() {
 
   const openCustomerEditor = () => {
     setCustomerDraft(customerDraftFrom(reserva));
-    setCustomerPassengersDraft((reserva.passengerDetails ?? []).map((passenger) => ({ ...passenger })));
+    setCustomerPassengersDraft(Array.from({ length: Math.max(0, reserva.people - 1) }, (_, index) =>
+      ({ ...reserva.passengerDetails?.[index] })));
     setShowCustomerEditor(true);
   };
 
@@ -671,20 +656,21 @@ export default function ReservaDetailPage() {
     setShowMovementForm(true);
   };
 
-  const enqueue = async (type: 'customer' | 'admin') => {
+  const enqueue = async (type: 'customer' | 'admin' | 'link') => {
     const token = await authed(); if (!token) return;
     setBusy(true);
     try {
       const res = await fetch('/api/admin/reservas', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ reservationId: reserva.id, sendEmailNow: true, ...(type === 'customer' ? { enqueueCustomerVoucherEmail: true } : { enqueueAdminNotificationEmail: true }) }),
+        body: JSON.stringify({ reservationId: reserva.id, sendEmailNow: true, ...(type === 'customer' ? { enqueueCustomerVoucherEmail: true } : type === 'link' ? { enqueueCustomerConfirmationEmail: true } : { enqueueAdminNotificationEmail: true }) }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => null);
         throw new Error(body?.error || 'No pudimos enviar el email');
       }
-      toast.success(type === 'customer' ? 'Voucher enviado al cliente' : 'Aviso interno enviado');
+      const body = await res.json().catch(() => null);
+      toast.success(body?.emails?.some((email: { deferred?: boolean }) => email.deferred) ? 'Voucher programado' : type === 'customer' ? 'Voucher enviado al cliente' : type === 'link' ? 'Enlace enviado al cliente' : 'Aviso interno enviado');
       await load(false);
     } catch (e) { toast.error(e instanceof Error ? e.message : 'No pudimos enviar el email'); await load(false); } finally { setBusy(false); }
   };
@@ -744,7 +730,7 @@ export default function ReservaDetailPage() {
             </div>
             <div className="admin-sale-header-summary">
               <div className="admin-sale-statuses">
-                <Badge variant={commercialBadge[reserva.status]}>{venta?.commercialStatusLabel ?? ventaStatusLabel(reserva.status)}</Badge>
+                <Badge variant={commercialBadge[currentBusinessStatus]}>{reservationStatusLabels[currentBusinessStatus]}</Badge>
                 <Badge variant={financeBadge(finance)}>{financeStatusLabel(finance)}</Badge>
               </div>
               <div><p className="admin-sale-overline">Total de la venta</p><p className="admin-sale-total">{formatAmount(finance.billedTotal, finance.currency)}</p></div>
@@ -904,26 +890,11 @@ export default function ReservaDetailPage() {
                 <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
                   <div className="rounded-xl bg-slate-50 px-3 py-2.5">
                     <dt className="text-xs text-slate-500">Fecha de salida</dt>
-                    {!editingDate ? (
-                      <dd className="mt-1 flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-900">{reserva.date === 'sin-fecha' ? 'A coordinar' : formatDate(reserva.date)}</span>
-                        <Button type="button" variant="outline" size="sm" className="h-7 rounded-lg px-2 text-xs" disabled={savingChanges || savingDate} onClick={() => { setDateDraft(reserva.date === 'sin-fecha' ? '' : reserva.date); setEditingDate(true); }}>
-                          <CalendarDays className="h-3.5 w-3.5" />Cambiar fecha
-                        </Button>
-                      </dd>
-                    ) : (
-                      <div className="mt-2 space-y-2">
-                        <AdminDatePicker aria-label="Nueva fecha de salida" required value={dateDraft} onValueChange={setDateDraft} disabled={savingDate || savingChanges} className="w-full" />
-                        <div className="flex flex-wrap gap-2">
-                          <Button type="button" size="sm" className="h-7 rounded-lg px-2.5 text-xs" disabled={!dateDraft || dateDraft === reserva.date || savingDate || savingChanges} onClick={() => void saveDepartureDate()}>
-                            {savingDate ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                            Guardar fecha
-                          </Button>
-                          <Button type="button" variant="ghost" size="sm" className="h-7 rounded-lg px-2.5 text-xs" disabled={savingDate || savingChanges} onClick={() => { setDateDraft(reserva.date === 'sin-fecha' ? '' : reserva.date); setEditingDate(false); }}>Cancelar</Button>
-                        </div>
-                        <p className="text-[11px] text-slate-500">La nueva fecha debe estar habilitada para esta excursión.</p>
-                      </div>
-                    )}
+                    <dd className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900">{reserva.date === 'sin-fecha' ? 'A coordinar' : formatDate(reserva.date)}</span>
+                      {!editingDate && reserva.status !== 'cancelled' && !serviceExecuted &&
+                        <Button type="button" variant="outline" size="sm" disabled={savingChanges || hasUnsavedChanges} onClick={() => setEditingDate(true)}><CalendarDays className="h-3.5 w-3.5" />Editar fecha o pasajeros</Button>}
+                    </dd>
                   </div>
                   <div className="rounded-xl bg-slate-50 px-3 py-2.5"><dt className="text-xs text-slate-500">Pasajeros</dt><dd className="mt-1 font-semibold text-slate-900">{reserva.people} {reserva.people === 1 ? 'persona' : 'personas'}</dd></div>
                   {(pickup || pickupTime) && (
@@ -938,6 +909,17 @@ export default function ReservaDetailPage() {
                     </div>
                   )}
                 </dl>
+                {editingDate && <ReservationItineraryEditor reservation={reserva} onClose={() => setEditingDate(false)} submit={async (body) => {
+                  const token = await authed();
+                  if (!token) throw new Error('Sesión expirada');
+                  const result = await patchReservation(token, body);
+                  if (!(body.itinerary as { preview?: boolean }).preview) {
+                    setEditingDate(false);
+                    await load(false);
+                    toast.success('Viaje actualizado');
+                  }
+                  return result.itinerary;
+                }} />}
                   <div className="mt-4 rounded-xl border border-slate-200 bg-white p-4">
                     <div className="mb-3 flex items-center justify-between gap-3"><div><h3 className="text-sm font-semibold text-slate-900">Detalle del importe</h3><p className="mt-0.5 text-xs text-slate-500">Los adicionales se pueden editar o quitar; el total se actualiza automáticamente.</p></div></div>
                     {extras.length === 0 && <p className="rounded-lg bg-slate-50 px-3 py-3 text-sm text-slate-500">Esta venta no tiene adicionales.</p>}
@@ -945,11 +927,11 @@ export default function ReservaDetailPage() {
                       <p className="flex justify-between gap-3 border-b border-slate-100 py-2 text-sm"><span className="text-slate-600">Excursión · {reserva.people} {reserva.people === 1 ? 'persona' : 'personas'}</span><span className="shrink-0 font-medium tabular-nums text-slate-900">{formatAmount(baseSubtotal, finance.currency)}</span></p>
                     )}
                     {extras.map(({ extra: rec, index }) => {
-                      const amt = Math.max(0, Number(rec.amount ?? 0) || 0);
+                       const amt = reservationExtraLineAmount(rec, reserva.people);
                       return (
                         <div key={`${String(rec.label)}-${index}`} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 py-2.5">
                           <div className="min-w-0"><p className="truncate text-sm font-medium text-slate-800">{String(rec.label ?? 'Adicional')}</p><p className="text-[11px] text-slate-500">{String(rec.scope ?? 'per_booking') === 'per_person' ? `Por persona · ${reserva.people} pasajero${reserva.people === 1 ? '' : 's'}` : 'Por reserva'}</p></div>
-                          <div className="flex items-center gap-2"><span className="text-sm font-semibold tabular-nums text-slate-900">{formatAmount(amt, finance.currency)}</span><Button type="button" variant="ghost" size="icon-sm" aria-label={`Editar adicional ${String(rec.label ?? '')}`} disabled={savingChanges || Boolean(pendingAddonRemoval)} onClick={() => openAddonEditor(index, rec)}><Pencil className="h-3.5 w-3.5" /></Button><Button type="button" variant="ghost" size="icon-sm" className="text-slate-400 hover:text-rose-600" aria-label={`Quitar adicional ${String(rec.label ?? '')}`} disabled={savingChanges || Boolean(pendingAddonRemoval) || addonEditDirty || addonAddDirty} onClick={() => setAddonDeleteTarget({ index, label: String(rec.label ?? ''), amount: amt })}><Trash2 className="h-3.5 w-3.5" /></Button></div>
+                          <div className="flex items-center gap-2"><span className="text-sm font-semibold tabular-nums text-slate-900">{formatAmount(amt, finance.currency)}</span><Button type="button" variant="ghost" size="icon-sm" aria-label={`Editar adicional ${String(rec.label ?? '')}`} disabled={savingChanges || Boolean(pendingAddonRemoval)} onClick={() => openAddonEditor(index, rec)}><Pencil className="h-3.5 w-3.5" /></Button><Button type="button" variant="ghost" size="icon-sm" className="text-slate-400 hover:text-rose-600" aria-label={`Quitar adicional ${String(rec.label ?? '')}`} disabled={savingChanges || Boolean(pendingAddonRemoval) || addonEditDirty || addonAddDirty} onClick={() => setAddonDeleteTarget({ index, label: String(rec.label ?? ''), amount: Number(rec.amount ?? 0) })}><Trash2 className="h-3.5 w-3.5" /></Button></div>
                         </div>
                       );
                     })}
@@ -1013,8 +995,8 @@ export default function ReservaDetailPage() {
                 </div>
                 {showCustomerEditor ? <div className="mt-4 space-y-4">
                   <div className="grid gap-3 rounded-xl bg-slate-50 p-4 sm:grid-cols-2">
-                    <label className="space-y-1 text-sm sm:col-span-2">Nombre y apellido<Input value={customerDraft.customerName} onChange={(e) => setCustomerDraft((draft) => ({ ...draft, customerName: e.target.value }))} maxLength={120} required disabled={savingChanges} /></label>
-                    <label className="space-y-1 text-sm">Email<Input type="email" value={customerDraft.customerEmail} onChange={(e) => setCustomerDraft((draft) => ({ ...draft, customerEmail: e.target.value }))} maxLength={200} required disabled={savingChanges} /></label>
+                    <label className="space-y-1 text-sm sm:col-span-2">Nombre y apellido<Input value={customerDraft.customerName} onChange={(e) => setCustomerDraft((draft) => ({ ...draft, customerName: e.target.value }))} maxLength={120} required={!manual} disabled={savingChanges} /></label>
+                    <label className="space-y-1 text-sm">Email<Input type="email" value={customerDraft.customerEmail} onChange={(e) => setCustomerDraft((draft) => ({ ...draft, customerEmail: e.target.value }))} maxLength={200} required={!manual} disabled={savingChanges} /></label>
                     <label className="space-y-1 text-sm">Teléfono<Input value={customerDraft.customerPhone} onChange={(e) => setCustomerDraft((draft) => ({ ...draft, customerPhone: e.target.value }))} maxLength={40} disabled={savingChanges} /></label>
                     <label className="space-y-1 text-sm">País / nacionalidad<Input value={customerDraft.customerCountry} onChange={(e) => setCustomerDraft((draft) => ({ ...draft, customerCountry: e.target.value }))} maxLength={80} disabled={savingChanges} /></label>
                     <label className="space-y-1 text-sm">Documento<Input value={customerDraft.customerDocument} onChange={(e) => setCustomerDraft((draft) => ({ ...draft, customerDocument: e.target.value }))} maxLength={40} disabled={savingChanges} /></label>
@@ -1081,8 +1063,8 @@ export default function ReservaDetailPage() {
                   <ul className="mt-3 divide-y divide-slate-100 rounded-xl ring-1 ring-black/[0.04]">
                     {attachments.map((a) => (
                       <li key={a.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                        <Link href={a.url} target="_blank" rel="noreferrer" className="truncate text-sm font-medium text-slate-900 hover:underline">{a.name || 'Archivo'}</Link>
-                        <Button variant="ghost" size="icon-sm" className="shrink-0 text-slate-400 hover:text-rose-600" disabled={removingIds.includes(a.id)} onClick={() => deleteAttachment(a.id)}>
+                         <ReservationAttachmentPreview attachment={a} reservationId={reserva.id} session={user} />
+                         <Button variant="ghost" size="icon-sm" className="shrink-0 text-slate-400 hover:text-rose-600" aria-label={`Quitar ${a.name || 'archivo adjunto'}`} disabled={removingIds.includes(a.id)} onClick={() => deleteAttachment(a.id)}>
                           {removingIds.includes(a.id) ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
                         </Button>
                       </li>
@@ -1095,19 +1077,29 @@ export default function ReservaDetailPage() {
             {/* Columna lateral */}
             <aside className="admin-sale-side">
               <Card>
-                <div className="flex items-start justify-between gap-3"><div><h2 className="text-base font-semibold text-slate-900">Estado de la reserva</h2><p className="mt-1 text-xs text-slate-500">Actualizá la etapa y consultá los cambios anteriores.</p></div><Badge variant={commercialBadge[reserva.status]}>{ventaStatusLabel(reserva.status)}</Badge></div>
+                <div className="flex items-start justify-between gap-3"><div><h2 className="text-base font-semibold text-slate-900">Estado de la reserva</h2><p className="mt-1 text-xs text-slate-500">Se actualiza a partir de los cobros acreditados.</p></div><Badge variant={commercialBadge[currentBusinessStatus]}>{reservationStatusLabels[currentBusinessStatus]}</Badge></div>
                 <div className="mt-4 space-y-2.5">
-                  <label className="block space-y-1"><span className="text-xs font-medium text-slate-600">Nuevo estado</span>
-                  <Select value={status} onValueChange={(v) => setStatus(v as ReservationStatus)} disabled={savingChanges}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>{reservationStatusOptions.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent>
-                  </Select></label>
-                  <label className="block space-y-1"><span className="text-xs font-medium text-slate-600">Nota del cambio (opcional)</span><Textarea value={statusNote} onChange={(e) => setStatusNote(e.target.value)} placeholder={status === reserva.status ? 'Elegí otro estado para agregar una nota' : 'Agregá contexto para el equipo'} rows={2} disabled={savingChanges || status === reserva.status} /></label>
+                  <p className="text-xs text-slate-500">{statusDirty ? status === 'cancelled' ? 'Cancelación pendiente de guardar' : 'Servicio realizado pendiente de guardar' : serviceExecuted ? 'Servicio realizado' : 'Servicio pendiente'}</p>
+                  <label className="block space-y-1"><span className="text-xs font-medium text-slate-600">Nota del cambio (opcional)</span><Textarea value={statusNote} onChange={(e) => setStatusNote(e.target.value)} placeholder={status ? 'Agregá contexto para el equipo' : 'Elegí una acción para agregar una nota'} rows={2} disabled={savingChanges || !status} /></label>
                   <div className="flex gap-2">
                     {reserva.status !== 'cancelled' && (
                       <Button size="sm" variant="outline" className="text-rose-600 hover:text-rose-700" disabled={busy || savingChanges} onClick={() => setConfirmCancel(true)}>Marcar como cancelada</Button>
                     )}
-                    <p className="self-center text-xs text-slate-500">El estado se aplica con el botón flotante.</p>
+                    {['reserved', 'completed'].includes(reserva.status) && !serviceExecuted && <Button size="sm" variant="outline" disabled={busy || savingChanges} onClick={() => { setStatus('completed'); setStatusNote('Servicio realizado'); }}>Registrar servicio realizado</Button>}
+                    {reserva.status !== 'cancelled' && !reserva.complimentary && finance.billedTotal === 0 && finance.totalPaid === 0 && finance.pendingAmount === 0 && <Button size="sm" variant="outline" disabled={busy || savingChanges || hasUnsavedChanges} onClick={async () => {
+                      const token = await authed();
+                      if (!token) return;
+                      setBusy(true);
+                      try {
+                        await patchReservation(token, { complimentary: true });
+                        await load(false);
+                        toast.success('Cortesía registrada');
+                      } catch (error) {
+                        toast.error(error instanceof Error ? error.message : 'No se pudo registrar la cortesía');
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}>Registrar cortesía</Button>}
                   </div>
                 </div>
                 <div className="mt-4 border-t border-slate-100 pt-3">
@@ -1116,7 +1108,7 @@ export default function ReservaDetailPage() {
                     {(reserva.statusHistory ?? []).slice().sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt)).slice(0, 6).map((h, i) => (
                       <li key={i} className="relative text-xs">
                         <span className={`absolute -left-[17px] top-1 h-2 w-2 rounded-full ring-2 ring-white ${h.status === 'completed' ? 'bg-emerald-500' : h.status === 'cancelled' ? 'bg-rose-500' : h.status === 'reserved' ? 'bg-blue-500' : 'bg-slate-300'}`} />
-                        <p className="font-medium capitalize text-slate-700">{ventaStatusLabel(h.status)}</p>
+                         <p className="font-medium text-slate-700">{h.status === 'completed' ? 'Servicio realizado' : h.status === 'cancelled' ? 'Cancelada' : 'Reserva activa'}</p>
                         <p className="text-slate-400">{formatDateTime(h.createdAt)}</p>
                         {h.note && <p className="mt-0.5 text-slate-600">{h.note}</p>}
                       </li>
@@ -1143,7 +1135,8 @@ export default function ReservaDetailPage() {
                   </li>
                 </ul>
                 <div className="mt-3 flex gap-2">
-                  <Button size="sm" variant="outline" className="flex-1" disabled={busy || savingChanges} onClick={() => enqueue('customer')}><ReceiptText className="h-4 w-4" />Voucher</Button>
+                  <Button size="sm" variant="outline" className="flex-1" disabled={busy || savingChanges || !reserva.customerEmail || currentBusinessStatus !== 'completed'} onClick={() => enqueue('customer')}><ReceiptText className="h-4 w-4" />Voucher</Button>
+                  <Button size="sm" variant="outline" className="flex-1" disabled={busy || savingChanges || !reserva.customerEmail || reserva.status === 'cancelled'} onClick={() => enqueue('link')}><Mail className="h-4 w-4" />Enviar enlace</Button>
                   <Button size="sm" variant="outline" className="flex-1" disabled={busy || savingChanges} onClick={() => enqueue('admin')}><Mail className="h-4 w-4" />Admin</Button>
                 </div>
               </Card>
@@ -1159,7 +1152,7 @@ export default function ReservaDetailPage() {
                 <div className="mt-3 rounded-xl bg-slate-50 p-3.5">
                   {reserva.referredBy ? <><p className="text-sm font-semibold text-slate-900">{String(reserva.referredBy.vendorName ?? '').trim() || 'Vendedor referido'}</p><p className="mt-1 text-xs text-slate-500">Código: <span className="font-mono font-medium text-slate-700">{String(reserva.referredBy.code ?? '').trim() || 'Sin código asociado'}</span></p>
                     {Number.isFinite(Number(reserva.referredBy.commissionAmount)) && <p className="mt-2 text-xs text-slate-600">Comisión calculada: <strong className="text-slate-900">{formatAmount(Number(reserva.referredBy.commissionAmount), String(reserva.referredBy.commissionCurrency || reserva.currency))}</strong>{reserva.referredBy.commissionType === 'percent' && Number.isFinite(Number(reserva.referredBy.commissionValue)) ? ` · ${Number(reserva.referredBy.commissionValue)}%` : ''}</p>}
-                  </> : <><p className="text-sm font-medium text-slate-700">Sin vendedor referido asignado</p><p className="mt-1 text-xs text-slate-500">Asigná una persona o agencia y, si corresponde, su código.</p></>}
+                   </> : <><p className="text-sm font-medium text-slate-700">BAFT · Venta directa</p><p className="mt-1 text-xs text-slate-500">Sin comisión de referido.</p></>}
                 </div>
                 <div className="mt-4 space-y-3">
                   <label className="block space-y-1"><span className="text-xs font-medium text-slate-600">Vendedor o agencia</span><VendorCombobox value={vendorId} includeId={reserva.referredBy?.vendorId} disabled={savingChanges} onChange={(id) => { setVendorId(id); setPickedCode(''); setManualCode(''); }} /></label>

@@ -2,13 +2,18 @@ import { adminDb } from '@/lib/firebaseAdmin';
 import { buildClienteCompraConfirmadaHtml, buildClienteCompraConfirmadaText } from '@/lib/emails/reserva-confirmada';
 import { buildVoucherReminder } from '@/lib/vouchers/delivery';
 import { voucherData } from '@/lib/vouchers/model';
-import { CONTACT_INFO, SITE_NAME } from '@/lib/constants';
+import { CONTACT_INFO, RESERVATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
 import { decideVoucherDelivery } from '@/lib/vouchers/schedule';
+import { reservationStatusUrl } from '@/lib/reservas/status-link';
+import { computeVentaFinance } from '@/lib/sales/finance';
+import { reservationBusinessStatus, reservationServiceExecuted, reservationStatusLabels } from '@/lib/reservas/business-status';
 
-const escape = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 /** Voucher contents are rebuilt at delivery, not frozen weeks before pickup is assigned. */
-export async function currentReservationEmail(reservationId: string, type: string): Promise<{
+export async function currentReservationEmail(reservationId: string, type: string, queuedTo: unknown, issueAtMs: number, queuedVersion?: string | null): Promise<{
   suppressed: boolean;
+  recipientChanged?: boolean;
+  subject?: string;
+  replyTo?: string;
   html?: string;
   text?: string;
   attachments?: Array<{ filename: string; content: Buffer }>;
@@ -16,20 +21,23 @@ export async function currentReservationEmail(reservationId: string, type: strin
 }> {
   const voucher = type === 'cliente_voucher_48hs' || type === 'cliente_confirmacion';
   if (voucher && !reservationId) throw new Error('El recordatorio requiere una reserva para adjuntar su voucher');
-  if (!adminDb) {
-    if (voucher) throw new Error('No se puede generar el voucher: base de reservas no disponible');
-    return { suppressed: false };
-  }
+  if (!type.startsWith('cliente_')) return { suppressed: false };
+  if (!adminDb || !reservationId) throw new Error('No se puede preparar el correo sin consultar la reserva.');
   const snap = await adminDb.collection('reservas').doc(reservationId).get();
   if (!snap.exists) return { suppressed: true };
   const r = snap.data()!;
+  const customerEmail = String(r.customerEmail ?? '').trim();
+  if (!customerEmail || customerEmail.toLowerCase() !== String(queuedTo ?? '').trim().toLowerCase() ||
+      (r.statusLinkVersion ?? null) !== (queuedVersion ?? null)) {
+    return { suppressed: true, recipientChanged: true };
+  }
   if (r.status === 'cancelled') return { suppressed: true };
-  if (!type.startsWith('cliente_')) return { suppressed: false };
   const op = r.operations;
   let voucherDecision: ReturnType<typeof decideVoucherDelivery> | undefined;
   if (voucher) {
     voucherDecision = decideVoucherDelivery({
-      reservationStatus: r.status,
+      reservationStatus: reservationServiceExecuted({ status: r.status, createdByAdmin: r.createdByAdmin,
+        operations: op, statusHistory: r.statusHistory }) ? 'completed' : r.status === 'completed' ? 'reserved' : r.status,
       date: r.date,
       departureTime: op?.pickupTime || r.departureTime,
       timeZone: r.timeZone ?? r.timezone,
@@ -37,16 +45,30 @@ export async function currentReservationEmail(reservationId: string, type: strin
     if (voucherDecision.action !== 'send') return { suppressed: false, voucherDecision };
   }
   const code = String(r.reservationCode ?? '');
-  const site = String(process.env.NEXT_PUBLIC_SITE_URL ?? '').replace(/\/+$/, '');
   const display = voucherData(r);
-  const raw = { customerName: String(r.customerName ?? ''), experienceTitle: String(r.packageTitle ?? r.experienceTitle ?? ''), dateFormatted: display.date, peopleLabel: `${r.people} pasajeros`, amountFormatted: `${(Number(r.amountTotal) / 100).toFixed(2)} ${String(r.currency).toUpperCase()}`, reservationCode: code, lookupUrl: site && code ? `${site}/consultar-reserva?code=${encodeURIComponent(code)}` : undefined, sessionId: reservationId, customerEmail: String(r.customerEmail ?? ''), pickupHotel: String(op?.pickupHotelName ?? ''), pickupAddress: String(op?.pickupAddress ?? ''), pickupTime: display.time };
-  const safe = { ...raw, customerName: escape(raw.customerName), experienceTitle: escape(raw.experienceTitle), pickupHotel: escape(raw.pickupHotel), pickupAddress: escape(raw.pickupAddress) };
+  const payments = await snap.ref.collection('payments').get();
+  const finance = computeVentaFinance(r as Parameters<typeof computeVentaFinance>[0], payments.docs.map((doc) => doc.data()) as Parameters<typeof computeVentaFinance>[1]);
+  const status = reservationBusinessStatus({ status: r.status, complimentary: r.complimentary }, finance);
+  if (voucher && status !== 'completed') return { suppressed: true };
+  const lookupUrl = reservationStatusUrl(reservationId, customerEmail, r.statusLinkVersion, issueAtMs);
   if (voucher) {
     return {
       suppressed: false,
       voucherDecision,
-      ...await buildVoucherReminder(r, { name: SITE_NAME, email: CONTACT_INFO.email, whatsapp: CONTACT_INFO.whatsapp }, raw.lookupUrl),
+      replyTo: RESERVATIONS_EMAIL,
+      ...await buildVoucherReminder(r, { name: SITE_NAME, email: RESERVATIONS_EMAIL, whatsapp: CONTACT_INFO.whatsapp }, lookupUrl),
     };
   }
-  return { suppressed: false, html: buildClienteCompraConfirmadaHtml(safe), text: buildClienteCompraConfirmadaText(raw) };
+  const data = {
+    customerName: String(r.customerName ?? ''),
+    experienceTitle: String(r.packageTitle || r.experienceTitle || 'Excursión'),
+    dateFormatted: display.date,
+    departureTime: String(r.departureTime ?? ''),
+    peopleLabel: Number(r.people) === 1 ? '1 pasajero' : `${r.people} pasajeros`,
+    seatsLabel: Array.isArray(r.selectedSeats) ? r.selectedSeats.join(', ') : undefined,
+    amountFormatted: `${(Math.max(0, finance.totalPaid) / 100).toFixed(2)} ${String(r.currency).toUpperCase()}`,
+    reservationCode: code, lookupUrl, sessionId: reservationId, customerEmail,
+    reservationStatusLabel: reservationStatusLabels[status],
+  };
+  return { suppressed: false, replyTo: RESERVATIONS_EMAIL, subject: `${data.reservationStatusLabel}: ${data.experienceTitle}`, html: buildClienteCompraConfirmadaHtml(data), text: buildClienteCompraConfirmadaText(data) };
 }

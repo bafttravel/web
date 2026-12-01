@@ -23,14 +23,16 @@ export async function sendEmailJobNow(jobId: string): Promise<SendEmailJobResult
   }
   try {
     let attachments: Array<{ filename: string; content: Buffer }> | undefined;
-    if ((job.type === 'cliente_voucher_48hs' || job.type === 'cliente_confirmacion') && !job.reservationId) throw new Error('El recordatorio no tiene una reserva asociada');
+    if (!job.reservationId && String(job.type).startsWith('cliente_')) {
+      throw new Error(job.type === 'cliente_confirmacion_compra' ? 'El correo no tiene una reserva asociada' : 'El recordatorio no tiene una reserva asociada');
+    }
     if (job.reservationId) {
-      const content = await currentReservationEmail(String(job.reservationId), String(job.type));
+      const content = await currentReservationEmail(String(job.reservationId), String(job.type), job.to, Math.max(job.createdAt?.toMillis?.() ?? 0, job.scheduledDepartureAtMs ?? 0) || Date.now(), job.statusLinkVersion);
       if (content.suppressed) {
         const now = Timestamp.now();
-        const reason = 'La reserva está cancelada o no existe.';
+        const reason = 'La reserva no está activa o cambió el destinatario.';
         await updateDoc(jobRef, { status: 'cancelled', lastError: reason, updatedAt: now }).catch(() => null);
-        if (job.type === 'cliente_voucher_48hs' || job.type === 'cliente_confirmacion') {
+        if (!content.recipientChanged && (job.type === 'cliente_voucher_48hs' || job.type === 'cliente_confirmacion')) {
           await updateDoc(doc(db, 'reservas', String(job.reservationId)), {
             'emailDelivery.customerVoucher.status': 'cancelled',
             'emailDelivery.customerVoucher.error': reason,
@@ -73,6 +75,8 @@ export async function sendEmailJobNow(jobId: string): Promise<SendEmailJobResult
       }
       if (content.html) job.html = content.html;
       if (content.text) job.text = content.text;
+      if (content.subject) job.subject = content.subject;
+      if (content.replyTo) job.replyTo = content.replyTo;
       attachments = content.attachments;
     }
     if (!job?.to || !job?.subject || !job?.html) {

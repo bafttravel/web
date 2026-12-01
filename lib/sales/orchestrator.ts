@@ -56,7 +56,7 @@ export function deriveReservationPaymentStatus(reservation: Partial<Reservation>
   );
 
   if (paymentMethod === 'mercadopago' && mercadoPagoStatus) return mercadoPagoStatus;
-  if (reservationStatus === 'completed') return 'paid';
+  if (reservation.paidAt) return 'paid';
   if (reservationStatus === 'reserved') return paymentMethod === 'admin' ? 'manual_confirmed' : 'reserved';
   if (reservationStatus === 'pending') return paymentMethod === 'admin' ? 'manual_pending' : 'pending';
   if (reservationStatus === 'cancelled') return 'cancelled';

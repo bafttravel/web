@@ -257,6 +257,7 @@ function mapSimpleSiteConfig(input: Record<string, any>): Partial<SiteConfig> {
 
   const facebook = getSocialUrl('facebook');
   const instagram = getSocialUrl('instagram');
+  const whatsappFromSocialLink = getSocialUrl('whatsapp').match(/^https:\/\/wa\.me\/(\d+)(?:[/?#]|$)/i)?.[1];
 
   const serviceIcons = ['Globe', 'Plane', 'Headphones', 'Users'];
   const valueIcons = ['Award', 'Heart', 'Sparkles', 'Shield', 'CheckCircle', 'Smile'];
@@ -291,7 +292,7 @@ function mapSimpleSiteConfig(input: Record<string, any>): Partial<SiteConfig> {
         email,
         telefono: phone,
         telefonoSecundario: '',
-        whatsappNumber: normalizeWhatsAppNumber(phone),
+        whatsappNumber: whatsappFromSocialLink || normalizeWhatsAppNumber(phone),
         mapUrl: '',
       },
       social: {

@@ -5,6 +5,9 @@ import { db } from '@/lib/firebase';
 import { collection, getDocs, limit as firestoreLimit, query, where } from 'firebase/firestore';
 import { normalizeDigits, normalizeEmail } from '@/lib/reservas/code';
 import { buildVentaStatuses } from '@/lib/sales/status';
+import { adminDb } from '@/lib/firebaseAdmin';
+import { reservationBusinessStatus, reservationStatusLabels } from '@/lib/reservas/business-status';
+import { computeVentaFinance } from '@/lib/sales/finance';
 
 export const runtime = 'nodejs';
 
@@ -103,23 +106,27 @@ export async function GET(request: Request) {
     }
   }
 
-  const filtered = out
+  if (!adminDb) return NextResponse.json({ error: 'No se pudo consultar la base de reservas.' }, { status: 503 });
+  const reservations = adminDb.collection('reservas');
+  const matches = out
     .filter((r) => (packageId ? String(r.packageId ?? r.experienceId ?? '') === packageId : true))
     .filter((r) => (date ? String(r.date ?? '') === date : true))
-    .filter((r) => (statusFilter ? String(r.status ?? '') === statusFilter : true))
     .filter((r) => (paymentMethodFilter ? String(r.paymentMethod ?? '') === paymentMethodFilter : true))
     .filter((r) => (seatFilter ? (Array.isArray(r.selectedSeats) ? r.selectedSeats.map((s: any) => String(s)).includes(seatFilter) : false) : true))
-    .slice(0, 50)
-    .map((r) => {
+  try {
+    const results = await Promise.all(matches.map(async (r) => {
+      const payments = await reservations.doc(String(r.id)).collection('payments').get();
+      const finance = computeVentaFinance(r, payments.docs.map((doc) => doc.data()) as Parameters<typeof computeVentaFinance>[1]);
+      const status = reservationBusinessStatus(r, finance);
       const ventaStatuses = buildVentaStatuses(r as any);
       return {
         id: String(r.id),
         reservationCode: String(r.reservationCode ?? ''),
         customerName: String(r.customerName ?? ''),
         customerEmail: String(r.customerEmail ?? ''),
-        status: String(r.status ?? ''),
+        status,
         commercialStatus: ventaStatuses.commercialStatus,
-        commercialStatusLabel: ventaStatuses.commercialStatusLabel,
+        commercialStatusLabel: reservationStatusLabels[status],
         operationalStatus: ventaStatuses.operationalStatus,
         operationalStatusLabel: ventaStatuses.operationalStatusLabel,
         packageTitle: String(r.packageTitle ?? r.experienceTitle ?? ''),
@@ -129,13 +136,16 @@ export async function GET(request: Request) {
         paymentStatus: ventaStatuses.paymentStatus,
         paymentStatusLabel: ventaStatuses.paymentStatusLabel,
         selectedSeats: Array.isArray(r.selectedSeats) ? r.selectedSeats.map((s: any) => String(s)) : null,
-        amountTotal: Number(r.amountTotal ?? 0),
+        amountTotal: finance.billedTotal,
         currency: String(r.currency ?? ''),
         orderId: r.orderId ? String(r.orderId) : null,
         mercadoPagoPaymentId: r.mercadoPagoPaymentId ? String(r.mercadoPagoPaymentId) : null,
-        vendorName: r.referredBy?.vendorName ? String(r.referredBy.vendorName) : null,
+        vendorName: r.referredBy?.vendorName ? String(r.referredBy.vendorName) : 'BAFT',
       };
-    });
-
-  return NextResponse.json({ items: filtered });
+    }));
+    return NextResponse.json({ items: results.filter((r) => !statusFilter || r.status === statusFilter).slice(0, 50) }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch (error) {
+    console.error('[admin/reservas/search] No se pudieron verificar los cobros', error);
+    return NextResponse.json({ error: 'No se pudieron consultar las reservas.' }, { status: 503 });
+  }
 }

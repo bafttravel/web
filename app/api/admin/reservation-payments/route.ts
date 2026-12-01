@@ -4,6 +4,7 @@ import { guardAdmin } from '@/lib/vendor-admin';
 import { reservationPaymentSchema } from '@/lib/operations/payment-schemas';
 import { collectorForPayment, signedPayment } from '@/lib/operations/calculations';
 import type { PaymentRecord } from '@/lib/operations/types';
+import { prepareReservationOperations } from '@/lib/operations/lifecycle';
 
 export const runtime = 'nodejs';
 export async function POST(request: Request) {
@@ -26,6 +27,7 @@ export async function POST(request: Request) {
        tx.create(paymentRef, { amount: input.amount, currency: input.currency.toLowerCase(), method: input.method, collectedBy: collector, movementType: input.movementType, status: 'paid', message: input.note, occurredAt: new Date(input.occurredAt), recordedBy: user.email ?? user.uid, createdAt: FieldValue.serverTimestamp() });
       tx.update(ref, { updatedAt: FieldValue.serverTimestamp(), financeVersion: FieldValue.increment(1) });
     });
+    await prepareReservationOperations(input.reservationId, true).catch((error) => console.error('[reservation-payments] avisos:', error));
     return NextResponse.json({ id: input.requestId });
   } catch (e) { return NextResponse.json({ error: e instanceof Error ? e.message : 'No se pudo registrar' }, { status: 400 }); }
 }

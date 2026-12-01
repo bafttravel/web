@@ -18,7 +18,8 @@ test('manual creation explicitly has no collection and editing never resets stor
   assert.doesNotMatch(flow, /reservation-payment|¿Se recibió dinero|registrar cobro|onPaymentChange|InitialCollection/);
   const form = readFileSync('components/admin/AdminReservaForm.tsx', 'utf8');
   assert.doesNotMatch(form, /href="#reservation-payment"|admin-reservation-balance|initialPartial/);
-  assert.match(form, /manualReservationPaymentFields\(!!initialData\)/);
+  assert.match(form, /manualReservationPaymentFields\(false\)/);
+  assert.doesNotMatch(form, /method: initialData \? 'PATCH'/);
   const detail = readFileSync('app/admin/reservas/[id]/page.tsx', 'utf8');
   assert.match(detail, /computeVentaFinance/);
   assert.match(detail, /paymentRows\.map/);
@@ -171,7 +172,7 @@ test('payments use the familiar five tasks and keep operations separate', () => 
   assert.equal(paymentKindForView('cobros-hoteles'), 'hotel_receipt');
   assert.equal(paymentPartyKind('liquidaciones'), 'hotel');
   assert.equal(paymentKindForView('balance'), null);
-  assert.equal(paymentKindForView('caja'), null);
+  assert.equal(parsePaymentView('caja'), 'proveedores');
   assert.equal(parsePaymentView('liquidaciones'), 'liquidaciones');
   for (const value of [undefined, '', 'invalid', ['hoteles']]) assert.equal(parsePaymentView(value), 'proveedores');
 });

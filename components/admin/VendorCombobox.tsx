@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronsUpDown, Loader2, Search, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { fetchAdminVendors, type AdminVendorOption } from '@/lib/admin-vendors-client';
+import { directReservationSeller } from '@/lib/reservas/seller';
 
 type Props = {
   value: string;
@@ -17,7 +18,7 @@ type Props = {
 
 const norm = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
-export default function VendorCombobox({ value, onChange, disabled, placeholder = 'Seleccioná un vendedor', includeId, className }: Props) {
+export default function VendorCombobox({ value, onChange, disabled, placeholder = directReservationSeller.name, includeId, className }: Props) {
   const [vendors, setVendors] = useState<AdminVendorOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -135,7 +136,7 @@ export default function VendorCombobox({ value, onChange, disabled, placeholder 
                 onClick={() => choose(null)}
                 className="flex w-full items-center justify-between px-3 py-2 text-left text-sm text-gray-600 hover:bg-gray-50"
               >
-                Sin vendedor
+                {directReservationSeller.name} (venta directa)
                 {!value && <Check className="h-4 w-4 text-emerald-600" />}
               </button>
             </li>

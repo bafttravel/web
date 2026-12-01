@@ -3,7 +3,7 @@ export type VoucherSource = {
   reservationCode?: unknown; customerName?: unknown; packageTitle?: unknown; experienceTitle?: unknown;
   date?: unknown; people?: unknown; peopleAdults?: unknown; peopleMinors?: unknown;
   createdByName?: unknown; confirmedByName?: unknown;
-  createdByAdmin?: unknown; createdByVendorId?: unknown; status?: unknown;
+  createdByAdmin?: unknown; createdByVendorId?: unknown; status?: unknown; displayStatus?: string;
   statusHistory?: Array<{ status?: unknown; actor?: unknown }>;
   operations?: { pickupHotelName?: unknown; pickupAddress?: unknown; pickupTime?: unknown; notes?: unknown };
   selectedSeats?: unknown;
@@ -41,7 +41,7 @@ export function voucherData(source: VoucherSource): VoucherData {
     adults: validBreakdown ? String(adults) : 'Sin informar', minors: validBreakdown ? String(minors) : 'Sin informar',
     confirmedBy: text(source.confirmedByName) || actor || 'Sin informar',
     bookedBy: text(source.createdByName) || (text(source.createdByVendorId) ? 'Vendedor' : source.createdByAdmin === true ? 'Administración' : source.createdByAdmin === false ? 'Web' : 'Sin informar'),
-    status: ({ pending: 'Pendiente / Pending', reserved: 'Reservada / Reserved', completed: 'Completada / Completed', cancelled: 'CANCELADA / CANCELLED' } as Record<string, string>)[text(source.status)] || '', details,
+    status: text(source.displayStatus) || ({ pending: 'Pendiente / Pending', reserved: 'Reservada / Reserved', completed: 'Completada / Completed', cancelled: 'CANCELADA / CANCELLED' } as Record<string, string>)[text(source.status)] || '', details,
   };
 }
 

@@ -6,6 +6,8 @@ import { guardVendor, toJson, type VendorContext } from '@/lib/vendor-guard';
 import { isManualReservation, loadVendorReservations, toVendorRow } from '@/lib/vendor-reservations';
 import { createReservaCore, patchReservaCore, type ReservaActorContext } from '@/lib/admin/reservas-core';
 import { normalizeDigits, normalizeEmail } from '@/lib/reservas/code';
+import { manualPassengerSchema, optionalBirthDate, optionalReservationEmail } from '@/lib/reservas/passengers';
+import { prepareReservationOperations } from '@/lib/operations/lifecycle';
 
 export const runtime = 'nodejs';
 
@@ -91,28 +93,18 @@ export async function POST(request: Request) {
   return createReservaCore(request, actorOf(ctx));
 }
 
-const travelerSchema = z.object({
-  firstName: z.string().min(2).max(80),
-  lastName: z.string().min(2).max(80),
-  age: z.number().int().min(0).max(120),
-  birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  phone: z.string().min(8).max(40),
-  document: z.string().min(3).max(40),
-  travelerType: z.enum(['adult', 'minor']).nullable().optional(),
-});
-
 const patchSchema = z.object({
   reservationId: z.string().min(1),
   action: z.enum(['cancel', 'update']).default('update'),
   note: z.string().max(500).optional(),
-  customerName: z.string().trim().min(2).max(120).optional(),
-  customerEmail: z.string().trim().email().optional(),
+  customerName: z.string().trim().max(120).optional(),
+  customerEmail: optionalReservationEmail.optional(),
   customerPhone: z.string().trim().max(40).nullable().optional(),
   customerCountry: z.string().trim().max(40).nullable().optional(),
   customerDocument: z.string().trim().max(40).nullable().optional(),
-  customerBirthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  customerBirthDate: optionalBirthDate.optional(),
   customerComments: z.string().trim().max(500).nullable().optional(),
-  passengerDetails: z.array(travelerSchema).max(49).optional(),
+  passengerDetails: z.array(manualPassengerSchema).max(49).optional(),
   attachments: z
     .array(z.object({ url: z.string().url(), name: z.string().max(200).optional(), type: z.string().max(50).optional(), key: z.string().optional() }))
     .max(20)
@@ -157,7 +149,7 @@ export async function PATCH(request: Request) {
     }
 
     const people = Number(data.people) || 1;
-    if (body.passengerDetails && body.passengerDetails.length !== Math.max(0, people - 1)) {
+    if (body.passengerDetails && body.passengerDetails.length > Math.max(0, people - 1)) {
       return fail('La cantidad de pasajeros no coincide con la reserva.', 400);
     }
 
@@ -170,6 +162,14 @@ export async function PATCH(request: Request) {
     if (body.customerEmail !== undefined) {
       updates.customerEmail = body.customerEmail;
       updates.customerEmailLower = normalizeEmail(body.customerEmail);
+      if (normalizeEmail(body.customerEmail) !== normalizeEmail(data.customerEmail)) {
+        updates.statusLinkVersion = randomUUID();
+        updates['emailDelivery.customerConfirmation'] = { status: 'not_sent', jobId: null };
+        updates['emailDelivery.customerVoucher'] = { status: 'not_sent', jobId: null };
+        updates.voucherSent = false;
+        updates.voucherSentAt = null;
+        updates.voucherScheduledAt = null;
+      }
     }
     if (body.customerPhone !== undefined) {
       updates.customerPhone = body.customerPhone || null;
@@ -196,6 +196,7 @@ export async function PATCH(request: Request) {
     });
 
     await ref.update(updates);
+    if (updates.statusLinkVersion) await prepareReservationOperations(body.reservationId, true).catch((error) => console.error('[vendor/reservas] avisos:', error));
     return NextResponse.json({ ok: true });
   } catch (e) {
     return fail(e instanceof Error ? e.message : 'No se pudo actualizar la reserva', 500);

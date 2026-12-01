@@ -320,6 +320,16 @@ export default function VendedoresPage() {
                         </TableRow>
                       </TableHeader>
                       <TableBody>
+                        {currentPage === 1 && (!searchTerm.trim() || 'baft venta directa'.includes(searchTerm.trim().toLowerCase())) && (
+                          <TableRow>
+                            <TableCell className="px-4 font-medium">BAFT</TableCell>
+                            <TableCell>—</TableCell>
+                            <TableCell>—</TableCell>
+                            <TableCell><Badge variant="outline">Venta directa</Badge></TableCell>
+                            <TableCell>Sin comisión</TableCell>
+                            <TableCell />
+                          </TableRow>
+                        )}
                         {pageItems.map((v) => (
                           <TableRow key={v.id} className="border-black/5 hover:bg-black/[0.02]">
                             <TableCell className="px-4">

@@ -1,5 +1,6 @@
 import type { CommissionPaymentMethod, CommissionRule, HotelCommissions, LedgerEntry, PaymentRecord, ReservationOperations } from './types';
 import { currencyCode } from './currency.ts';
+import { reservationServiceExecuted } from '../reservas/business-status.ts';
 
 export function dateKey(value: unknown): string {
   if (!value) return '';
@@ -64,6 +65,8 @@ export type BusinessReservation = {
   passengerDetails?: Array<{ firstName: string; lastName: string; birthDate?: string; nationality?: string; diet?: string }>;
   referredBy?: { vendorId: string; vendorName: string; commissionAmount: number; commissionCurrency: string };
   operations?: ReservationOperations;
+  createdByAdmin?: boolean;
+  statusHistory?: Array<{ status?: unknown; actor?: unknown }>;
 };
 export function reservationFinancials(r: BusinessReservation, payments: PaymentRecord[], ledger: LedgerEntry[] = []) {
   const currency = currencyCode(r.currency);
@@ -83,7 +86,8 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const paidCard = Math.max(0, matched.filter((p) => commissionPaymentMethod(p.method) === 'card').reduce((s, p) => s + signedPayment(p), 0));
   const classified = paidCash + paidDeposit + paidCard;
   const cancelled = r.status === 'cancelled';
-  const serviceExecuted = Boolean(r.operations?.serviceExecuted || r.status === 'completed');
+  const serviceExecuted = reservationServiceExecuted(r) || ledger.some((entry) =>
+    entry.reservationId === r.id && entry.kind === 'provider_payment' && !ledger.some((reversal) => reversal.reversalOf === entry.id));
   let hotelCommission = 0;
   let commissionComplete = !!currency && !r.operations?.sellerHotelId;
   let cashCommission = 0;

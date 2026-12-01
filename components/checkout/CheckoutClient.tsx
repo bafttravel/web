@@ -12,6 +12,7 @@ import { ArgentineDateInput } from '@/components/ui/argentine-date-input';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NationalitySelect } from '@/components/ui/nationality-select';
+import { passengerAge, reservationBirthDate } from '@/lib/reservas/passengers';
 import { PhoneWithPrefixInput } from '@/components/ui/phone-with-prefix-input';
 import { Textarea } from '@/components/ui/textarea';
 import { applyPhonePrefix, getCountryDialCode } from '@/lib/countries';
@@ -22,7 +23,6 @@ import WeTravelPaymentModal from './WeTravelPaymentModal';
 import { parseWeTravelTrackingSession, type WeTravelTrackingSession } from '@/lib/wetravel-tracking';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const NAME_MIN_LENGTH = 2;
 const PHONE_MIN_DIGITS = 8;
 const CHECKOUT_STORAGE_PREFIX = 'checkout_form_v2_';
@@ -63,7 +63,6 @@ type CheckoutFormState = {
   customerPhone: string;
   customerDocument: string;
   customerBirthDate: string;
-  customerAge: string;
   customerHotel: string;
   customerComments: string;
 };
@@ -73,7 +72,6 @@ type TravelerFormState = {
   diet: string;
   firstName: string;
   lastName: string;
-  age: string;
   birthDate: string;
   phone: string;
   document: string;
@@ -84,7 +82,6 @@ const EMPTY_TRAVELER: TravelerFormState = {
   diet: '',
   firstName: '',
   lastName: '',
-  age: '',
   birthDate: '',
   phone: '',
   document: '',
@@ -166,7 +163,6 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
     customerPhone: '',
     customerDocument: '',
     customerBirthDate: '',
-    customerAge: '',
     customerHotel: '',
     customerComments: '',
   });
@@ -231,7 +227,6 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
           ...(parsed.customerPhone != null && { customerPhone: String(parsed.customerPhone) }),
           ...(parsed.customerDocument != null && { customerDocument: String(parsed.customerDocument) }),
           ...(parsed.customerBirthDate != null && { customerBirthDate: String(parsed.customerBirthDate) }),
-          ...(parsed.customerAge != null && { customerAge: String(parsed.customerAge) }),
           ...(parsed.customerHotel != null && { customerHotel: String(parsed.customerHotel) }),
           ...(parsed.customerComments != null && { customerComments: String(parsed.customerComments) }),
         }));
@@ -310,7 +305,8 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
   const countryError = touched.country && !form.customerCountry.trim();
   const phoneError = touched.phone && countPhoneDigits(form.customerPhone) < PHONE_MIN_DIGITS;
   const documentError = touched.document && !form.customerDocument.trim();
-  const birthDateError = touched.birthDate && !DATE_REGEX.test(form.customerBirthDate.trim());
+  const validBirthDate = (value: string) => reservationBirthDate.safeParse(value).success && passengerAge(value, date) !== null;
+  const birthDateError = touched.birthDate && !validBirthDate(form.customerBirthDate);
   const [passengersTouched, setPassengersTouched] = useState(false);
 
   const passengerErrors = useMemo(
@@ -318,16 +314,16 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
       passengers.map((traveler) => ({
         firstName: traveler.firstName.trim().length < NAME_MIN_LENGTH,
         lastName: traveler.lastName.trim().length < NAME_MIN_LENGTH,
-        age: !Number.isFinite(Number(traveler.age)) || Number(traveler.age) < 0 || Number(traveler.age) > 120 || !traveler.age.trim(),
-        birthDate: !DATE_REGEX.test(traveler.birthDate.trim()),
+        birthDate: !reservationBirthDate.safeParse(traveler.birthDate).success || passengerAge(traveler.birthDate, date) === null,
+        nationality: !traveler.nationality.trim(),
         phone: countPhoneDigits(traveler.phone) < PHONE_MIN_DIGITS,
         document: !traveler.document.trim(),
       })),
-    [passengers]
+    [passengers, date]
   );
 
   const passengersValid = passengerErrors.every(
-    (item) => !item.firstName && !item.lastName && !item.age && !item.birthDate && !item.phone && !item.document
+    (item) => !item.firstName && !item.lastName && !item.birthDate && !item.phone && !item.document && !item.nationality
   );
 
   const updatePassenger = (index: number, patch: Partial<TravelerFormState>) => {
@@ -378,7 +374,7 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
       setError(t('requiredField'));
       return;
     }
-    if (!DATE_REGEX.test(form.customerBirthDate.trim())) {
+    if (!validBirthDate(form.customerBirthDate)) {
       setError(t('invalidDate'));
       return;
     }
@@ -415,17 +411,14 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
         ? selectedAddons.map((addon) => String((addon as any)?.id ?? '').trim()).filter(Boolean)
         : [];
       const passengerDetails = passengers.map((traveler) => {
-        const age = Math.max(0, Math.min(120, Number(traveler.age) || 0));
         return {
           firstName: traveler.firstName.trim(),
           lastName: traveler.lastName.trim(),
-          age,
           birthDate: traveler.birthDate.trim(),
           phone: traveler.phone.trim(),
           document: traveler.document.trim(),
           nationality: traveler.nationality.trim(),
           diet: traveler.diet.trim(),
-          travelerType: age < 18 ? 'minor' : 'adult',
         };
       });
       const response = await fetch('/api/mercadopago/preference', {
@@ -445,7 +438,6 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
           customerPhone: form.customerPhone.trim() || undefined,
           customerDocument: form.customerDocument.trim() || undefined,
           customerBirthDate: form.customerBirthDate.trim() || undefined,
-          ...(form.customerAge.trim() ? { customerAge: Number(form.customerAge) } : {}),
           customerHotel: form.customerHotel.trim() || undefined,
           customerComments: form.customerComments.trim() || undefined,
           successUrl: `${baseUrl}/checkout/success?slug=${encodeURIComponent(experience.slug)}&date=${encodeURIComponent(date)}&people=${encodeURIComponent(String(travelerCount))}`,
@@ -653,19 +645,6 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
                             {birthDateError ? <p className="text-xs font-semibold text-red-500">{t('invalidDate')}</p> : null}
                           </div>
                           <div className="space-y-1.5">
-                            <Label htmlFor="customerAge">{t('age')}</Label>
-                            <Input
-                              id="customerAge"
-                              type="number"
-                              min={0}
-                              max={120}
-                              inputMode="numeric"
-                              value={form.customerAge}
-                              onChange={(event) => setForm((prev) => ({ ...prev, customerAge: event.target.value }))}
-                              placeholder="Ej: 30"
-                            />
-                          </div>
-                          <div className="space-y-1.5">
                             <Label htmlFor="customerHotel">{t('hotel')}</Label>
                             <Input
                               id="customerHotel"
@@ -708,19 +687,6 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
                                       {showErrors && errors?.lastName ? <p className="text-xs font-semibold text-red-500">{t('minimumCharacters')}</p> : null}
                                     </div>
                                     <div className="space-y-1.5">
-                                      <Label htmlFor={`passenger-${index}-age`}>{t('age')} *</Label>
-                                      <Input
-                                        id={`passenger-${index}-age`}
-                                        type="number"
-                                        min={0}
-                                        max={120}
-                                        value={traveler.age}
-                                        onChange={(event) => updatePassenger(index, { age: event.target.value })}
-                                        placeholder="Ej: 30"
-                                      />
-                                      {showErrors && errors?.age ? <p className="text-xs font-semibold text-red-500">{t('invalidAge')}</p> : null}
-                                    </div>
-                                    <div className="space-y-1.5">
                                       <Label htmlFor={`passenger-${index}-birthDate`}>{t('birthDate')} *</Label>
                                       <ArgentineDateInput
                                         id={`passenger-${index}-birthDate`}
@@ -749,7 +715,7 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
                                       />
                                       {showErrors && errors?.document ? <p className="text-xs font-semibold text-red-500">{t('requiredField')}</p> : null}
                                     </div>
-                                    <div className="space-y-1.5"><Label htmlFor={`passenger-${index}-nationality`}>{t('country')}</Label><NationalitySelect id={`passenger-${index}-nationality`} value={traveler.nationality} onChange={(nationality) => updatePassenger(index, { nationality })} placeholder={t('selectCountry')} /></div>
+                                    <div className="space-y-1.5"><Label htmlFor={`passenger-${index}-nationality`}>{t('country')} *</Label><NationalitySelect id={`passenger-${index}-nationality`} value={traveler.nationality} onChange={(nationality) => updatePassenger(index, { nationality })} placeholder={t('selectCountry')} />{showErrors && errors?.nationality && <p className="text-xs font-semibold text-red-500">{t('requiredField')}</p>}</div>
                                   </div>
                                 </div>
                               );

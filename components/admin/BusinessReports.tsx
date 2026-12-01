@@ -12,6 +12,7 @@ import { currencyWarning } from '@/lib/operations/currency';
 import AdminDateRangePicker from './AdminDateRangePicker';
 import { adminDateLabel, adminTimeLabel, adminReportDate } from '@/lib/admin/dates';
 import { salesChannels, salesChannelValues, salesChannelLabel } from '@/lib/admin/sales-channels';
+import { reservationStatusLabels } from '@/lib/reservas/business-status';
 
 type Option = { id: string; name: string; kind?: string };
 export type DashboardData = ReportResult & {
@@ -32,7 +33,7 @@ export const initialDashboardFilters = (): ReportFilters => { const now = new Da
 const queryString = (f: ReportFilters) => new URLSearchParams(f as unknown as Record<string, string>).toString();
 const monetary = (key: string) => /Importe|Margen$|Cobrado|Pagado|Venta|Costo|Comisión|Ventas|Gastos/.test(key);
 const loadDashboard = (f: ReportFilters) => operationsFetch<DashboardData>(`/api/admin/reportes?${queryString(f)}`);
-const translated: Record<string, string> = { cash: 'Efectivo', transfer: 'Transferencia', card: 'Tarjeta', mercadopago: 'Mercado Pago', wetravel: 'WeTravel', admin: 'Sin identificar', ...Object.fromEntries(salesChannelValues.map((value) => [value, salesChannelLabel(value)])), reserved: 'Reservada', completed: 'Completada', pending: 'Pendiente', cancelled: 'Cancelada' };
+const translated: Record<string, string> = { cash: 'Efectivo', transfer: 'Transferencia', card: 'Tarjeta', mercadopago: 'Mercado Pago', wetravel: 'WeTravel', admin: 'Sin identificar', ...Object.fromEntries(salesChannelValues.map((value) => [value, salesChannelLabel(value)])), ...reservationStatusLabels };
 
 export default function BusinessReports({ loader = loadDashboard, preview = false, initialFilters }: { loader?: (f: ReportFilters) => Promise<DashboardData>; preview?: boolean; initialFilters?: ReportFilters }) {
   const [filters, setFilters] = useState(() => initialFilters ?? initialDashboardFilters());
