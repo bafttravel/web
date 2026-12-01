@@ -1,5 +1,7 @@
 'use client';
 
+import AdminCatalogSelect from './AdminCatalogSelect';
+
 import { reservationStatusLabels } from '@/lib/reservas/business-status';
 import AdminDatePicker from './AdminDatePicker';
 import { adminDateLabel } from '@/lib/admin/dates';
@@ -132,19 +134,8 @@ export default function ReservaSearchDashboard({ paquetes }: { paquetes: Paquete
           <div className="grid gap-4 md:grid-cols-4">
             <div className="space-y-1">
               <Label>Paquete</Label>
-              <Select value={packageId} onValueChange={setPackageId}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Todos" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Todos</SelectItem>
-                  {paquetesOptions.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.titulo}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <AdminCatalogSelect label="Paquete" value={packageId} onValueChange={setPackageId}
+                options={[{ value: 'all', label: 'Todos' }, ...paquetesOptions.map((p) => ({ value: p.id, label: p.titulo }))]} />
             </div>
             <div className="space-y-1">
               <Label>Salida</Label>

@@ -1,5 +1,10 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Locator } from '@playwright/test';
 import { jsPDF } from 'jspdf';
+
+async function chooseCatalog(input: Locator, query: string, option = query) {
+  await input.fill(query);
+  await input.page().getByRole('listbox').getByRole('option', { name: option }).click();
+}
 
 test('reservation attachment thumbnails render images and the first PDF page with a fallback for other files', async ({ page }) => {
   const pdf = new jsPDF();
@@ -111,6 +116,8 @@ test('manual reservations attach files after saving and retry only the failed fi
   await page.route('**/api/admin/reservas', async (route) => {
     expect(route.request().method()).toBe('POST');
     expect(route.request().postDataJSON()).not.toHaveProperty('attachments');
+    expect(route.request().postDataJSON()).toHaveProperty('initialStatus', 'pending');
+    expect(route.request().postDataJSON()).not.toHaveProperty('initialPayment');
     creations++;
     await route.fulfill({ json: { id: reservationId } });
   });
@@ -148,6 +155,58 @@ test('manual reservations attach files after saving and retry only the failed fi
   expect(genericUploads).toEqual([]);
 });
 
+test('manual reservation offers all initial states and requires a matching real collection', async ({ page }) => {
+  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [] } }));
+  const creations: Record<string, unknown>[] = [];
+  await page.route('**/api/admin/reservas', async (route) => {
+    creations.push(route.request().postDataJSON());
+    await route.fulfill({ json: { id: 'estado-demo' } });
+  });
+  const state = page.getByRole('combobox', { name: 'Estado inicial', exact: true });
+  const payment = page.getByRole('group', { name: 'Cobro inicial', exact: true });
+  const create = page.getByRole('button', { name: 'Crear reserva', exact: true });
+  for (const choice of ['reserved', 'completed', 'cancelled', 'courtesy']) {
+    await page.goto('/e2e/admin-design?screen=reservation-form');
+    await page.getByRole('textbox', { name: 'Nombre', exact: true }).fill('Nombre de prueba');
+    await page.getByRole('textbox', { name: 'Apellido', exact: true }).fill('Ejemplo');
+    await expect(state).toHaveValue('pending');
+    await expect(state.locator('option')).toHaveText(['Reservado sin pago', 'Reservado pendiente con seña', 'Confirmada', 'Cancelada']);
+    await expect(payment).toHaveCount(0);
+    if (choice === 'courtesy') {
+      await page.getByRole('combobox', { name: 'Excursión', exact: true }).click();
+      await page.getByRole('option', { name: 'Excursión de cortesía', exact: true }).click();
+      await state.selectOption('completed');
+      await expect(payment).toHaveCount(0);
+      await page.getByRole('checkbox', { name: 'Registrar cortesía', exact: true }).check();
+    } else if (choice !== 'cancelled') {
+      await state.selectOption(choice);
+      await payment.getByRole('combobox', { name: 'Medio de cobro', exact: true }).selectOption('transfer');
+      await expect(payment.getByRole('button', { name: 'Fecha del cobro', exact: true })).toBeVisible();
+      const amount = payment.getByRole('spinbutton', { name: 'Importe recibido (ARS)', exact: true });
+      await amount.fill(choice === 'reserved' ? '395000' : '20000');
+      await create.click();
+      await expect(page.getByText(choice === 'reserved' ? 'La seña debe ser menor al total de la reserva.' : 'Para confirmar la reserva, el cobro inicial debe cubrir el total.', { exact: true })).toBeVisible();
+      await amount.fill(choice === 'reserved' ? '20000.50' : '395000');
+    } else {
+      await state.selectOption('reserved');
+      await payment.getByRole('combobox', { name: 'Medio de cobro', exact: true }).selectOption('cash');
+      await payment.getByRole('spinbutton', { name: 'Importe recibido (ARS)', exact: true }).fill('20000');
+      await state.selectOption('cancelled');
+      await expect(payment).toHaveCount(0);
+    }
+    await create.click();
+    await expect(page).toHaveURL(/created=estado-demo$/);
+  }
+  expect(creations).toMatchObject([
+    { initialStatus: 'reserved', initialPayment: { method: 'transfer', amount: 2000050, currency: 'ARS', occurredOn: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) } },
+    { initialStatus: 'completed', initialPayment: { method: 'transfer', amount: 39500000, currency: 'ARS', occurredOn: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) } },
+    { initialStatus: 'cancelled' },
+    { initialStatus: 'completed', complimentary: true },
+  ]);
+  expect(creations[2]).not.toHaveProperty('initialPayment');
+  expect(creations[3]).not.toHaveProperty('initialPayment');
+});
+
 test('complete manual editor keeps excursion dates, pickup time and one live summary together', async ({ page }, testInfo) => {
   await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [] } }));
   await page.setViewportSize({ width: 1440, height: 1100 });
@@ -157,17 +216,16 @@ test('complete manual editor keeps excursion dates, pickup time and one live sum
   await expect(page.getByRole('complementary', { name: 'Resumen de venta y retiro' })).toHaveCount(0);
   await expect(page.getByLabel('Fecha de la excursión', { exact: true })).toHaveText('17/01/2030');
   await expect(page.getByRole('button', { name: 'Fecha de la excursión', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Crear reserva', exact: true }).click();
-  await expect(page.getByRole('textbox', { name: 'Nombre *', exact: true })).toBeFocused();
+  await expect(page.getByRole('combobox', { name: 'Estado inicial', exact: true })).toHaveValue('pending');
   for (const removed of ['Detalles opcionales: horario e indicaciones', 'Dieta / alergias', 'Indicaciones', 'Enviar confirmación y voucher al cliente', '04 · Cobro', '¿Se recibió dinero?', 'Registrá solamente el dinero que ya se recibió.', 'La reserva se crea sin cobro registrado. Podés cargarlo después.']) await expect(page.getByText(removed, { exact: true })).toHaveCount(0);
   await expect(page.locator('#reservation-payment')).toHaveCount(0);
   await expect(page.getByRole('navigation', { name: 'Secciones de la reserva' }).getByRole('link', { name: 'Cobro', exact: true })).toHaveCount(0);
   await expect(page.getByRole('combobox', { name: 'Medio de cobro', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Hotel', exact: true }).first().click();
-  await page.getByRole('combobox', { name: 'Hotel que realizó la venta', exact: true }).selectOption('hotel-0');
+  await chooseCatalog(page.getByRole('combobox', { name: 'Hotel que realizó la venta', exact: true }), 'Hotel Lago Austral');
   await page.getByRole('combobox', { name: 'Medio de pago de la reserva', exact: true }).selectOption('cash');
   await page.getByRole('button', { name: 'Hotel', exact: true }).last().click();
-  await page.getByRole('combobox', { name: 'Hotel de retiro', exact: true }).selectOption('hotel-1');
+  await chooseCatalog(page.getByRole('combobox', { name: 'Hotel de retiro', exact: true }), 'Patagonia Suites');
   await page.getByRole('combobox', { name: 'Horario de retiro: hora', exact: true }).selectOption('07');
   await page.getByRole('combobox', { name: 'Horario de retiro: minutos', exact: true }).selectOption('30');
   await expect(summary).toContainText('Hotel Lago Austral');
@@ -303,11 +361,59 @@ test('payments show the familiar five tasks and focused dialogs', async ({ page 
   await expect(page.getByText('Gestión de saldos de hoteles', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('combobox', { name: 'Estado de saldos' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Exportar Liquidaciones Baftravel', exact: true })).toBeVisible();
-  await page.getByRole('combobox', { name: 'Hotel', exact: true }).selectOption('fixture-h1');
-  await page.getByRole('combobox', { name: 'Excursión', exact: true }).selectOption('Perito Moreno');
+  await chooseCatalog(page.getByRole('combobox', { name: 'Hotel', exact: true }), 'Hotel Lago Austral');
+  await chooseCatalog(page.getByRole('combobox', { name: 'Excursión', exact: true }), 'Perito Moreno');
   await expect(liquidation.getByText(/DEMO-1000/)).toBeVisible();
   await readyForScreenshot(page);
   await page.screenshot({ path: testInfo.outputPath('liquidaciones_baftravel.png'), fullPage: true });
+});
+
+test('payment lists search live and liquidation keeps matching reservations together', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto('/e2e/admin-design?screen=finance');
+  const search = page.getByRole('searchbox', { name: 'Buscar en la lista', exact: true });
+  const rows = page.getByRole('table').locator('tbody tr');
+  for (const { view, pending, history, code } of [
+    { view: 'Pagos a proveedores', pending: 'NAVEGACIONES demo-1000', history: 'Pagos realizados', code: 'DEMO-1001 1000,00' },
+    { view: 'Pagos a hoteles', pending: 'LAGO demo-1000', history: 'Pagos realizados', code: 'DEMO-1002 500' },
+    { view: 'Pagos de hoteles a Baftravel', pending: 'AUSTRAL demo-1000', history: 'Pagos recibidos', code: 'DEMO-1000 5.000,00' },
+  ]) {
+    await page.getByRole('button', { name: view, exact: true }).click();
+    await search.fill(pending);
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText('DEMO-1000');
+    await page.getByRole('button', { name: history, exact: true }).click();
+    await expect(search).toBeEmpty();
+    await search.fill(`MOVIMIENTO ${code}`);
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText('Movimiento de prueba');
+  }
+
+  await page.getByRole('button', { name: 'Balance Hoteles', exact: true }).click();
+  const balance = page.locator('.admin-hotel-balance-metrics').getByText('Según filtros', { exact: true }).first().locator('..').locator('strong');
+  const previousBalance = await balance.textContent();
+  await search.fill('DEMO-1000');
+  await expect(rows).toHaveCount(1);
+  await expect(balance).not.toHaveText(previousBalance ?? '');
+  await page.getByRole('button', { name: 'Limpiar búsqueda' }).click();
+  await expect(search).toBeFocused();
+  await expect(balance).toHaveText(previousBalance ?? '');
+
+  await page.getByRole('button', { name: 'Liquidaciones Baftravel', exact: true }).click();
+  await search.fill('guias WHATSAPP');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText('Navegaciones del Sur');
+  await expect(rows.last()).toContainText('Guías de la Patagonia');
+  const metrics = page.locator('.admin-baftravel-metrics');
+  await expect(metrics.getByText('Cantidad', { exact: true }).first().locator('..').locator('strong')).toHaveText('1');
+  await expect(page.getByText('1 reserva encontrada', { exact: true })).toBeVisible();
+  const cardColors = await metrics.locator(':scope > div').evaluateAll((cards) => cards.slice(0, 4).map((card) => getComputedStyle(card).backgroundColor));
+  expect(new Set(cardColors).size).toBe(4);
+  await chooseCatalog(page.getByRole('combobox', { name: 'Hotel', exact: true }), 'Hotel Lago Austral');
+  await expect(rows).toHaveCount(0);
+  await expect(page.getByText('No hay resultados que coincidan con la búsqueda y los filtros.', { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
 test('mobile navigation is hidden until requested and the Dashboard does not overflow', async ({ page }, testInfo) => {
@@ -469,9 +575,10 @@ test('payment tasks constrain parties and reset forms without mixing payment con
   await page.getByRole('button', { name: 'Registrar pago a proveedor', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: 'Pago a proveedor', exact: true })).toBeVisible();
   const supplier = dialog.getByRole('combobox', { name: 'Proveedor del pago', exact: true });
-  await expect(supplier).not.toContainText('Hotel Lago Austral');
-  await supplier.selectOption('fixture-p1');
-  await dialog.getByRole('combobox', { name: 'Reserva del movimiento', exact: true }).selectOption('fixture-r1');
+  await supplier.click();
+  await expect(page.getByRole('listbox').getByRole('option', { name: 'Hotel Lago Austral' })).toHaveCount(0);
+  await chooseCatalog(supplier, 'Navegaciones del Sur');
+  await chooseCatalog(dialog.getByRole('combobox', { name: 'Reserva del movimiento', exact: true }), 'demo-1001', 'DEMO-1001');
   const amount = dialog.getByRole('spinbutton', { name: 'Importe del movimiento', exact: true });
   await expect(amount).toHaveValue('31000');
   await expect(amount).toHaveAttribute('max', '31000');
@@ -485,18 +592,19 @@ test('payment tasks constrain parties and reset forms without mixing payment con
   await page.getByRole('button', { name: 'Registrar pago a hotel', exact: true }).click();
   const hotel = dialog.getByRole('combobox', { name: 'Hotel del movimiento', exact: true });
   await expect(hotel).toHaveValue('');
-  await expect(hotel).not.toContainText('Navegaciones del Sur');
+  await hotel.click();
+  await expect(page.getByRole('listbox').getByRole('option', { name: 'Navegaciones del Sur' })).toHaveCount(0);
   await expect(amount).toHaveValue('');
-  await hotel.selectOption('fixture-h3');
-  await dialog.getByRole('combobox', { name: 'Reserva del movimiento', exact: true }).selectOption('fixture-r2');
-  await expect(amount).toHaveValue('15100');
+  await chooseCatalog(hotel, 'hosteria', 'Hostería del Bosque');
+  await chooseCatalog(dialog.getByRole('combobox', { name: 'Reserva del movimiento', exact: true }), 'demo-1002', 'DEMO-1002');
+  await expect(amount).toHaveValue('2620');
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
   await page.getByRole('button', { name: 'Pagos de hoteles a Baftravel', exact: true }).click();
-  await page.getByRole('button', { name: 'Registrar pago de hotel', exact: true }).click();
-  await hotel.selectOption('fixture-h1');
-  await dialog.getByRole('combobox', { name: 'Reserva del movimiento', exact: true }).selectOption('fixture-r0');
-  await expect(amount).toHaveValue('55000');
-  await expect(dialog.getByRole('button', { name: 'Confirmar cobro', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Registrar recepción del hotel', exact: true }).click();
+  await chooseCatalog(hotel, 'Hotel Lago Austral');
+  await chooseCatalog(dialog.getByRole('combobox', { name: 'Reserva del movimiento', exact: true }), 'demo-1000', 'DEMO-1000');
+  await expect(amount).toHaveValue('43000');
+  await expect(dialog.getByRole('button', { name: 'Confirmar recepción', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
   await page.getByRole('button', { name: 'Pagos recibidos', exact: true }).click();
   await expect(page.locator('tbody')).toContainText('Pago de hotel a Baftravel');
@@ -510,14 +618,18 @@ test('hotel balances lead to the matching settlement and offsets stay with the s
   await balanceTab.click();
   await row.getByRole('button', { name: 'Ver liquidación', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Liquidaciones Baftravel', exact: true })).toBeVisible();
-  await expect(page.getByRole('combobox', { name: 'Hotel', exact: true })).toHaveValue('fixture-h1');
+  await expect(page.getByRole('combobox', { name: 'Hotel', exact: true })).toHaveValue('Hotel Lago Austral');
   await expect(page.getByRole('button', { name: 'Compensar', exact: true })).toHaveCount(0);
   await balanceTab.click();
   await row.getByRole('button', { name: 'Compensar', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: 'Compensación con hotel', exact: true })).toBeVisible();
-  await expect(dialog.getByRole('combobox', { name: 'Hotel del movimiento', exact: true })).toHaveValue('fixture-h1');
-  await expect(dialog.getByRole('combobox', { name: 'Reserva a compensar', exact: true })).not.toContainText('DEMO-1001');
+  await expect(dialog.getByRole('combobox', { name: 'Hotel del movimiento', exact: true })).toHaveValue('Hotel Lago Austral');
+  const pairedReservation = dialog.getByRole('combobox', { name: 'Reserva a compensar', exact: true });
+  await pairedReservation.fill('demo-1001');
+  await expect(page.getByText('No hay coincidencias.', { exact: true })).toBeVisible();
+  await pairedReservation.press('Escape');
+  await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('combobox', { name: 'Medio del movimiento', exact: true })).toHaveCount(0);
   await expect(dialog).toContainText('sin movimiento de dinero');
   await readyForScreenshot(page);
@@ -597,7 +709,7 @@ test('file selection works with a keyboard and independent image pickers on mobi
   await expect(page.locator('body')).not.toContainText(/Choose File|No file chosen/);
 });
 
-test('seller hotel uses a select of all existing active hotels without free text on desktop and mobile', async ({ page }, testInfo) => {
+test('seller hotel search filters active hotels and commits only catalog choices on desktop and mobile', async ({ page }, testInfo) => {
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto('/e2e/admin-design?screen=manual-reservation');
@@ -606,18 +718,26 @@ test('seller hotel uses a select of all existing active hotels without free text
     await expect(select).toBeEnabled();
     await expect(select).toHaveValue('');
     await expect(select).toHaveAttribute('required', '');
-    await expect(select.locator('option')).toHaveCount(12);
-    await expect(select.locator('option').filter({ hasText: 'Hotel inactivo de prueba' })).toHaveCount(0);
-    await expect(select.locator('option').filter({ hasText: 'Proveedor de prueba' })).toHaveCount(0);
-    const labels = await select.locator('option:not([value=""])').allTextContents();
-    expect(labels).toEqual([...labels].sort((a, b) => a.localeCompare(b, 'es')));
-    await expect(page.getByRole('textbox', { name: 'Buscar hotel vendedor', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Cambiar hotel vendedor', exact: true })).toHaveCount(0);
-    await select.selectOption('extra-8');
+    const list = page.getByRole('listbox', { name: 'Hotel que realizó la venta' });
+    await select.click();
+    await expect(list.getByRole('option')).toHaveCount(11);
+    await expect(list.getByRole('option', { name: 'Hotel inactivo de prueba' })).toHaveCount(0);
+    await expect(list.getByRole('option', { name: 'Proveedor de prueba' })).toHaveCount(0);
+    await select.fill('no existe');
+    await expect(page.getByText('No hay coincidencias.', { exact: true })).toBeVisible();
+    await select.press('Enter');
+    expect(await select.evaluate((el) => (el as HTMLInputElement).checkValidity())).toBe(false);
+    await select.fill('pruéba 9');
+    await expect(list.getByRole('option')).toHaveCount(1);
+    if (width === 1440) await select.press('Enter');
+    else await list.getByRole('option').click();
     await page.getByRole('combobox', { name: 'Medio de pago de la reserva', exact: true }).selectOption('cash');
     await select.focus();
     await expect(select).toBeFocused();
-    await expect(select).toHaveValue('extra-8');
+    await expect(select).toHaveValue('Hotel de prueba 9');
+    await select.fill('Patagonia');
+    await select.press('Escape');
+    await expect(select).toHaveValue('Hotel de prueba 9');
     await expect(page.getByRole('complementary', { name: 'Resumen de venta y retiro' })).toContainText('Hotel de prueba 9');
     await page.getByRole('button', { name: 'Probar reserva sin guardar', exact: true }).click();
     const output = page.getByLabel('Datos de reserva de prueba');
@@ -640,7 +760,7 @@ test('hotel seller and pickup are independent without recording a collection or 
   await expect(channel.locator('option')).toHaveText(['Front', 'Web', 'WhatsApp', 'Amigo', 'Liberado']);
   await channel.selectOption('whatsapp');
   await page.getByRole('button', { name: 'Hotel', exact: true }).first().click();
-  await page.getByRole('combobox', { name: 'Hotel que realizó la venta', exact: true }).selectOption('hotel-0');
+  await chooseCatalog(page.getByRole('combobox', { name: 'Hotel que realizó la venta', exact: true }), 'Hotel Lago Austral');
   await page.getByRole('combobox', { name: 'Medio de pago de la reserva', exact: true }).selectOption('transfer');
   await expect(channel).toHaveValue('whatsapp');
   await expect(page.getByRole('button', { name: 'En ese mismo hotel', exact: true })).toHaveCount(0);
@@ -655,10 +775,10 @@ test('hotel seller and pickup are independent without recording a collection or 
   const output = page.getByLabel('Datos de reserva de prueba');
   await expect(output).toContainText('"sellerHotelId":"hotel-0"');
   await expect(output).toContainText('"pickupHotelId":""');
-  await expect(output).toContainText('"initialPayment":{"method":"pending"}');
+  await expect(output).not.toContainText('"initialPayment"');
   await expect(output).toContainText('"channel":"whatsapp"');
   await page.getByRole('button', { name: 'Hotel', exact: true }).last().click();
-  await page.getByRole('combobox', { name: 'Hotel de retiro', exact: true }).selectOption('hotel-1');
+  await chooseCatalog(page.getByRole('combobox', { name: 'Hotel de retiro', exact: true }), 'Patagonia Suites');
   await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
   await readyForScreenshot(page);
   await page.screenshot({ path: testInfo.outputPath('admin_reserva_hotel_flujo.png'), fullPage: true });
@@ -666,18 +786,18 @@ test('hotel seller and pickup are independent without recording a collection or 
   await expect(output).toContainText('"sellerHotelId":"hotel-0"');
   await expect(output).toContainText('"pickupHotelId":"hotel-1"');
   await page.getByRole('button', { name: 'Baftravel', exact: true }).first().click();
-  await expect(page.getByRole('combobox', { name: 'Hotel de retiro', exact: true })).toHaveValue('hotel-1');
+  await expect(page.getByRole('combobox', { name: 'Hotel de retiro', exact: true })).toHaveValue('Patagonia Suites');
   await expect(page.getByRole('button', { name: 'Todavía no', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'En ese mismo hotel', exact: true })).toHaveCount(0);
   await expect(channel).toHaveValue('whatsapp');
 });
 
-test('manual reservation preserves explicit no-payment, optional details and mobile layout', async ({ page }) => {
+test('manual reservation operations preserve optional details and mobile layout without recording collections', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/e2e/admin-design?screen=manual-reservation');
   await page.getByRole('combobox', { name: 'Canal de venta', exact: true }).selectOption('released');
   await page.getByRole('button', { name: 'Probar reserva sin guardar', exact: true }).click();
-  await expect(page.getByLabel('Datos de reserva de prueba')).toContainText('"method":"pending"');
+  await expect(page.getByLabel('Datos de reserva de prueba')).not.toContainText('"initialPayment"');
   await expect(page.getByLabel('Datos de reserva de prueba')).toContainText('"channel":"released"');
   await expect(page.getByRole('combobox', { name: 'Horario de retiro: hora', exact: true })).toBeVisible();
   await expect(page.getByText('Detalles opcionales:', { exact: false })).toHaveCount(0);
@@ -696,26 +816,26 @@ test('manual hotel pickup requires an independent selection and changing the sel
   await page.getByRole('button', { name: 'Probar reserva sin guardar', exact: true }).click();
   await expect(page.getByLabel('Datos de reserva de prueba')).toHaveText('');
   await expect(page.getByRole('alert').filter({ hasText: 'Seleccioná el hotel vendedor' })).toBeVisible();
-  await page.getByRole('combobox', { name: 'Hotel que realizó la venta', exact: true }).selectOption('hotel-0');
+  await chooseCatalog(page.getByRole('combobox', { name: 'Hotel que realizó la venta', exact: true }), 'Hotel Lago Austral');
   await page.getByRole('combobox', { name: 'Medio de pago de la reserva', exact: true }).selectOption('cash');
   await expect(page.getByRole('textbox', { name: 'Buscar hotel vendedor', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Probar reserva sin guardar', exact: true }).click();
-  await expect(page.getByLabel('Datos de reserva de prueba')).toContainText('"initialPayment":{"method":"pending"}');
+  await expect(page.getByLabel('Datos de reserva de prueba')).toContainText('"sellerHotelId":"hotel-0"');
   const before = await page.getByLabel('Datos de reserva de prueba').textContent();
   await page.getByRole('button', { name: 'Hotel', exact: true }).last().click();
   await expect(page.getByRole('combobox', { name: 'Hotel de retiro', exact: true })).toHaveValue('');
   await page.getByRole('button', { name: 'Probar reserva sin guardar', exact: true }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'Seleccioná el hotel de retiro' })).toBeVisible();
   await expect(page.getByLabel('Datos de reserva de prueba')).toHaveText(before || '');
-  await page.getByRole('combobox', { name: 'Hotel que realizó la venta', exact: true }).selectOption('hotel-1');
+  await chooseCatalog(page.getByRole('combobox', { name: 'Hotel que realizó la venta', exact: true }), 'Patagonia Suites');
   await page.getByRole('combobox', { name: 'Medio de pago de la reserva', exact: true }).selectOption('cash');
   await expect(page.getByRole('combobox', { name: 'Hotel de retiro', exact: true })).toHaveValue('');
-  await page.getByRole('combobox', { name: 'Hotel de retiro', exact: true }).selectOption('hotel-0');
+  await chooseCatalog(page.getByRole('combobox', { name: 'Hotel de retiro', exact: true }), 'Hotel Lago Austral');
   await expect(page.getByRole('combobox', { name: 'Medio de cobro', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Probar reserva sin guardar', exact: true }).click();
   await expect(page.getByLabel('Datos de reserva de prueba')).toContainText('"sellerHotelId":"hotel-1"');
   await expect(page.getByLabel('Datos de reserva de prueba')).toContainText('"pickupHotelId":"hotel-0"');
-  await expect(page.getByLabel('Datos de reserva de prueba')).toContainText('"method":"pending"');
+  await expect(page.getByLabel('Datos de reserva de prueba')).not.toContainText('"initialPayment"');
 });
 
 test('seller changes preserve a custom pickup address and time, and a hotel pickup can explicitly match the seller', async ({ page }, testInfo) => {
@@ -727,9 +847,9 @@ test('seller changes preserve a custom pickup address and time, and a hotel pick
     await page.getByRole('combobox', { name: 'Horario de retiro: minutos', exact: true }).selectOption('15');
     await page.getByRole('button', { name: 'Hotel', exact: true }).first().click();
     const seller = page.getByRole('combobox', { name: 'Hotel que realizó la venta', exact: true });
-    await seller.selectOption('hotel-0');
+    await chooseCatalog(seller, 'Hotel Lago Austral');
     await page.getByRole('combobox', { name: 'Medio de pago de la reserva', exact: true }).selectOption('transfer');
-    await seller.selectOption('hotel-1');
+    await chooseCatalog(seller, 'Patagonia Suites');
     await expect(page.getByRole('textbox', { name: 'Punto de encuentro', exact: false })).toHaveValue('Terminal de ómnibus');
     await page.getByRole('button', { name: 'Probar reserva sin guardar', exact: true }).click();
     const output = page.getByLabel('Datos de reserva de prueba');
@@ -740,19 +860,19 @@ test('seller changes preserve a custom pickup address and time, and a hotel pick
     await expect(page.getByRole('textbox', { name: 'Punto de encuentro', exact: false })).toHaveValue('Terminal de ómnibus');
     await page.getByRole('button', { name: 'Hotel', exact: true }).last().click();
     const pickup = page.getByRole('combobox', { name: 'Hotel de retiro', exact: true });
-    await pickup.selectOption('hotel-0');
+    await chooseCatalog(pickup, 'Hotel Lago Austral');
     await page.getByRole('button', { name: 'Hotel', exact: true }).first().click();
-    await seller.selectOption('hotel-1');
-    await expect(pickup).toHaveValue('hotel-0');
+    await chooseCatalog(seller, 'Patagonia Suites');
+    await expect(pickup).toHaveValue('Hotel Lago Austral');
     if (width === 1440) {
       await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
       await readyForScreenshot(page);
       await page.locator('#reservation-pickup').screenshot({ path: testInfo.outputPath('hotel_vendedor_y_retiro_independientes.png') });
     }
-    await seller.selectOption('hotel-0');
+    await chooseCatalog(seller, 'Hotel Lago Austral');
     await page.getByRole('combobox', { name: 'Medio de pago de la reserva', exact: true }).selectOption('transfer');
     await page.getByRole('button', { name: 'Hotel', exact: true }).last().click();
-    await expect(pickup).toHaveValue('hotel-0');
+    await expect(pickup).toHaveValue('Hotel Lago Austral');
     await page.getByRole('button', { name: 'Probar reserva sin guardar', exact: true }).click();
     await expect(output).toContainText('"sellerHotelId":"hotel-0"');
     await expect(output).toContainText('"pickupHotelId":"hotel-0"');

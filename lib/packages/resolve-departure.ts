@@ -233,6 +233,12 @@ function toCartCurrency(paquete: Paquete, salida: Salida | null): CartCurrency |
   return null;
 }
 
+export function manualReservationCurrency(paquete: Paquete, departure: Pick<ResolvedDepartureConfig, 'currency' | 'displayCurrency'>): string {
+  const configured = paquete.bookingConfig?.currency;
+  if (configured === 'ars' || configured === 'brl' || configured === 'usd') return configured;
+  return (departure.displayCurrency ?? departure.currency ?? 'ARS').toLowerCase();
+}
+
 function normalizePercent(value: unknown): number | null {
   const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
   if (!Number.isFinite(n)) return null;

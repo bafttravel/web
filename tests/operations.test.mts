@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { ageAt, collectorForPayment, dateKey, reservationFinancials, ruleAmount, signedPayment, type BusinessReservation } from '../lib/operations/calculations.ts';
 import { buildReport, type ReportData, type ReportFilters } from '../lib/operations/reports.ts';
 import { buildFinancialDashboard } from '../lib/operations/finance.ts';
-import { excelWorkbook } from '../lib/operations/excel.ts';
+import { excelWorkbook, financeTemplateWorkbook } from '../lib/operations/excel.ts';
 import { commissionRuleSchema, packageOperationsSchema, reservationOperationsSchema } from '../lib/operations/schemas.ts';
 import { EMPTY_RESERVATION_OPERATIONS, type LedgerEntry, type PaymentRecord } from '../lib/operations/types.ts';
 import ExcelJS from 'exceljs';
@@ -15,6 +15,22 @@ const p = (amount: number, method = 'cash', extra: Partial<PaymentRecord> = {}):
 const e = (kind: LedgerEntry['kind'], amount: number, extra: Partial<LedgerEntry> = {}): LedgerEntry => ({ id: crypto.randomUUID(), kind, reservationId: 'r1', counterpartyId: kind === 'provider_payment' ? 's1' : 'h1', amount, currency: 'ARS', method: 'transfer', note: 'Prueba', occurredAt: '2026-11-03T12:00:00-03:00', recordedBy: 'admin@example.test', receiptUrl: '', reversalOf: '', ...extra });
 const filters = (): ReportFilters => ({ from: '2026-11-01', to: '2026-11-30', dateBy: 'sale', currency: 'ARS', packageId: '', nationality: '', age: '', vendorId: '', hotelId: '', providerId: '', method: '', status: '', channel: '' });
 const data = (): ReportData => ({ reservations: [r()], payments: [p(100000)], ledger: [], counterparties: [], packages: [{ id: 'p1', titulo: 'Glaciares' }, { id: 'p2', titulo: 'Sin ventas', visible: true }] });
+
+test('finance Excel exports matching amounts and handles an empty search without template files', async () => {
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await financeTemplateWorkbook('liquidaciones', [
+    ['17/01/2030', 'Pasajero de prueba', '', '', 'Excursión de prueba', 'Proveedor 1', 1250.50, 'WhatsApp', 250],
+    ['17/01/2030', 'Pasajero de prueba', '', '', 'Excursión de prueba', 'Proveedor 2', null, 'WhatsApp', null],
+  ], { period: 'Todos los períodos', currency: 'ARS' }));
+  const sheet = workbook.worksheets[0];
+  assert.equal(sheet.getCell('F6').value, 'Proveedor 2');
+  assert.equal(sheet.getCell('G5').value, 1250.50);
+  assert.equal(sheet.getCell('G6').value, null);
+  assert.equal(sheet.getCell('I5').value, 250);
+  const empty = new ExcelJS.Workbook();
+  await empty.xlsx.load(await financeTemplateWorkbook('liquidaciones', [], { period: 'Todos los períodos', currency: 'ARS' }));
+  assert.equal(empty.worksheets[0].getCell('A5').value, 'Sin resultados para los filtros aplicados');
+});
 
 test('referral display tolerates missing commission currency and amount without showing invented money', () => {
   for (const currency of [undefined, null, '', 123]) assert.equal(moneyLabel(5000, currency), 'Por completar');

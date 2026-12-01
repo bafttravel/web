@@ -12,13 +12,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import AdminCatalogSelect from './AdminCatalogSelect';
 import { toast } from 'sonner';
 import {
   MAX_PACKAGE_ADDONS,
@@ -389,18 +383,8 @@ function AddonImporter({
         <div className="space-y-3">
           <div>
             <Label className="text-sm">Excursión de origen</Label>
-            <Select value={sourceId} onValueChange={setSourceId} disabled={disabled}>
-              <SelectTrigger className="mt-1.5 bg-white">
-                <SelectValue placeholder="Elegí una excursión" />
-              </SelectTrigger>
-              <SelectContent>
-                {packages.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.titulo} ({p.count})
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <AdminCatalogSelect label="Excursión de origen" className="mt-1.5" value={sourceId} onValueChange={setSourceId} disabled={disabled}
+              options={packages.map((p) => ({ value: p.id, label: p.titulo, detail: `${p.count} ${p.count === 1 ? 'adicional' : 'adicionales'}` }))} />
           </div>
           {source ? (
             <div className="space-y-1.5">

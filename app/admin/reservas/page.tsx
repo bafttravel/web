@@ -38,13 +38,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import AdminCatalogSelect from '@/components/admin/AdminCatalogSelect';
 import {
   Table,
   TableBody,
@@ -835,19 +829,8 @@ export default function ReservasPage() {
                 )}
               </div>
 
-              <Select value={filterPackageId} onValueChange={setFilterPackageId}>
-                <SelectTrigger className="w-full sm:w-56 bg-white shadow-none ring-1 ring-black/5 rounded-xl">
-                  <SelectValue placeholder="Paquete" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Todos</SelectItem>
-                  {paquetes.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.titulo}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <AdminCatalogSelect label="Filtrar por excursión" className="w-full sm:w-56" value={filterPackageId} onValueChange={setFilterPackageId}
+                options={[{ value: 'all', label: 'Todas las excursiones' }, ...paquetes.map((p) => ({ value: p.id, label: p.titulo, detail: p.destino, keywords: p.slug }))]} />
 
               <AdminDatePicker
                 aria-label="Filtrar por fecha de excursión"

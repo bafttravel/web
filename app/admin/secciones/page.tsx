@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import AdminCatalogSelect from '@/components/admin/AdminCatalogSelect';
 import { toast } from 'sonner';
 import {
   DndContext,
@@ -440,19 +441,8 @@ export default function SeccionesPage() {
             </div>
             <div>
               <label className="text-sm text-gray-600">Categoría</label>
-              <Select value={categoriaFiltro} onValueChange={setCategoriaFiltro}>
-                <SelectTrigger className="mt-1">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="todas">Todas</SelectItem>
-                  {categoriasDisponibles.map((cat) => (
-                    <SelectItem key={cat.id} value={cat.id}>
-                      {cat.nombre}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <AdminCatalogSelect label="Categoría" className="mt-1" value={categoriaFiltro} onValueChange={setCategoriaFiltro}
+                options={[{ value: 'todas', label: 'Todas' }, ...categoriasDisponibles.map((cat) => ({ value: cat.id, label: cat.nombre }))]} />
             </div>
             <div>
               <label className="text-sm text-gray-600">Etiqueta</label>

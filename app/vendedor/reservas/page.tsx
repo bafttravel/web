@@ -9,6 +9,7 @@ import { EmptyState, ErrorState, LoadingBlock, PageHeader, Panel, PayoutPill, So
 import AdminPagination from '@/components/admin/AdminPagination';
 import { Button } from '@/components/ui/button';
 import { DateRangeFilter, FilterSelect } from '@/components/vendor/filters';
+import AdminCatalogSelect from '@/components/admin/AdminCatalogSelect';
 import { Input } from '@/components/ui/input';
 import { useAuth } from '@/hooks/useAuth';
 import { PAYOUT_LABEL, STATUS_LABEL, fetchVendorReservations, formatDate, formatMoney, type VendorReservationRow } from '@/lib/vendor-client';
@@ -167,7 +168,10 @@ function ReservasList() {
             <FilterSelect label="Origen" value={source} onChange={(v) => setSource(v as any)} options={options.source} />
             <FilterSelect label="Estado" value={status} onChange={setStatus} options={options.status} />
             <FilterSelect label="Comisión" value={payout} onChange={setPayout} options={options.payout} />
-            {options.pkg.length > 1 && <FilterSelect label="Excursión" value={pkg} onChange={setPkg} options={options.pkg} className="max-w-[260px]" />}
+            {options.pkg.length > 1 && <AdminCatalogSelect label="Excursión" className="w-full max-w-[260px]" value={pkg} onValueChange={setPkg}
+              options={[{ value: 'all', label: 'Todas las excursiones' }, ...options.pkg.map((option) => ({
+                ...option, detail: `${option.count} ${option.count === 1 ? 'reserva' : 'reservas'}`,
+              }))]} />}
             <DateRangeFilter label="Creada" from={from} to={to} minDate={dateLimits.min} maxDate={dateLimits.max} onChange={(r) => { setFrom(r.from); setTo(r.to); }} />
             {hasFilters && (
               <button type="button" onClick={clear} className="inline-flex h-9 items-center gap-1 rounded-full px-3 text-sm text-gray-500 transition-colors hover:bg-gray-200/50 hover:text-gray-800">

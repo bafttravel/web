@@ -6,6 +6,7 @@ import { repriceItinerary } from '../lib/reservas/itinerary-pricing.ts';
 import { manualPassengerSchema, optionalReservationEmail, passengerAge, webPassengerSchema } from '../lib/reservas/passengers.ts';
 import { matchesReservationRecipient, readReservationStatusToken, reservationStatusUrl } from '../lib/reservas/status-link.ts';
 import { computeVentaFinance } from '../lib/sales/finance.ts';
+import { initialReservationStatusError } from '../lib/admin/manual-reservation.ts';
 
 test('reserva manual permite fichas parciales, checkout exige identidad y deriva edad a la salida', () => {
   assert.equal(optionalReservationEmail.safeParse(' ').success, true);
@@ -29,6 +30,7 @@ test('sólo los cobros acreditados en la moneda de la reserva cambian el estado'
   assert.equal(state(movement(10000, 'pending'), movement(10000, 'paid', 'payment', 'USD')), 'pending');
   assert.equal(state(movement(2000, 'paid')), 'reserved');
   assert.equal(state(movement(10000, 'paid')), 'completed');
+  assert.equal(state(movement(10000, 'paid'), movement(2000, 'paid', 'extra')), 'reserved');
   assert.equal(state(movement(10000, 'paid'), movement(1000, 'paid', 'refund')), 'reserved');
   assert.equal(state(movement(10000, 'voided')), 'pending');
   assert.equal(reservationBusinessStatus({ status: 'cancelled' }, { billedTotal: 100, totalPaid: 100 }), 'cancelled');
@@ -36,6 +38,26 @@ test('sólo los cobros acreditados en la moneda de la reserva cambian el estado'
   assert.equal(reservationBusinessStatus({ status: 'reserved', complimentary: true }, { billedTotal: 0, totalPaid: 0 }), 'completed');
   assert.equal(reservationServiceExecuted({ status: 'completed', createdByAdmin: false }), false);
   assert.equal(reservationServiceExecuted({ status: 'completed', createdByAdmin: false, operations: { serviceExecuted: true } }), true);
+});
+
+test('el alta manual exige que el estado elegido coincida con el cobro real', () => {
+  const today = '2026-12-01';
+  const payment = { method: 'transfer' as const, amount: 3000, occurredOn: today };
+  assert.equal(initialReservationStatusError('pending', 10000), undefined);
+  assert.equal(initialReservationStatusError('cancelled', 10000), undefined);
+  assert.match(initialReservationStatusError('pending', 10000, payment)!, /no admite/);
+  assert.match(initialReservationStatusError('cancelled', 10000, payment)!, /no admite/);
+  assert.match(initialReservationStatusError('reserved', 10000)!, /medio/);
+  assert.equal(initialReservationStatusError('reserved', 10000, payment, false, today), undefined);
+  assert.match(initialReservationStatusError('reserved', 10000, { ...payment, amount: 10000 }, false, today)!, /menor/);
+  assert.match(initialReservationStatusError('reserved', 10000, { ...payment, amount: 10001 }, false, today)!, /superar/);
+  assert.match(initialReservationStatusError('reserved', 10000, { ...payment, occurredOn: '2026-02-30' }, false, today)!, /fecha/);
+  assert.match(initialReservationStatusError('reserved', 10000, { ...payment, occurredOn: '2026-12-02' }, false, today)!, /fecha/);
+  assert.match(initialReservationStatusError('completed', 10000, payment, false, today)!, /cubrir el total/);
+  assert.equal(initialReservationStatusError('completed', 10000, { ...payment, amount: 10000 }, false, today), undefined);
+  assert.match(initialReservationStatusError('completed', 0)!, /Registrar cortesía/);
+  assert.equal(initialReservationStatusError('completed', 0, undefined, true), undefined);
+  assert.match(initialReservationStatusError('completed', 10000, undefined, true)!, /total cero/);
 });
 
 test('editar pasajeros conserva tarifas pactadas y sólo escala adicionales por persona', () => {

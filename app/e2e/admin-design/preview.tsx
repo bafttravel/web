@@ -11,6 +11,7 @@ import { EMPTY_RESERVATION_OPERATIONS, type Counterparty, type PaymentRecord } f
 import type { BusinessReservation } from '@/lib/operations/calculations';
 import ReferralReservationsTable, { type ReferralTableRow } from '@/components/admin/ReferralReservationsTable';
 import { referralStatuses } from '@/lib/admin/referrals';
+import { paymentReservationLabel } from '@/lib/admin/payments';
 import DatePickersPreview from './datepickers';
 import UploadsPreview from './uploads';
 import ManualReservationPreview from './manual-reservation';
@@ -56,12 +57,17 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
       Reflect.deleteProperty(fixture.reservations[0], 'currency');
       Reflect.deleteProperty(fixture.payments[1], 'currency');
     }
+    if (screen === 'finance') {
+      fixture.reservations[1].operations?.providers.push({
+        providerId: 'fixture-p2', name: 'Guías de la Patagonia', rule: { type: 'per_booking', value: 10000, currency: 'ARS' },
+      });
+    }
     return fixture;
-  }, [legacy]);
+  }, [legacy, screen]);
   const defaults = initialDashboardFilters(); const from = new Date(); from.setMonth(from.getMonth() - 3); from.setDate(1); defaults.from = `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, '0')}-01`;
   const load = async (filters: ReportFilters): Promise<DashboardData> => ({ ...buildReport(data, filters), attention: { pendingPayments: 7, missingPickup: 3, departuresToday: 4 }, position: buildFinancialDashboard(data, filters.currency).totals, options: { packages: data.packages.map((p) => ({ id: p.id, name: String(p.titulo) })), counterparties: data.counterparties.map((p) => ({ id: p.id, name: p.name, kind: p.kind })), vendors: [{ id: 'fixture-v1', name: 'Vendedor de prueba' }], nationalities: ['Argentina', 'Brasil', 'Chile', 'España'], methods: ['cash', 'transfer'] } });
   const loadParties = async () => ({ counterparties: data.counterparties });
-  const loadFinance = async (currency: string): Promise<FinanceData> => { const dashboard = buildFinancialDashboard(data, currency); return { obligations: dashboard.obligations, balances: dashboard.balances, currencyIssues: dashboard.currencyIssues, totals: dashboard.totals, currency, baftravelLiquidation: buildBaftravelLiquidation(data, currency), reservations: data.reservations.map((r) => ({ id: r.id, name: `${r.reservationCode} · ${r.packageTitle}`, hotelId: r.operations?.sellerHotelId ?? '' })), counterparties: data.counterparties.map((p) => ({ id: p.id, name: p.name, kind: p.kind })), ledger: data.ledger.filter((e) => e.currency === currency) }; };
+  const loadFinance = async (currency: string): Promise<FinanceData> => { const dashboard = buildFinancialDashboard(data, currency); return { obligations: dashboard.obligations, balances: dashboard.balances, currencyIssues: dashboard.currencyIssues, totals: dashboard.totals, currency, baftravelLiquidation: buildBaftravelLiquidation(data, currency), reservations: data.reservations.map((r) => ({ id: r.id, name: paymentReservationLabel(r), hotelId: r.operations?.sellerHotelId ?? '' })), counterparties: data.counterparties.map((p) => ({ id: p.id, name: p.name, kind: p.kind })), ledger: data.ledger.filter((e) => e.currency === currency) }; };
   const pathname = screen === 'dashboard' ? '/admin' : screen === 'hotels' ? '/admin/hoteles' : screen === 'providers' ? '/admin/proveedores' : screen === 'commissions' ? '/admin/referidos' : '/admin/pagos';
   if (screen === 'datepickers') return <div className="admin-scope"><AdminWorkspace pathname="/admin" email="demo@example.test" preview><DatePickersPreview /></AdminWorkspace></div>;
   if (screen === 'uploads') return <div className="admin-scope"><AdminWorkspace pathname="/admin" email="demo@example.test" preview><UploadsPreview /></AdminWorkspace></div>;

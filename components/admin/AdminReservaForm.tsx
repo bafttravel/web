@@ -1,13 +1,13 @@
 'use client';
 import ManualReservationFlow, { loadReservationHotels } from './ManualReservationFlow';
 import AddonDisclosureButton from './AddonDisclosureButton';
-import { manualReservationPaymentFields } from '@/lib/admin/manual-reservation';
+import { initialReservationStatusError, type InitialPayment } from '@/lib/admin/manual-reservation';
 import AdminDatePicker from './AdminDatePicker';
 import AdminFilePicker from './AdminFilePicker';
 import { RESERVATION_ATTACHMENT_ACCEPT } from '@/lib/admin/files';
 import { attachReservationFile } from '@/lib/reservas/attachment-client';
 import { MAX_MULTIPART_FILE_BYTES } from '@/lib/utils/imageValidation';
-import { adminDateLabel } from '@/lib/admin/dates';
+import { adminDateLabel, argentinaDateKey } from '@/lib/admin/dates';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { EMPTY_RESERVATION_OPERATIONS, type ReservationOperationsInput, type Counterparty } from '@/lib/operations/types';
@@ -17,13 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import AdminCatalogSelect, { normalizeCatalogSearch } from '@/components/admin/AdminCatalogSelect';
 import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { toast } from 'sonner';
@@ -38,15 +32,16 @@ import VendorCombobox from '@/components/admin/VendorCombobox';
 import type { DepartureSeat, Paquete, SeatLayoutTemplate } from '@/types';
 import { getVendorByEmail } from '@/lib/vendors';
 import { getAllPaquetesAdmin } from '@/lib/paquetes';
-import { NationalitySelect } from '@/components/ui/nationality-select';
+import { getSortedCountryOptions } from '@/lib/countries';
 import { PhoneWithPrefixInput } from '@/components/ui/phone-with-prefix-input';
 import { applyPhonePrefix, getCountryDialCode } from '@/lib/countries';
-import { reservationStatusLabels } from '@/lib/reservas/business-status';
+import { reservationStatusLabels, type ReservationBusinessStatus } from '@/lib/reservas/business-status';
 import SeatMap from '@/components/seats/SeatMap';
 import {
   computeReservationPricing,
   getOperationalDepartureDates,
   getPackageAddonOptions,
+  manualReservationCurrency,
   getSeatLayoutExtraOptions,
   resolveDepartureConfig,
   resolveReservationExtraSelections,
@@ -104,6 +99,11 @@ const DEFAULT_FORM_STATE: FormState = {
   customerComments: '',
 };
 
+const nationalityOptions = [
+  { value: '', label: 'Sin informar' },
+  ...getSortedCountryOptions().map((country) => ({ value: country.name, label: country.name, detail: `${country.flag} ${country.dialCode}` })),
+];
+
 type TravelerForm = {
   nationality: string;
   diet: string;
@@ -141,8 +141,11 @@ type SavedReservation = { id: string; pending: PendingAttachment[] };
 export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllPaquetesAdmin, loadManualHotels = loadReservationHotels, hideReferral, hideVendorSelect, hideStatus, apiEndpoint, successRedirect, getReservationToken, initialData }: Props) {
   const creationRequestId = useRef(crypto.randomUUID());
   const [operations, setOperations] = useState<ReservationOperationsInput>({ ...EMPTY_RESERVATION_OPERATIONS });
-  const [initialPaymentMethod, setInitialPaymentMethod] = useState('pending');
+  const [initialStatus, setInitialStatus] = useState<ReservationBusinessStatus>('pending');
+  const [initialPaymentMethod, setInitialPaymentMethod] = useState<InitialPayment['method']>('pending');
   const [initialAmount, setInitialAmount] = useState('');
+  const [initialPaymentDay, setInitialPaymentDay] = useState(argentinaDateKey);
+  const [courtesyChecked, setCourtesyChecked] = useState(false);
   const [operationalHotels, setOperationalHotels] = useState<Counterparty[]>([]);
   const router = useRouter();
   const { user } = useAuth();
@@ -322,7 +325,9 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
     if (!selectedPaquete) return null;
     return resolveDepartureConfig(selectedPaquete, date);
   }, [selectedPaquete, date]);
-  const currency = String(resolvedSelectedDeparture?.displayCurrency ?? selectedPaquete?.moneda ?? 'ARS').toUpperCase();
+  const currency = !hideVendorSelect && selectedPaquete && resolvedSelectedDeparture
+    ? manualReservationCurrency(selectedPaquete, resolvedSelectedDeparture).toUpperCase()
+    : String(resolvedSelectedDeparture?.displayCurrency ?? selectedPaquete?.moneda ?? 'ARS').toUpperCase();
 
   // Catálogo de adicionales de TODAS las excursiones (para importar desde
   // otras). Se carga bajo demanda al abrir el buscador. Precio en unidades.
@@ -366,13 +371,11 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
   }, [showAddonCatalog, selectedPackageId, loadAddonPackages]);
 
   const filteredCatalog = useMemo(() => {
-    const query = catalogQuery.trim().toLowerCase();
-    if (!query) return addonCatalog;
-    return addonCatalog.filter(
-      (entry) =>
-        entry.addon.title.toLowerCase().includes(query) ||
-        entry.packageTitle.toLowerCase().includes(query)
-    );
+    const terms = normalizeCatalogSearch(catalogQuery).split(' ').filter(Boolean);
+    return addonCatalog.filter((entry) => {
+      const text = normalizeCatalogSearch(`${entry.addon.title} ${entry.packageTitle}`);
+      return terms.every((term) => text.includes(term));
+    });
   }, [addonCatalog, catalogQuery]);
 
   const selectedExtras = useMemo(() => {
@@ -405,6 +408,10 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
     });
   }, [adults, date, depositPercentAdults, depositPercentMinors, minors, selectedExtras, selectedPaquete]);
   const amountTotal = useMemo(() => computedPricing?.subtotalAmount ?? 0, [computedPricing]);
+  const choosingPaidStatus = !hideVendorSelect && (initialStatus === 'reserved' || initialStatus === 'completed');
+  const canRegisterCourtesy = choosingPaidStatus && initialStatus === 'completed' && amountTotal === 0 &&
+    computedPricing?.pricingMode === 'percent' && computedPricing.baseUnitAmount > 0;
+  const registerCourtesy = canRegisterCourtesy && courtesyChecked;
   const amountLabel = useMemo(() => {
     const value = amountTotal / 100;
     if (currency === 'ARS') return `$${value.toLocaleString('es-AR')}`;
@@ -554,16 +561,27 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
       toast.error('La reserva debe incluir al menos una persona');
       return;
     }
-    if (seatsEnabled && selectedSeatIds.length !== peopleTotal) {
+    if (seatsEnabled && initialStatus !== 'cancelled' && selectedSeatIds.length !== peopleTotal) {
       toast.error('Debés seleccionar una butaca por pasajero');
       return;
+    }
+
+    const amount = initialAmount.trim() ? Math.round(Number(initialAmount) * 100) : undefined;
+    const initialPayment = hideVendorSelect
+      ? { method: initialPaymentMethod, amount }
+      : choosingPaidStatus && !canRegisterCourtesy
+        ? { method: initialPaymentMethod, amount, occurredOn: initialPaymentDay, currency }
+        : undefined;
+    if (!hideVendorSelect) {
+      const error = initialReservationStatusError(initialStatus, amountTotal, initialPayment, registerCourtesy);
+      if (error) { toast.error(error); return; }
     }
 
     setSubmitting(true);
     try {
       const token = await sessionToken();
       const response = await fetch(reservationsEndpoint, {
-         method: 'POST',
+        method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
@@ -582,8 +600,8 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
           customerBirthDate: form.customerBirthDate || undefined,
           customerComments: form.customerComments || undefined,
           passengerDetails: sanitizedPassengerDetails,
-          ...(!hideVendorSelect ? { operations } : {}),
-           ...(!hideVendorSelect ? manualReservationPaymentFields(false) : { initialPayment: { method: initialPaymentMethod, ...(initialAmount.trim() ? { amount: Math.round(Number(initialAmount) * 100) } : {}) } }),
+          ...(!hideVendorSelect ? { operations, initialStatus, ...(registerCourtesy ? { complimentary: true } : {}) } : {}),
+          initialPayment,
           ...(depositPercentAdults.trim() ? { depositPercentAdults: Number(depositPercentAdults) } : {}),
           ...(depositPercentMinors.trim() ? { depositPercentMinors: Number(depositPercentMinors) } : {}),
           ...(selectedExtraCodes.length ? { selectedExtraCodes } : {}),
@@ -681,30 +699,79 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="space-y-1.5">
                     <Label htmlFor="reservation-package">{hideVendorSelect ? 'Paquete' : 'Excursión'}</Label>
-                    <Select
-                      value={selectedPackageId}
+                     <AdminCatalogSelect
+                       id="reservation-package"
+                       label={hideVendorSelect ? 'Paquete' : 'Excursión'}
+                       options={paquetes.map((pkg) => ({ value: pkg.id, label: pkg.titulo, detail: pkg.destino, keywords: pkg.slug }))}
+                       placeholder="Buscá una excursión…"
+                       value={selectedPackageId}
                        onValueChange={(value) => {
                          setSelectedPackageId(value);
                          setManualExtras((items) => items.filter((item) => item.key.startsWith('catalog:')));
+                         if (!hideVendorSelect) {
+                           setInitialAmount('');
+                           setCourtesyChecked(false);
+                         }
                        }}
-                    >
-                    <SelectTrigger id="reservation-package" className="w-full">
-                      <SelectValue placeholder="Seleccioná una excursión" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {paquetes.map((pkg) => (
-                        <SelectItem key={pkg.id} value={pkg.id}>
-                          {pkg.titulo}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                     />
                 </div>
-                 {!hideStatus && <div className="space-y-1">
-                   <Label htmlFor="reservation-status">Estado inicial</Label>
-                   <output id="reservation-status" className="admin-reservation-departure">{reservationStatusLabels.pending}</output>
-                 </div>}
+                  {!hideStatus && <div className="space-y-1">
+                    <Label htmlFor="reservation-status">Estado inicial</Label>
+                    <select
+                      id="reservation-status"
+                      className="h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm"
+                      value={initialStatus}
+                      disabled={submitting}
+                      onChange={(event) => {
+                        setInitialStatus(event.target.value as ReservationBusinessStatus);
+                        setCourtesyChecked(false);
+                      }}
+                    >
+                      {Object.entries(reservationStatusLabels).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
+                    </select>
+                    {initialStatus === 'cancelled' && <p className="admin-caption">Se creará cancelada, sin registrar cobros ni ocupar butacas.</p>}
+                  </div>}
               </div>
+
+              {canRegisterCourtesy ? (
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={courtesyChecked} disabled={submitting} onChange={(event) => setCourtesyChecked(event.target.checked)} />
+                  Registrar cortesía
+                </label>
+              ) : choosingPaidStatus && (
+                <fieldset className="space-y-3 rounded-xl bg-slate-50 p-4" disabled={submitting}>
+                  <legend className="px-1 font-semibold">Cobro inicial</legend>
+                  <p className="admin-caption">
+                    Registrá solo dinero que ya recibiste. Total: {formatAmountCents(amountTotal, currency)}.
+                    {' '}{initialStatus === 'reserved' ? 'La seña debe ser menor al total.' : 'El cobro debe cubrir el total.'}
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="reservation-initial-method">Medio de cobro</Label>
+                      <select
+                        id="reservation-initial-method"
+                        className="h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm"
+                        value={initialPaymentMethod === 'pending' ? '' : initialPaymentMethod}
+                        required
+                        onChange={(event) => setInitialPaymentMethod((event.target.value || 'pending') as InitialPayment['method'])}
+                      >
+                        <option value="">Seleccioná</option>
+                        <option value="cash">Efectivo</option>
+                        <option value="transfer">Transferencia</option>
+                        <option value="card">Tarjeta</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="reservation-initial-amount">Importe recibido ({currency})</Label>
+                      <Input id="reservation-initial-amount" type="number" min="0.01" step="0.01" required value={initialAmount} onChange={(event) => setInitialAmount(event.target.value)} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="reservation-initial-day">Fecha del cobro</Label>
+                      <AdminDatePicker id="reservation-initial-day" required max={argentinaDateKey()} value={initialPaymentDay} onValueChange={setInitialPaymentDay} />
+                    </div>
+                  </div>
+                </fieldset>
+              )}
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
@@ -1009,11 +1076,8 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="space-y-1.5">
                     <Label>Nacionalidad</Label>
-                    <NationalitySelect
-                       value={form.customerCountry}
-                      onChange={handleNationalityChange}
-                      placeholder="Seleccioná la nacionalidad"
-                    />
+                     <AdminCatalogSelect label="Nacionalidad del titular" value={form.customerCountry} valueLabel={form.customerCountry}
+                       onValueChange={handleNationalityChange} options={nationalityOptions} />
                   </div>
                   <div className="space-y-1.5">
                     <Label>WhatsApp</Label>
@@ -1062,32 +1126,16 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                     </div>
                     <div className="space-y-1">
                       <Label>Código del vendedor</Label>
-                      <Select
-                        value={selectedReferralCode || 'none'}
-                        onValueChange={(value) => {
-                          setSelectedReferralCode(value === 'none' ? '' : value);
-                          setManualReferralCode('');
-                        }}
-                        disabled={!vendorId || referralLinksForPackage.length === 0}
-                      >
-                        <SelectTrigger className="w-full">
-                          <SelectValue placeholder="Elegí un código del vendedor" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="none">Sin código</SelectItem>
-                          {referralLinksForPackage.length === 0 ? (
-                      <SelectItem value="__no_codes__" disabled>
-                            Sin códigos disponibles
-                          </SelectItem>
-                          ) : (
-                            referralLinksForPackage.map((l) => (
-                              <SelectItem key={l.id} value={l.code}>
-                                {l.code} {l.experienceName ? `· ${l.experienceName}` : ''}
-                              </SelectItem>
-                            ))
-                          )}
-                        </SelectContent>
-                      </Select>
+                       <AdminCatalogSelect
+                         label="Código del vendedor"
+                         value={selectedReferralCode}
+                         onValueChange={(value) => {
+                           setSelectedReferralCode(value);
+                           setManualReferralCode('');
+                         }}
+                         disabled={!vendorId || referralLinksForPackage.length === 0}
+                         options={[{ value: '', label: 'Sin código' }, ...referralLinksForPackage.map((link) => ({ value: link.code, label: link.code, detail: link.experienceName }))]}
+                       />
                     </div>
                     <div className="space-y-1">
                       <Label htmlFor="reservation-referral-code">Código manual</Label>
@@ -1196,7 +1244,10 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                               }
                             />
                           </div>
-                          <div className="space-y-1"><Label className="text-xs text-gray-600">Nacionalidad</Label><NationalitySelect value={traveler.nationality} onChange={(nationality) => setPassengerDetails((prev) => prev.map((item, i) => i === index ? { ...item, nationality } : item))} /></div>
+                           <div className="space-y-1"><Label className="text-xs text-gray-600">Nacionalidad</Label>
+                             <AdminCatalogSelect label={`Nacionalidad del pasajero ${index + 2}`} value={traveler.nationality} valueLabel={traveler.nationality}
+                               options={nationalityOptions} onValueChange={(nationality) => setPassengerDetails((prev) => prev.map((item, i) => i === index ? { ...item, nationality } : item))} />
+                           </div>
                           <div className="space-y-1"><Label className="text-xs text-gray-600">Dieta / alergias</Label><Input value={traveler.diet} onChange={(e) => setPassengerDetails((prev) => prev.map((item, i) => i === index ? { ...item, diet: e.target.value } : item))} /></div>
                         </div>
                       </div>
@@ -1206,7 +1257,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
               ) : null}
               </section>
 
-              {!hideVendorSelect ? <ManualReservationFlow embedded loader={loadManualHotels} onHotelsLoaded={setOperationalHotels} value={operations} onChange={setOperations} total={amountTotal} currency={currency} /> : <section id="reservation-payment" className="space-y-3 rounded-xl border bg-white p-5"><h2 className="font-semibold">Cobro inicial</h2><div className="grid gap-3 sm:grid-cols-2"><label className="text-sm">Medio<select className="h-10 w-full rounded border px-2" value={initialPaymentMethod} onChange={(e) => setInitialPaymentMethod(e.target.value)}><option value="pending">Sin cobro registrado</option><option value="cash">Efectivo</option><option value="transfer">Transferencia</option><option value="card">Tarjeta</option></select></label><label className="text-sm">Importe (vacío = total)<Input type="number" min="0" step="0.01" disabled={initialPaymentMethod === 'pending'} value={initialAmount} onChange={(e) => setInitialAmount(e.target.value)} /></label></div></section>}
+               {!hideVendorSelect ? <ManualReservationFlow embedded loader={loadManualHotels} onHotelsLoaded={setOperationalHotels} value={operations} onChange={setOperations} total={amountTotal} currency={currency} /> : <section id="reservation-payment" className="space-y-3 rounded-xl border bg-white p-5"><h2 className="font-semibold">Cobro inicial</h2><div className="grid gap-3 sm:grid-cols-2"><label className="text-sm">Medio<select className="h-10 w-full rounded border px-2" value={initialPaymentMethod} onChange={(e) => setInitialPaymentMethod(e.target.value as InitialPayment['method'])}><option value="pending">Sin cobro registrado</option><option value="cash">Efectivo</option><option value="transfer">Transferencia</option><option value="card">Tarjeta</option></select></label><label className="text-sm">Importe (vacío = total)<Input type="number" min="0" step="0.01" disabled={initialPaymentMethod === 'pending'} value={initialAmount} onChange={(e) => setInitialAmount(e.target.value)} /></label></div></section>}
               <section id="reservation-notes" className="space-y-4">
                 <div className="flex items-center gap-3">
                   <span role="heading" aria-level={2} className="admin-section-title text-[10px] font-bold uppercase tracking-[0.18em] text-gray-400">{hideVendorSelect ? '05 · Notas y comprobantes' : '04 · Notas y comprobantes'}</span><span className="admin-caption">Opcional</span>

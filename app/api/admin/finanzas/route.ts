@@ -10,7 +10,8 @@ import type { LedgerEntry, PaymentRecord } from '@/lib/operations/types';
 import { financeTemplateWorkbook, type FinanceExcelRow, type FinanceExcelTemplate } from '@/lib/operations/excel';
 import { currencyCode } from '@/lib/operations/currency';
 import { salesChannelLabel } from '@/lib/admin/sales-channels';
-import { paymentObligationVisible, parsePaymentView } from '@/lib/admin/payments';
+import { paymentKindForView, paymentObligationVisible, paymentReservationLabel, parsePaymentView } from '@/lib/admin/payments';
+import { createPaymentSearch } from '@/lib/admin/payment-search';
 import { adminDateTimeLabel } from '@/lib/admin/dates';
 
 export const runtime = 'nodejs';
@@ -30,6 +31,7 @@ export async function GET(request: Request) {
       const excursion = url.searchParams.get('excursion') || '';
       const state = url.searchParams.get('estado') || 'all';
       const mode = url.searchParams.get('mode') === 'history' ? 'history' : 'pending';
+      const search = createPaymentSearch(url.searchParams.get('q') || '', currency.data);
       const from = departureFrom;
       const to = departureTo;
       const rangeDate = (date: string) => (!from && !to) || date !== 'sin-fecha' && (!from || date >= from) && (!to || date <= to);
@@ -44,7 +46,16 @@ export async function GET(request: Request) {
       const reservationById = new Map(data.reservations.map((reservation) => [reservation.id, reservation]));
       const financeByReservation = new Map(data.reservations.map((reservation) => [reservation.id, reservationFinancials(reservation, data.payments, data.ledger)]));
       const activeLedger = effectiveLedger(data.ledger).filter((entry) => currencyCode(entry.currency) === currency.data);
-      const isReversed = (entryId: string) => data.ledger.some((entry) => entry.reversalOf === entryId);
+      const reversals = new Map(data.ledger.filter((entry) => entry.reversalOf).map((entry) => [entry.reversalOf, entry]));
+      const partyNames = new Map(data.counterparties.map(({ id, name }) => [id, name]));
+      const historyKind = mode === 'history' ? paymentKindForView(view) : null;
+      const matchingHistory = historyKind ? data.ledger.filter((entry) => {
+        if (entry.kind !== historyKind || currencyCode(entry.currency) !== currency.data || (party && entry.counterpartyId !== party)) return false;
+        if (!search) return true;
+        const reservation = reservationById.get(entry.reservationId);
+        const reservationName = reservation && currencyCode(reservation.currency) === currency.data ? paymentReservationLabel(reservation) : undefined;
+        return search.history({ ...entry, kind: historyKind }, partyNames.get(entry.counterpartyId), reservationName, reversals.get(entry.id));
+      }) : [];
       const matchingObligations = dashboard.obligations.filter((row) =>
         (!party || row.counterpartyId === party) && (!excursion || row.excursion === excursion) && rangeDate(row.date),
       );
@@ -74,18 +85,17 @@ export async function GET(request: Request) {
       if (view === 'proveedores') {
         template = 'proveedores';
         if (mode === 'history') {
-          const entries = data.ledger.filter((entry) => entry.kind === 'provider_payment' && currencyCode(entry.currency) === currency.data && (!party || entry.counterpartyId === party));
-          rows = entries.flatMap((entry) => {
+          rows = matchingHistory.flatMap((entry) => {
             const reservation = reservationById.get(entry.reservationId);
             if (!reservation) return [];
             return [[
-              data.counterparties.find((item) => item.id === entry.counterpartyId)?.name || 'Proveedor sin nombre',
+              partyNames.get(entry.counterpartyId) || 'Proveedor sin nombre',
               displayDate(reservation.date), reservation.packageTitle ?? reservation.experienceTitle ?? 'Sin excursión', passenger(reservation),
-              entry.amount / 100, isReversed(entry.id) ? 'Anulado' : 'Sí', displayDateTime(entry.occurredAt),
+              entry.amount / 100, reversals.has(entry.id) ? 'Anulado' : 'Sí', displayDateTime(entry.occurredAt),
             ]];
           });
         } else {
-          const obligations = matchingObligations.filter((row) => row.type === 'provider' && paymentObligationVisible('proveedores', state, row));
+          const obligations = matchingObligations.filter((row) => row.type === 'provider' && paymentObligationVisible(view, state, row) && (!search || search.obligation(view, row)));
           rows = obligations.flatMap((row) => {
             const reservation = reservationById.get(row.reservationId);
             if (!reservation) return [];
@@ -101,9 +111,7 @@ export async function GET(request: Request) {
       } else if (view === 'hoteles' || view === 'cobros-hoteles') {
         template = view;
         if (mode === 'history') {
-          const kind = view === 'hoteles' ? 'hotel_payment' : 'hotel_receipt';
-          const entries = data.ledger.filter((entry) => entry.kind === kind && currencyCode(entry.currency) === currency.data && (!party || entry.counterpartyId === party));
-          rows = entries.flatMap((entry) => {
+          rows = matchingHistory.flatMap((entry) => {
             const reservation = reservationById.get(entry.reservationId);
             if (!reservation) return [];
             const finances = financeByReservation.get(entry.reservationId);
@@ -111,18 +119,18 @@ export async function GET(request: Request) {
             if (view === 'hoteles') return [[
               reservation.operations?.sellerHotelName || 'Hotel sin nombre', passenger(reservation), counts.adults, counts.minors,
               reservation.packageTitle ?? reservation.experienceTitle ?? 'Sin excursión', major(finances?.gross), major(finances?.hotelDepositCommission),
-              major(finances?.hotelCardCommission), isReversed(entry.id) ? 'Anulado' : 'Sí', displayDateTime(entry.occurredAt),
+              major(finances?.hotelCardCommission), reversals.has(entry.id) ? 'Anulado' : 'Sí', displayDateTime(entry.occurredAt),
             ]];
             const cashCommission = finances?.hotelCashCommission;
             const expectedCash = cashCommission === null || cashCommission === undefined ? null : Math.max(0, (finances?.collectedByHotel ?? 0) - cashCommission);
             return [[
               reservation.operations?.sellerHotelName || 'Hotel sin nombre', passenger(reservation), counts.adults, counts.minors,
               reservation.packageTitle ?? reservation.experienceTitle ?? 'Sin excursión', major(finances?.gross), major(finances?.collectedByHotel),
-              major(cashCommission), major(expectedCash), isReversed(entry.id) ? 'Anulado' : 'Sí', displayDateTime(entry.occurredAt),
+              major(cashCommission), major(expectedCash), reversals.has(entry.id) ? 'Anulado' : 'Sí', displayDateTime(entry.occurredAt),
             ]];
           });
         } else {
-          const obligations = matchingObligations.filter((row) => row.type === 'hotel' && paymentObligationVisible(view, state, row));
+          const obligations = matchingObligations.filter((row) => row.type === 'hotel' && paymentObligationVisible(view, state, row) && (!search || search.obligation(view, row)));
           rows = obligations.flatMap((row) => {
             const reservation = reservationById.get(row.reservationId);
             if (!reservation) return [];
@@ -149,7 +157,7 @@ export async function GET(request: Request) {
         const balanceRows = filterHotelBalanceObligations(dashboard.obligations, {
           hotelId: party || undefined, excursion: excursion || undefined, from: from || undefined, to: to || undefined,
           state: (['pending', 'settled', 'all'].includes(state) ? state : 'all') as 'pending' | 'settled' | 'all',
-        });
+        }).filter((row) => !search || search.obligation('balance', row));
         balanceTotals = hotelBalanceTotals(balanceRows);
         rows = balanceRows.flatMap((row) => {
           const reservation = reservationById.get(row.reservationId);
@@ -165,7 +173,8 @@ export async function GET(request: Request) {
       } else {
         template = 'liquidaciones';
         const liquidationReservations = baftravelLiquidation.reservations.filter((reservation) =>
-          (!party || reservation.hotelId === party) && (!excursion || reservation.excursion === excursion) && rangeDate(reservation.date),
+          (!party || reservation.hotelId === party) && (!excursion || reservation.excursion === excursion) && rangeDate(reservation.date) &&
+          (!search || search.liquidation(reservation)),
         );
         rows = liquidationReservations.flatMap((reservation) => {
           return reservation.providers.map((provider, index) => [
@@ -191,7 +200,7 @@ export async function GET(request: Request) {
     const historyIds = new Set(data.ledger.filter((e) => currencyCode(e.currency) === currency.data && historyKinds.has(e.kind)).map((e) => e.id));
     const ledger = data.ledger.filter((e) => currencyCode(e.currency) === currency.data && (historyKinds.has(e.kind) || e.kind === 'reversal' && historyIds.has(e.reversalOf)));
     const baftravelLiquidationForUi = { reservations: baftravelLiquidation.reservations.map(({ email: _email, phone: _phone, ...reservation }) => reservation) };
-    return NextResponse.json({ obligations: dashboard.obligations, balances: dashboard.balances, currencyIssues: dashboard.currencyIssues, totals: dashboard.totals, baftravelLiquidation: baftravelLiquidationForUi, currency: currency.data, reservations: data.reservations.filter((r) => currencyCode(r.currency) === currency.data).map((r) => ({ id: r.id, name: `${r.reservationCode || 'Sin código'} — ${r.customerName ?? ''} — ${r.packageTitle ?? r.experienceTitle ?? ''}`, hotelId: r.operations?.sellerHotelId ?? '' })), counterparties: data.counterparties.map((p) => ({ id: p.id, name: p.name, kind: p.kind })), ledger }, { headers: { 'Cache-Control': 'private, no-store' } });
+    return NextResponse.json({ obligations: dashboard.obligations, balances: dashboard.balances, currencyIssues: dashboard.currencyIssues, totals: dashboard.totals, baftravelLiquidation: baftravelLiquidationForUi, currency: currency.data, reservations: data.reservations.filter((r) => currencyCode(r.currency) === currency.data).map((r) => ({ id: r.id, name: paymentReservationLabel(r), hotelId: r.operations?.sellerHotelId ?? '' })), counterparties: data.counterparties.map((p) => ({ id: p.id, name: p.name, kind: p.kind })), ledger }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (e) { console.error('[finanzas]', e); return NextResponse.json({ error: 'No se pudieron calcular las finanzas; no se muestran totales parciales' }, { status: 500 }); }
 }
 export async function POST(request: Request) {

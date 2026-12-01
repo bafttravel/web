@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, Copy, ExternalLink, Link2, Loader2, MoreHorizontal, Plus, Power, Search, Share2, Trash2 } from 'lucide-react';
+import AdminCatalogSelect from '@/components/admin/AdminCatalogSelect';
 import { toast } from 'sonner';
 import VendorProtectedRoute from '@/components/vendor/VendorProtectedRoute';
 import VendorLayout from '@/components/vendor/VendorLayout';
@@ -30,7 +31,6 @@ function EnlacesView() {
   const [sort, setSort] = useState<'recent' | 'sales'>('recent');
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [pickTerm, setPickTerm] = useState('');
   const [pickId, setPickId] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [deleteLink, setDeleteLink] = useState<VendorLinkRow | null>(null);
@@ -67,10 +67,7 @@ function EnlacesView() {
   const urlFor = (l: VendorLinkRow) => `${origin}${l.experienceSlug ? `/excursion/${encodeURIComponent(l.experienceSlug)}` : '/'}?ref=${encodeURIComponent(l.code)}`;
 
   const usedPackageIds = useMemo(() => new Set(links.map((l) => l.experienceId).filter(Boolean) as string[]), [links]);
-  const availablePackages = useMemo(() => {
-    const t = pickTerm.trim().toLowerCase();
-    return packages.filter((p) => !usedPackageIds.has(p.id) && (!t || `${p.title} ${p.slug}`.toLowerCase().includes(t)));
-  }, [packages, usedPackageIds, pickTerm]);
+  const availablePackages = useMemo(() => packages.filter((p) => !usedPackageIds.has(p.id)), [packages, usedPackageIds]);
 
   const visible = useMemo(() => {
     const t = query.trim().toLowerCase();
@@ -140,7 +137,6 @@ function EnlacesView() {
             className="gap-1.5"
             onClick={() => {
               setPickId('');
-              setPickTerm('');
               setCreateOpen(true);
             }}
             disabled={loading || !!error}
@@ -283,35 +279,14 @@ function EnlacesView() {
             <DialogTitle>Nuevo enlace de referido</DialogTitle>
             <DialogDescription>Elegí la excursión para generar tu enlace único.</DialogDescription>
           </DialogHeader>
-          <div className="flex-1 space-y-3 overflow-y-auto p-4">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-              <Input placeholder="Buscar excursión…" value={pickTerm} onChange={(e) => setPickTerm(e.target.value)} className="bg-gray-50 pl-9" autoFocus />
-            </div>
-            {availablePackages.length === 0 ? (
-              <p className="py-8 text-center text-sm text-gray-500">
-                {packages.length === 0 ? 'No tenés excursiones habilitadas todavía.' : usedPackageIds.size >= packages.length ? 'Ya tenés un enlace para todas tus excursiones.' : 'No se encontraron excursiones.'}
-              </p>
-            ) : (
-              <ul className="space-y-1" role="listbox">
-                {availablePackages.map((p) => (
-                  <li key={p.id}>
-                    <button
-                      type="button"
-                      onClick={() => setPickId(p.id)}
-                      className={cn('flex w-full items-center justify-between gap-3 rounded-lg border p-3 text-left transition-colors', pickId === p.id ? 'border-blue-200 bg-blue-50 ring-1 ring-blue-200' : 'border-gray-100 hover:border-gray-200 hover:bg-gray-50')}
-                    >
-                      <span className="min-w-0">
-                        <span className={cn('block truncate text-sm font-medium', pickId === p.id ? 'text-blue-700' : 'text-gray-900')}>{p.title}</span>
-                        <span className="block truncate text-xs text-gray-500">/{p.slug}</span>
-                      </span>
-                      <span className={cn('flex h-5 w-5 shrink-0 items-center justify-center rounded-full border', pickId === p.id ? 'border-blue-600 bg-blue-600 text-white' : 'border-gray-300')}>
-                        {pickId === p.id && <Check className="h-3 w-3" />}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+           <div className="p-4">
+             {availablePackages.length === 0 ? (
+               <p className="py-8 text-center text-sm text-gray-500">
+                 {packages.length === 0 ? 'No tenés excursiones habilitadas todavía.' : 'Ya tenés un enlace para todas tus excursiones.'}
+               </p>
+             ) : (
+               <AdminCatalogSelect label="Excursión para el enlace" value={pickId} onValueChange={setPickId} disabled={busy === 'create'}
+                 placeholder="Buscá una excursión…" options={availablePackages.map((p) => ({ value: p.id, label: p.title, detail: p.slug ? `/${p.slug}` : undefined }))} />
             )}
           </div>
           <DialogFooter className="border-t bg-gray-50 px-6 py-4">

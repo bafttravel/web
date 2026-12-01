@@ -45,6 +45,7 @@ import { INTERNAL_NOTIFICATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
 import {
   computeReservationPricing,
   getPackageAddonOptions,
+  manualReservationCurrency,
   resolveDepartureConfig,
   resolveReservationExtraSelections,
 } from '@/lib/packages/resolve-departure';
@@ -56,6 +57,8 @@ import { changeReservationItinerary, itinerarySchema } from '@/lib/admin/reserva
 import { reservationExtraLineAmount } from '@/lib/reservas/extra-pricing';
 import { reservationServiceExecuted } from '@/lib/reservas/business-status';
 import { computeVentaFinance } from '@/lib/sales/finance';
+import { argentinaDateKey } from '@/lib/admin/dates';
+import { initialReservationStatusError } from '@/lib/admin/manual-reservation';
 
 const COLLECTION = 'reservas';
 
@@ -114,7 +117,14 @@ const correctionMovementSchema = z.object({
 const adminReservaSchema = z.object({
   requestId: z.string().uuid().optional(),
   operations: reservationOperationsSchema.optional(),
-  initialPayment: z.object({ method: z.enum(['pending', 'cash', 'transfer', 'card']), amount: z.number().int().min(0).optional() }).optional(),
+  initialPayment: z.object({
+    method: z.enum(['pending', 'cash', 'transfer', 'card']),
+    amount: z.number().int().min(0).optional(),
+    occurredOn: z.string().max(10).optional(),
+    currency: z.enum(['ARS', 'USD', 'BRL', 'EUR']).optional(),
+  }).optional(),
+  initialStatus: reservationStatusEnum.optional(),
+  complimentary: z.literal(true).optional(),
   packageId: z.string().min(1),
   date: z.string().min(1),
   people: z.number().int().min(1).optional(),
@@ -458,6 +468,13 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
     return NextResponse.json({ error: 'Datos inválidos' }, { status: 400 });
   }
 
+  if (isVendor && (payload.initialStatus || payload.complimentary)) {
+    return NextResponse.json({ error: 'El estado inicial de Admin no está disponible en el portal de vendedores.' }, { status: 403 });
+  }
+  if (payload.complimentary && payload.initialStatus !== 'completed') {
+    return NextResponse.json({ error: 'Para registrar una cortesía, elegí el estado Confirmada.' }, { status: 400 });
+  }
+
   const paquete = await getPaqueteById(payload.packageId);
   if (!paquete) {
     return NextResponse.json({ error: 'Paquete no encontrado' }, { status: 404 });
@@ -507,29 +524,14 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
       return NextResponse.json({ error: 'La fecha seleccionada no está habilitada para este paquete.' }, { status: 400 });
     }
 
-    const computedPricing = computeReservationPricing(paquete, payload.date, {
-      people,
-      peopleAdults,
-      peopleMinors,
-      depositPercentAdults,
-      depositPercentMinors,
-    });
-    const currency = (computedPricing.currency ?? 'ars').toLowerCase() as 'ars' | 'brl' | 'usd';
-    const unitAmount = computedPricing.unitAmount;
-    if (computedPricing.pricingMode === 'percent' && computedPricing.baseUnitAmount < 1) {
-      return NextResponse.json({ error: 'Falta precio base para calcular porcentaje.' }, { status: 400 });
-    }
-    if (!Number.isFinite(unitAmount) || unitAmount < 1 || computedPricing.subtotalAmount < 1) {
-      return NextResponse.json({ error: 'Este paquete no tiene configurado un valor de reserva válido.' }, { status: 400 });
-    }
-    const amountTotal = computedPricing.subtotalAmount;
-
+    // The underlying service stays reserved even when the commercial status is Confirmada.
+    const status = (payload.initialStatus ?? payload.status) === 'cancelled' ? 'cancelled' : 'reserved';
     const selectedSeats = Array.isArray(payload.selectedSeats)
       ? Array.from(new Set(payload.selectedSeats.map((s) => String(s).trim()).filter(Boolean)))
       : [];
     const seatsEnabled = departureConfig.seatsEnabled;
     const seatLayoutId = departureConfig.seatLayoutId ?? '';
-    if (seatsEnabled) {
+    if (seatsEnabled && status !== 'cancelled') {
       if (!seatLayoutId) {
         return NextResponse.json({ error: 'La salida requiere butacas, pero no tiene plantilla asignada.' }, { status: 400 });
       }
@@ -572,16 +574,41 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
       depositPercentMinors,
       selectedExtras,
     });
+    const { unitAmount, baseSubtotalAmount, subtotalAmount, pricingMode, baseUnitAmount } = repriced;
+    if (pricingMode === 'percent' && baseUnitAmount < 1) {
+      return NextResponse.json({ error: 'Falta precio base para calcular porcentaje.' }, { status: 400 });
+    }
+    const zeroTotalCourtesy = payload.complimentary && pricingMode === 'percent' && subtotalAmount === 0;
+    if (!Number.isFinite(unitAmount) || (!zeroTotalCourtesy && (unitAmount < 1 || baseSubtotalAmount < 1))) {
+      return NextResponse.json({ error: 'Este paquete no tiene configurado un valor de reserva válido.' }, { status: 400 });
+    }
+    const currency = payload.initialStatus ? manualReservationCurrency(paquete, repriced) : repriced.currency ?? 'ars';
+    const now = Timestamp.now();
+    const { initialPayment } = payload;
+    if (payload.initialStatus) {
+      const today = argentinaDateKey(now.toDate());
+      const error = initialReservationStatusError(payload.initialStatus, subtotalAmount, initialPayment, payload.complimentary, today);
+      if (error) return NextResponse.json({ error }, { status: 400 });
+      if (initialPayment && initialPayment.method !== 'pending' && initialPayment.currency !== currency.toUpperCase()) {
+        return NextResponse.json({ error: 'La moneda del cobro no coincide con la reserva. Revisá la excursión y el importe.' }, { status: 400 });
+      }
+    }
+    if (initialPayment?.amount !== undefined && initialPayment.amount > subtotalAmount) {
+      return NextResponse.json({ error: 'El cobro inicial no puede superar el total de la reserva.' }, { status: 400 });
+    }
+    const initialPaymentAmount = status !== 'cancelled' && initialPayment && initialPayment.method !== 'pending'
+      ? initialPayment.amount ?? subtotalAmount : 0;
+    const paidOn = payload.initialStatus ? initialPayment?.occurredOn : undefined;
+    const paymentDate = paidOn ? Timestamp.fromDate(new Date(`${paidOn}T12:00:00-03:00`)) : now;
 
     const referredBy = await resolveReservationReferralAssignment({
       packageId: paquete.id,
       amountTotal: repriced.subtotalAmount,
       people,
-      status: payload.status === 'cancelled' ? 'cancelled' : 'reserved',
+      status,
       vendorId: payload.vendorId,
       referralCode: payload.referralCode,
-      hasConfirmedPayment: Boolean(payload.status !== 'cancelled' && payload.initialPayment &&
-        payload.initialPayment.method !== 'pending' && (payload.initialPayment.amount ?? repriced.subtotalAmount) > 0),
+      hasConfirmedPayment: initialPaymentAmount > 0,
     });
 
     // El código se reserva en su propia transacción ANTES: así la transacción
@@ -597,14 +624,9 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
       );
     }
 
-    const now = Timestamp.now();
-    const status = payload.status === 'cancelled' ? 'cancelled' : 'reserved';
-    const initialPaymentAmount = status !== 'cancelled' && payload.initialPayment && payload.initialPayment.method !== 'pending'
-      ? payload.initialPayment.amount ?? repriced.subtotalAmount : 0;
     const packageOperationsDoc = await adminDb?.collection('packageOperations').doc(paquete.id).get();
     const operationInput = { ...(payload.operations ?? { ...EMPTY_RESERVATION_OPERATIONS }), serviceExecuted: false, automaticEmails: true };
     const operations = await snapshotOperations(operationInput, packageOperationsDoc?.data() as PackageOperations | undefined);
-    if (payload.initialPayment?.amount !== undefined && payload.initialPayment.amount > repriced.subtotalAmount) return NextResponse.json({ error: 'El cobro inicial no puede superar el total de la reserva' }, { status: 400 });
     const reservaRef = payload.requestId ? doc(db, COLLECTION, payload.requestId) : doc(collection(db, COLLECTION));
     const seatsNeeded = Boolean(status !== 'cancelled' && seatsEnabled && seatLayoutId && payload.date !== 'sin-fecha');
     const departureId = getSeatDepartureId(paquete.id, payload.date);
@@ -697,8 +719,8 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
           peopleAdults,
           peopleMinors,
           seatLayoutId: seatsEnabled ? seatLayoutId : null,
-          selectedSeats: seatsEnabled ? (selectedSeats.length ? selectedSeats : null) : null,
-          pricingMode: computedPricing.pricingMode,
+          selectedSeats: seatsNeeded && selectedSeats.length ? selectedSeats : null,
+          pricingMode,
           pricingBaseUnitAmount: repriced.baseUnitAmount,
           unitAmountAdults: repriced.unitAmountAdults,
           unitAmountMinors: repriced.unitAmountMinors,
@@ -727,6 +749,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
           reservationCode,
           attachments: attachments.length ? attachments : [],
           status,
+          ...(payload.complimentary ? { complimentary: true } : {}),
           createdByAdmin: true,
           createdByEmail: ctx.email,
           ...(isVendor && ctx.vendor ? { createdByVendorId: ctx.vendor.id } : {}),
@@ -759,11 +782,11 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
             {
               status,
               actor: isVendor ? 'vendor' : 'admin',
-              note: payload.statusNote ?? 'Reserva creada',
+              note: payload.statusNote ?? (payload.complimentary ? 'Reserva de cortesía creada' : 'Reserva creada'),
               createdAt: now,
             },
           ],
-          paidAt: initialPaymentAmount > 0 && initialPaymentAmount >= repriced.subtotalAmount ? now : null,
+          paidAt: initialPaymentAmount > 0 && initialPaymentAmount >= repriced.subtotalAmount ? paymentDate : null,
           voucherSent: false,
           voucherSentAt: null,
           emailDelivery: buildDefaultEmailDelivery(),
@@ -772,17 +795,19 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
           ...(referredBy ? { referredBy } : {}),
         });
 
-        if (status === 'reserved' && initialPaymentAmount > 0 && payload.initialPayment) {
+        if (status === 'reserved' && initialPaymentAmount > 0 && initialPayment) {
           const paymentRef = doc(collection(db, COLLECTION, reservaRef.id, 'payments'), `admin_${reservaRef.id}`);
           tx.set(
             paymentRef,
             {
-              method: payload.initialPayment?.method ?? 'admin',
-              collectedBy: collectorForPayment(operations.sellerHotelId, payload.initialPayment?.method ?? 'admin'),
+              method: initialPayment.method,
+              collectedBy: collectorForPayment(operations.sellerHotelId, initialPayment.method),
+              movementType: 'payment',
               status: 'paid',
               amount: initialPaymentAmount,
               currency,
               message: payload.statusNote ?? (isVendor ? 'Reserva cargada por vendedor' : 'Pago registrado por admin'),
+              occurredAt: paymentDate,
               createdAt: now,
               updatedAt: now,
             },

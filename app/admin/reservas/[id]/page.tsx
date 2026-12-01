@@ -26,6 +26,7 @@ import AdminLayout from '@/components/admin/AdminLayout';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import AdminCatalogSelect from '@/components/admin/AdminCatalogSelect';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -269,7 +270,6 @@ export default function ReservaDetailPage() {
     Array<{ key: string; packageTitle: string; addon: { id: string; title: string; price: number } }>
   >([]);
   const [loadingAddons, setLoadingAddons] = useState(false);
-  const [addonQuery, setAddonQuery] = useState('');
   const [addonPickedKey, setAddonPickedKey] = useState('');
   const [addonTitle, setAddonTitle] = useState('');
   const [addonPrice, setAddonPrice] = useState('');
@@ -394,20 +394,12 @@ export default function ReservaDetailPage() {
     });
   }, [links, reserva?.experienceId, reserva?.packageId]);
 
-  const filteredAddons = useMemo(() => {
-    const query = addonQuery.trim().toLowerCase();
+  const availableAddons = useMemo(() => {
     const existingLabels = new Set(
       ((reserva?.selectedExtras ?? []) as Array<{ label?: string }>).map((x) => String(x?.label ?? '').trim().toLowerCase())
     );
-    return addonCatalog.filter((entry) => {
-      if (existingLabels.has(entry.addon.title.trim().toLowerCase())) return false;
-      if (!query) return true;
-      return (
-        entry.addon.title.toLowerCase().includes(query) ||
-        entry.packageTitle.toLowerCase().includes(query)
-      );
-    });
-  }, [addonCatalog, addonQuery, reserva?.selectedExtras]);
+    return addonCatalog.filter((entry) => !existingLabels.has(entry.addon.title.trim().toLowerCase()));
+  }, [addonCatalog, reserva?.selectedExtras]);
 
   useEffect(() => {
     if (!addonPickedKey) return;
@@ -941,30 +933,13 @@ export default function ReservaDetailPage() {
                         <p className="text-sm font-semibold text-slate-900">{editingAddonIndex === null ? 'Agregar adicional' : 'Editar adicional'}</p>
                         <p className="mt-1 text-xs text-slate-500">{editingAddonIndex === null ? 'Elegí un concepto del catálogo o escribí uno propio.' : 'El cambio ajustará el total de la venta y quedará asentado en el historial.'}</p>
                         <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                          {editingAddonIndex === null && <div className="space-y-1 sm:col-span-2">
-                            <Label>Buscar adicional</Label>
-                            <Input
-                              value={addonQuery}
-                              onChange={(e) => { setAddonQuery(e.target.value); setAddonPickedKey(''); }}
-                              placeholder="Ej. almuerzo, traslado, fotos…"
-                               disabled={savingChanges || loadingAddons || Boolean(pendingAddonRemoval)}
-                            />
-                          </div>}
-                          {editingAddonIndex === null && <div className="space-y-1 sm:col-span-2">
-                            <Label>Adicional</Label>
-                            <Select value={addonPickedKey || 'none'} onValueChange={setAddonPickedKey} disabled={savingChanges || loadingAddons || Boolean(pendingAddonRemoval) || filteredAddons.length === 0}>
-                              <SelectTrigger>
-                                <SelectValue placeholder={loadingAddons ? 'Cargando…' : filteredAddons.length ? 'Elegí un adicional' : 'Sin resultados'} />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="none">Elegí un adicional</SelectItem>
-                                {filteredAddons.slice(0, 40).map((entry) => (
-                                  <SelectItem key={entry.key} value={entry.key}>
-                                    {entry.addon.title} · ${entry.addon.price.toLocaleString('es-AR')} · {entry.packageTitle}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
+                           {editingAddonIndex === null && <div className="space-y-1 sm:col-span-2">
+                             <Label htmlFor="reservation-addon">Buscar adicional</Label>
+                             <AdminCatalogSelect id="reservation-addon" label="Buscar adicional" value={addonPickedKey} onValueChange={setAddonPickedKey}
+                               disabled={savingChanges || loadingAddons || Boolean(pendingAddonRemoval)} placeholder={loadingAddons ? 'Cargando adicionales…' : 'Ej. almuerzo, traslado, fotos…'}
+                               options={availableAddons.map((entry) => ({
+                                 value: entry.key, label: entry.addon.title, detail: `${entry.packageTitle} · $${entry.addon.price.toLocaleString('es-AR')}`,
+                               }))} />
                           </div>}
                           <div className="space-y-1">
                             <Label>Título</Label>
@@ -1151,14 +1126,13 @@ export default function ReservaDetailPage() {
                 </div>
                 <div className="mt-4 space-y-3">
                   <label className="block space-y-1"><span className="text-xs font-medium text-slate-600">Vendedor o agencia</span><VendorCombobox value={vendorId} includeId={reserva.referredBy?.vendorId} disabled={savingChanges} onChange={(id) => { setVendorId(id); setPickedCode(''); setManualCode(''); }} /></label>
-                  <label className="block space-y-1"><span className="text-xs font-medium text-slate-600">Código asociado</span><Select value={pickedCode || 'none'} onValueChange={(v) => { setPickedCode(v === 'none' ? '' : v); setManualCode(''); }} disabled={!vendorId || linksLoading || savingChanges}>
-                    <SelectTrigger><SelectValue placeholder={linksLoading ? 'Cargando códigos…' : 'Seleccioná un código (opcional)'} /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">Sin código</SelectItem>
-                      {reserva.referredBy?.code && !linksForPackage.some((link) => link.code === reserva.referredBy?.code) && <SelectItem value={reserva.referredBy.code}>{reserva.referredBy.code} · actual</SelectItem>}
-                      {linksForPackage.map((l) => <SelectItem key={l.id} value={l.code}>{l.code}</SelectItem>)}
-                    </SelectContent>
-                  </Select></label>
+                   <label className="block space-y-1"><span className="text-xs font-medium text-slate-600">Código asociado</span>
+                     <AdminCatalogSelect label="Código asociado" value={pickedCode} onValueChange={(v) => { setPickedCode(v); setManualCode(''); }} disabled={!vendorId || linksLoading || savingChanges}
+                       options={[{ value: '', label: 'Sin código' },
+                         ...(reserva.referredBy?.code && !linksForPackage.some((link) => link.code === reserva.referredBy?.code) ? [{ value: reserva.referredBy.code, label: reserva.referredBy.code, detail: 'Código actual' }] : []),
+                         ...linksForPackage.map((link) => ({ value: link.code, label: link.code })),
+                       ]} />
+                   </label>
                   <label className="block space-y-1"><span className="text-xs font-medium text-slate-600">O ingresar código manual</span><Input value={manualCode} onChange={(e) => { setManualCode(e.target.value); if (e.target.value.trim()) setPickedCode(''); }} placeholder="Escribí el código" maxLength={60} disabled={savingChanges} /></label>
                   <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-slate-500">La atribución se guardará con el botón flotante.</p>{reserva.referredBy && <Button size="sm" variant="outline" disabled={savingChanges} onClick={() => { setVendorId(''); setPickedCode(''); setManualCode(''); }}>Quitar atribución</Button>}</div>
                 </div>

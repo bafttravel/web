@@ -6,6 +6,7 @@ import AdminLayout from '@/components/admin/AdminLayout';
 import AdminPagination from '@/components/admin/AdminPagination';
 import { Button } from '@/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import AdminCatalogSelect from '@/components/admin/AdminCatalogSelect';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Loader2, Search, X } from 'lucide-react';
@@ -174,17 +175,8 @@ export default function ReferidosPage() {
                 <Button variant="secondary" onClick={() => setSearchTerm(searchInput)}>Buscar</Button>
               </div>
               <div className="flex items-center gap-3">
-                <Select value={vendorFilter} onValueChange={(v) => setVendorFilter(v)}>
-                  <SelectTrigger className="w-[220px]">
-                    <SelectValue placeholder="Vendedor" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">Todos los vendedores</SelectItem>
-                    {vendors.map(v => (
-                      <SelectItem key={v.id} value={v.id}>{v.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <AdminCatalogSelect label="Vendedor" className="w-[220px]" value={vendorFilter} onValueChange={setVendorFilter}
+                  options={[{ value: 'all', label: 'Todos los vendedores' }, ...vendors.map((v) => ({ value: v.id, label: v.name }))]} />
                 <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as any)}>
                   <SelectTrigger className="w-[200px]">
                     <SelectValue placeholder="Estado comisión" />

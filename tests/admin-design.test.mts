@@ -5,20 +5,38 @@ import { adminNavigation, canonicalAdminPath, isAdminNavigationActive } from '..
 import { referralDateLabel, referralStatus, referralStatuses } from '../lib/admin/referrals.ts';
 import { adminTimeLabel, adminDateTimeLabel, dateOnly, dateOnlyKey, adminReportDate } from '../lib/admin/dates.ts';
 import { paymentSections, paymentKindForView, paymentPartyKind, paymentLimit, parsePaymentView } from '../lib/admin/payments.ts';
+import { createPaymentSearch } from '../lib/admin/payment-search.ts';
 import { fileSizeLabel, fileRejectionLabel, RECEIPT_MAX_SIZE, RECEIPT_ACCEPT } from '../lib/admin/files.ts';
 import { salesChannels, salesChannelLabel } from '../lib/admin/sales-channels.ts';
-import { manualReservationPaymentFields } from '../lib/admin/manual-reservation.ts';
 
-test('manual creation explicitly has no collection and editing never resets stored payments', () => {
-  assert.deepEqual(manualReservationPaymentFields(false), { initialPayment: { method: 'pending' } });
-  assert.deepEqual(manualReservationPaymentFields(true), {});
-  const existing = { initialPayment: { method: 'cash', amount: 5000 }, payments: [{ amount: 5000 }], paidAt: '2026-11-06' };
-  assert.deepEqual({ ...existing, ...manualReservationPaymentFields(true) }, existing);
+test('payment search handles accents, multiple columns, display dates and peso amounts', () => {
+  const row = {
+    id: 'r1:hotel', reservationId: 'r1', reservationCode: 'BAFT-101', counterpartyId: 'h1', name: 'Hostería del Bosque',
+    type: 'hotel' as const, date: '2030-01-17', excursion: 'Paseo Náutico', customer: 'Lucía Paz',
+    people: 3, payable: 1234567, receivable: 0, provisional: false, receiptStatus: 'not_collected' as const,
+  };
+  assert.equal(createPaymentSearch('\t  ', 'ARS'), null);
+  for (const query of ['HOSTERIA paseo lucia BAFT-101', '17/01/2030 $12.345,67', '2030-01-17 12345,67', '12345.67']) {
+    assert.equal(createPaymentSearch(query, 'ARS')?.obligation('balance', row), true);
+  }
+  assert.equal(createPaymentSearch('hosteria inexistente', 'ARS')?.obligation('balance', row), false);
+  assert.equal(createPaymentSearch('sin efectivo recibido', 'ARS')?.obligation('cobros-hoteles', row), true);
+  const entry = {
+    id: 'p1', kind: 'hotel_payment' as const, reservationId: 'r1', counterpartyId: 'h1', amount: 1234567,
+    currency: 'ARS' as const, method: 'transfer', note: 'Pago único', occurredAt: '2030-01-18T02:30:00.000Z',
+    recordedBy: 'admin@example.test', receiptUrl: '', reversalOf: '',
+  };
+  const reversal = { ...entry, id: 'r2', kind: 'reversal' as const, reversalOf: entry.id, note: 'Duplicado' };
+  assert.equal(createPaymentSearch('2030-01-17 anulado DUPLICADO', 'ARS')?.history(entry, row.name, row.reservationCode, reversal), true);
+  assert.equal(createPaymentSearch('anulado', 'ARS')?.history(entry, row.name), false);
+});
+
+test('initial collection belongs to reservation creation and the detail uses stored movements', () => {
   const flow = readFileSync('components/admin/ManualReservationFlow.tsx', 'utf8');
   assert.doesNotMatch(flow, /reservation-payment|¿Se recibió dinero|registrar cobro|onPaymentChange|InitialCollection/);
   const form = readFileSync('components/admin/AdminReservaForm.tsx', 'utf8');
   assert.doesNotMatch(form, /href="#reservation-payment"|admin-reservation-balance|initialPartial/);
-  assert.match(form, /manualReservationPaymentFields\(false\)/);
+  assert.match(form, /initialReservationStatusError/);
   assert.doesNotMatch(form, /method: initialData \? 'PATCH'/);
   const detail = readFileSync('app/admin/reservas/[id]/page.tsx', 'utf8');
   assert.match(detail, /computeVentaFinance/);
@@ -41,7 +59,7 @@ test('retired room field is neither requested nor displayed or exported', () => 
 
 test('reservation detail has only one additional toggle and one form, independently of base subtotal', () => {
   const code = readFileSync('app/admin/reservas/[id]/page.tsx', 'utf8');
-  for (const pattern of [/<AddonDisclosureButton /g, /id="sale-addon-form"/g, /<Label>Buscar adicional<\/Label>/g, /onClick=\{handleAddAddon\}/g]) assert.equal((code.match(pattern) ?? []).length, 1);
+  for (const pattern of [/<AddonDisclosureButton /g, /id="sale-addon-form"/g, /<AdminCatalogSelect id="reservation-addon"/g]) assert.equal((code.match(pattern) ?? []).length, 1);
   assert.doesNotMatch(code, /extras.length > 0 \|\| typeof r.baseSubtotalAmount/);
 });
 

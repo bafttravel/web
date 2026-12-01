@@ -12,6 +12,18 @@ export type PaymentView = typeof paymentSections[number]['id'];
 export type PaymentEntryKind = Extract<LedgerEntry['kind'], 'hotel_payment' | 'hotel_receipt' | 'provider_payment' | 'offset' | 'reversal'>;
 export type HotelReceiptStatus = 'receivable' | 'settled' | 'not_collected' | 'review';
 
+export const paymentEntryLabels: Record<PaymentEntryKind, string> = {
+  hotel_payment: 'Pago a hotel',
+  hotel_receipt: 'Pago de hotel a Baftravel',
+  provider_payment: 'Pago a proveedor',
+  offset: 'Compensación con hotel',
+  reversal: 'Anulación de movimiento',
+};
+
+export function paymentReservationLabel(reservation: { reservationCode?: string; customerName?: string; packageTitle?: string; experienceTitle?: string }) {
+  return `${reservation.reservationCode || 'Sin código'} — ${reservation.customerName ?? ''} — ${reservation.packageTitle ?? reservation.experienceTitle ?? ''}`;
+}
+
 export function parsePaymentView(value: unknown): PaymentView {
   return paymentSections.some((section) => section.id === value) ? value as PaymentView : 'proveedores';
 }

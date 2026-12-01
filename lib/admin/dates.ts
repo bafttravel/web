@@ -2,6 +2,10 @@ export { referralDateLabel as adminDateLabel } from './referrals.ts';
 
 export const ADMIN_TIME_ZONE = 'America/Argentina/Buenos_Aires';
 
+export function argentinaDateKey(date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: ADMIN_TIME_ZONE }).format(date);
+}
+
 export function dateOnly(value: unknown): Date | undefined {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return undefined;
   const [year, month, day] = value.split('-').map(Number);

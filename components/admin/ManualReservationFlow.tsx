@@ -6,6 +6,7 @@ import type { Counterparty, ReservationOperationsInput } from '@/lib/operations/
 import { salesChannels, salesChannelLabel } from '@/lib/admin/sales-channels';
 import { Input } from '@/components/ui/input';
 import AdminTimePicker from './AdminTimePicker';
+import AdminCatalogSelect from './AdminCatalogSelect';
 
 export const loadReservationHotels = () => operationsFetch<{ counterparties: Counterparty[] }>('/api/admin/counterparties');
 
@@ -49,10 +50,10 @@ export default function ManualReservationFlow({ value, onChange, total, currency
     onChange({ ...value, pickupType: mode, pickupHotelId: '', pickupAddress: '' });
     setMissingHotel(false);
   };
-  const hotelOptions = (selected: string) => <>
-    <option value="" disabled>{loading ? 'Cargando hoteles…' : error ? 'No se pudieron cargar los hoteles' : !options(selected).length ? 'No hay hoteles disponibles' : 'Seleccioná un hotel'}</option>
-    {options(selected).map((hotel) => <option key={hotel.id} value={hotel.id}>{hotel.name}{!hotel.active ? ' (inactivo)' : ''}</option>)}
-  </>;
+  const hotelOptions = (selected: string) => options(selected).map((hotel) => ({
+    value: hotel.id, label: hotel.active ? hotel.name : `${hotel.name} (inactivo)`, detail: hotel.address,
+  }));
+  const hotelPlaceholder = loading ? 'Cargando hoteles…' : error ? 'No se pudieron cargar los hoteles' : 'Buscá un hotel…';
   const missing = () => { setMissingHotel(true); document.getElementById('reservation-pickup')?.scrollIntoView({ block: 'start' }); };
 
   return <div className={`admin-manual-flow${embedded ? ' admin-manual-flow-embedded' : ''}`}>
@@ -62,7 +63,7 @@ export default function ManualReservationFlow({ value, onChange, total, currency
          <fieldset className="admin-choice-field"><legend>¿Quién realizó la venta?</legend><div className="admin-flow-options"><button type="button" aria-pressed={sellerMode === 'direct'} onClick={() => chooseSellerMode('direct')}>Baftravel</button><button type="button" aria-pressed={sellerMode === 'hotel'} onClick={() => chooseSellerMode('hotel')}>Hotel</button></div></fieldset>
          <label>Canal de venta<select aria-label="Canal de venta" value={value.channel} onChange={(e) => onChange({ ...value, channel: e.target.value as ReservationOperationsInput['channel'] })}>{salesChannels.map((channel) => <option key={channel.value} value={channel.value}>{channel.label}</option>)}{!salesChannels.some((channel) => channel.value === String(value.channel)) && <option value={value.channel}>{salesChannelLabel(value.channel)}</option>}</select></label>
          {sellerMode === 'hotel' && <div className="admin-flow-hotel">
-           <label>Hotel<select aria-label="Hotel que realizó la venta" value={value.sellerHotelId} disabled={loading || !!error || !options(value.sellerHotelId).length} required onChange={(e) => { const hotel = hotels.find((item) => item.id === e.target.value); if (hotel) chooseSeller(hotel); }} onInvalid={() => setMissingHotel(true)}>{hotelOptions(value.sellerHotelId)}</select></label>
+            <label>Hotel<AdminCatalogSelect label="Hotel que realizó la venta" value={value.sellerHotelId} placeholder={hotelPlaceholder} options={hotelOptions(value.sellerHotelId)} disabled={loading || !!error || !options(value.sellerHotelId).length} required onValueChange={(id) => { const hotel = hotels.find((item) => item.id === id); if (hotel) chooseSeller(hotel); }} onInvalid={() => setMissingHotel(true)} /></label>
            <label>Medio de pago de la reserva<select aria-label="Medio de pago de la reserva" value={value.commissionMethod} required onChange={(e) => onChange({ ...value, commissionMethod: e.target.value as ReservationOperationsInput['commissionMethod'] })}><option value="">Seleccioná</option><option value="cash">Pesos / efectivo</option><option value="transfer">Transferencia / depósito</option><option value="card">Tarjeta de crédito</option></select></label>
           <input className="admin-date-validation" aria-hidden="true" tabIndex={-1} value={value.sellerHotelId} onChange={() => {}} required onInvalid={(e) => { e.preventDefault(); missing(); }} />
           {loading && <p role="status">Cargando hoteles…</p>}
@@ -75,7 +76,7 @@ export default function ManualReservationFlow({ value, onChange, total, currency
       <div className="admin-pickup-fields">
         <div className="admin-pickup-location">
           <fieldset className="admin-choice-field"><legend>Punto de retiro</legend><div className="admin-flow-options"><button type="button" aria-pressed={pickupMode === 'hotel'} onClick={() => choosePickup('hotel')}>Hotel</button><button type="button" aria-pressed={pickupMode === 'other'} onClick={() => choosePickup('other')}>Otro</button></div></fieldset>
-          {pickupMode === 'hotel' && <label>Hotel de retiro<select aria-label="Hotel de retiro" value={value.pickupHotelId} disabled={loading || !!error || !options(value.pickupHotelId).length} required onChange={(e) => { const hotel = hotels.find((item) => item.id === e.target.value); if (hotel) { onChange({ ...value, pickupType: 'hotel', pickupHotelId: hotel.id, pickupAddress: hotel.address }); setMissingHotel(false); } }}>{hotelOptions(value.pickupHotelId)}</select></label>}
+           {pickupMode === 'hotel' && <label>Hotel de retiro<AdminCatalogSelect label="Hotel de retiro" value={value.pickupHotelId} placeholder={hotelPlaceholder} options={hotelOptions(value.pickupHotelId)} disabled={loading || !!error || !options(value.pickupHotelId).length} required onValueChange={(id) => { const hotel = hotels.find((item) => item.id === id); if (hotel) { onChange({ ...value, pickupType: 'hotel', pickupHotelId: hotel.id, pickupAddress: hotel.address }); setMissingHotel(false); } }} /></label>}
           {pickupMode !== 'other' ? <div className="admin-flow-selected"><strong>{pickup?.name || 'Seleccioná el hotel para completar el retiro'}</strong><p>{value.pickupAddress || 'Dirección a confirmar'}</p><input className="admin-date-validation" aria-hidden="true" tabIndex={-1} value={value.pickupHotelId} onChange={() => {}} required onInvalid={(e) => { e.preventDefault(); missing(); }} /></div> : <label>Punto de encuentro (opcional)<Input aria-label="Punto de encuentro" placeholder="Dirección o lugar de encuentro" value={value.pickupAddress} onChange={(e) => onChange({ ...value, pickupAddress: e.target.value })} /></label>}
         </div>
         <div className="admin-pickup-time"><label htmlFor="reservation-pickup-time">Horario de retiro</label><AdminTimePicker id="reservation-pickup-time" label="Horario de retiro" appearance="field" value={value.pickupTime} onValueChange={(pickupTime) => onChange({ ...value, pickupTime })} /><p className="admin-caption">Formato de 24 horas. Si todavía no lo conocés, queda a confirmar.</p></div>

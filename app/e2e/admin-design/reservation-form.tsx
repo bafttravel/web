@@ -13,7 +13,10 @@ const excursion: Paquete = {
 const packages: Paquete[] = [excursion, {
   ...excursion, id: 'fixture-glaciers', titulo: 'Todo Glaciares', slug: 'fixture-glaciers', precio: 175000, addons: [],
   salidas: ['2030-02-10', '2030-02-12'].map((fecha, i) => ({ id: `glaciers-${i}`, fecha, ciudadSalida: 'El Calafate', precio: 175000, moneda: 'ARS' })),
-}, { ...excursion, id: 'fixture-no-date', titulo: 'Servicio a coordinar', slug: 'fixture-no-date', salidas: [], addons: [] }];
+}, { ...excursion, id: 'fixture-no-date', titulo: 'Servicio a coordinar', slug: 'fixture-no-date', salidas: [], addons: [] }, {
+  ...excursion, id: 'fixture-courtesy', titulo: 'Excursión de cortesía', slug: 'fixture-courtesy', addons: [],
+  reservationPricing: { mode: 'percent', single: { adultPercent: 0 } },
+}];
 const loadAddonPackages = async () => packages;
 const getReservationToken = async () => 'preview-test-token';
 

@@ -206,6 +206,7 @@ body[data-admin-ui='true'] [data-slot='select-item'][data-highlighted], body[dat
 .admin-search-input { position: relative; width: min(100%, 430px); color: var(--admin-muted); }
 .admin-search-input > svg { position: absolute; top: 12px; left: 12px; }
 .admin-content .admin-search-input input { padding-left: 38px; }
+.admin-content .admin-catalog-select input, body[data-admin-ui='true'] [role='dialog'] .admin-catalog-select input { padding-inline: 36px 32px; min-width: 0; }
 .admin-directory-toolbar > span { margin-left: auto; color: var(--admin-caption); font-size: var(--admin-text-caption); }
 .admin-data-table { background: #fff; border: 0; border-radius: 10px; }
 .admin-directory-name { display: block; color: var(--admin-primary); font-weight: 500; }
@@ -246,11 +247,20 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
 .admin-payment-filters > label, body[data-admin-ui='true'] .admin-finance-dialog form label { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .admin-payment-filters > label { min-width: 170px; max-width: 100%; }
 .admin-payment-filter-row { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
-.admin-payment-filter-row > .admin-payment-filters { flex: 1 1 600px; }
+.admin-payment-filter-row > .admin-payment-filters { flex: 1 1 600px; min-width: 0; }
 .admin-payment-filter-actions { display: flex; flex: 0 0 auto; align-items: flex-end; gap: 10px; margin-left: auto; }
 .admin-payment-filter-actions > label { display: flex; flex-direction: column; gap: 7px; min-width: 110px; color: #4d5a78; font-weight: 500; }
 .admin-payment-filter-actions > button { white-space: nowrap; }
 .admin-payment-filter-row .admin-datepicker-range { min-width: 170px; }
+.admin-payment-search { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px 16px; }
+.admin-payment-search > div { display: grid; gap: 7px; width: min(100%, 430px); min-width: 0; }
+.admin-payment-search input { padding-right: 36px; }
+.admin-payment-search input::-webkit-search-cancel-button { appearance: none; }
+.admin-payment-search .admin-search-input > button { position: absolute; inset: 2px 2px 2px auto; display: grid; width: 36px; place-items: center; border-radius: 6px; cursor: pointer; color: var(--admin-muted); }
+.admin-payment-search .admin-search-input > button:hover { background: var(--admin-accent-soft); }
+.admin-payment-search .admin-search-input > button:focus-visible { outline: 2px solid var(--admin-primary); outline-offset: -2px; }
+.admin-payment-search > p { color: var(--admin-muted); font-size: var(--admin-text-caption); padding-bottom: 9px; }
+.admin-payment-search > p:empty { padding: 0; }
 .admin-hotel-balance-metrics > div { display: flex; flex-direction: column; gap: 14px; padding: 20px 22px; border: 1px solid #e1e5eb; }
 .admin-hotel-balance-metrics > div > header { display: flex; flex-direction: column; gap: 4px; padding-bottom: 10px; border-bottom: 1px solid #edf0f3; }
 .admin-hotel-balance-metrics h3 { margin: 0; color: var(--admin-ink); font-size: 16px; font-weight: 650; }
@@ -264,12 +274,18 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
 .admin-hotel-balance-table td:nth-child(5), .admin-hotel-balance-table th:nth-child(5) { text-align: center; }
 .admin-hotel-balance-table td:nth-child(n+6):nth-child(-n+8), .admin-hotel-balance-table th:nth-child(n+6):nth-child(-n+8) { white-space: nowrap; text-align: right; }
 .admin-balance-review { color: #8a6830; font-size: 12px; font-weight: 600; }
-.admin-baftravel-metrics > div { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 20px 22px; border: 1px solid #e1e5eb; }
-.admin-baftravel-metrics > div > header { padding-bottom: 9px; border-bottom: 1px solid #edf0f3; }
-.admin-baftravel-metrics h3 { margin: 0; color: var(--admin-ink); font-size: 15px; font-weight: 650; line-height: 1.35; }
-.admin-content .admin-baftravel-metrics > div > p { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 0; }
-.admin-content .admin-baftravel-metrics > div > p > span { color: var(--admin-muted); font-size: 13px; }
-.admin-content .admin-baftravel-metrics > div > p > strong { display: block; flex: 0 0 auto; margin: 0; color: var(--admin-ink); font-size: 17px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.admin-baftravel-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.admin-liquidation-excursions { --liquidation-bg: #e4efff; --liquidation-accent: #1658eb; --liquidation-title: #163eae; }
+.admin-liquidation-revenue { --liquidation-bg: #fce5ef; --liquidation-accent: #e02169; --liquidation-title: #9e1550; }
+.admin-liquidation-whatsapp { --liquidation-bg: #e3f5e8; --liquidation-accent: #2f913f; --liquidation-title: #216330; }
+.admin-liquidation-front { --liquidation-bg: #fff1d9; --liquidation-accent: #efa331; --liquidation-title: #874500; }
+.admin-liquidation-other { --liquidation-bg: #edeafb; --liquidation-accent: #7561b4; --liquidation-title: #513d85; }
+.admin-baftravel-metrics > div { display: flex; flex-direction: column; gap: 10px; padding: 18px; background: var(--liquidation-bg); border-top: 4px solid var(--liquidation-accent); border-radius: 12px; box-shadow: 0 3px 9px #0f172a12; }
+.admin-baftravel-metrics > div > header { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; min-height: 76px; padding-bottom: 8px; color: var(--liquidation-title); text-align: center; }
+.admin-baftravel-metrics h3 { margin: 0; color: inherit; font-size: 15px; font-weight: 700; line-height: 1.35; }
+.admin-content .admin-baftravel-metrics > div > p { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin: 0; padding: 8px 11px; border-radius: 8px; background: #ffffffb8; }
+.admin-content .admin-baftravel-metrics > div > p > span { color: #374151; font-size: 13px; }
+.admin-content .admin-baftravel-metrics > div > p > strong { margin: 0; color: #1f2937; font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; text-align: right; }
 .admin-baftravel-metrics small { color: var(--admin-caption); font-size: 11px; line-height: 1.4; }
 .admin-baftravel-liquidation-table table { min-width: 1060px; }
 .admin-baftravel-liquidation-table td:nth-child(5), .admin-baftravel-liquidation-table th:nth-child(5), .admin-baftravel-liquidation-table td:nth-child(7), .admin-baftravel-liquidation-table th:nth-child(7) { white-space: nowrap; text-align: right; }
@@ -375,14 +391,17 @@ body[data-admin-ui='true'] .admin-finance-dialog form select { width: 100%; min-
 .admin-content .admin-file-status, body[data-admin-ui='true'] [role='dialog'] .admin-file-status { display: flex; align-items: center; gap: 7px; margin-top: 10px; font-size: var(--admin-text-caption); color: #386449; }
 .admin-content .admin-file-error p, body[data-admin-ui='true'] [role='dialog'] .admin-file-error p { margin-top: 10px; font-size: var(--admin-text-body); color: #a33242; }
 .admin-file-error button { min-height: 36px; margin-top: 6px; padding: 6px 10px; border-radius: 7px; background: var(--admin-accent-soft); color: var(--admin-primary); cursor: pointer; }
-@media (max-width: 1200px) { .admin-payment-tasks { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 1200px) {
+  .admin-payment-tasks { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .admin-baftravel-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 600px) {
   .admin-payment-tasks { grid-template-columns: 1fr; gap: 8px; }
   .admin-payment-tasks > button { min-height: 44px; padding: 12px 16px; }
   .admin-payment-filters > label { width: 100%; }
   .admin-payment-filter-actions { width: 100%; align-items: flex-end; }
-  .admin-payment-filter-actions > label { flex: 0 0 110px; }
-  .admin-payment-filter-actions > button { flex: 1 1 auto; white-space: normal; }
+  .admin-payment-filter-actions > label { flex: 0 0 95px; min-width: 0; }
+  .admin-payment-filter-actions > button { flex: 1 1 0; min-width: 0; height: auto; white-space: normal; }
 }
 
 /* Dashboard uses the same body, section and number sizes as every other screen. */

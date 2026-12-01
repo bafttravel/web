@@ -1,5 +1,7 @@
 'use client';
 
+import AdminCatalogSelect from './AdminCatalogSelect';
+
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowUpRight, ArrowsClockwise, CaretDown, DownloadSimple, FunnelSimple, Info, TrendUp, X } from '@phosphor-icons/react';
@@ -80,7 +82,12 @@ export default function BusinessReports({ loader = loadDashboard, preview = fals
       const url = URL.createObjectURL(await response.blob()); const a = document.createElement('a'); a.href = url; a.download = `BAFT-dashboard-${currency}-${data.filters.from || 'inicio'}.xlsx`; a.click(); URL.revokeObjectURL(url);
     } catch (e) { toast.error(e instanceof Error ? e.message : 'Error de exportación'); } finally { setExporting(false); }
   };
-  const select = (label: string, key: keyof ReportFilters, options: Option[]) => <label className="dash-field"><span>{label}</span><select value={filters[key]} onChange={(e) => set(key, e.target.value)}><option value="">Todos</option>{options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label>;
+  const select = (label: string, key: keyof ReportFilters, options: Option[]) => <label className="dash-field"><span>{label}</span>
+    {['packageId', 'nationality', 'vendorId', 'hotelId', 'providerId'].includes(key)
+      ? <AdminCatalogSelect label={label} value={String(filters[key] ?? '')} onValueChange={(value) => set(key, value)}
+        options={[{ value: '', label: 'Todos' }, ...options.map((o) => ({ value: o.id, label: o.name }))]} />
+      : <select value={filters[key]} onChange={(e) => set(key, e.target.value)}><option value="">Todos</option>{options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>}
+  </label>;
 
   return <div className="dash-page">
     <header className="dash-heading"><div><p className="admin-eyebrow">TU NEGOCIO, EN UN SOLO LUGAR</p><h1>Dashboard</h1><p>Una visión clara para tomar la próxima decisión.</p></div><div className="dash-heading-actions"><button className="admin-icon-button" title="Actualizar datos" aria-label="Actualizar Dashboard" disabled={busy} onClick={() => void load(data?.filters ?? filters)}><ArrowsClockwise size={17} className={busy ? 'animate-spin' : ''} /></button><Button variant="outline" disabled={!data || busy || exporting || preview} onClick={() => void exportExcel()}><DownloadSimple size={15} />{exporting ? 'Exportando…' : 'Exportar Excel'}</Button></div></header>

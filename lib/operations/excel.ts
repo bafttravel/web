@@ -1,17 +1,34 @@
 import ExcelJS from 'exceljs';
+import { createReadStream } from 'node:fs';
 import { resolve } from 'node:path';
 import type { ReportSection } from './reports';
 import { adminReportDate } from '../admin/dates.ts';
+import { paymentSections } from '../admin/payments.ts';
 
 export type FinanceExcelTemplate = 'proveedores' | 'hoteles' | 'cobros-hoteles' | 'balance' | 'liquidaciones';
 export type FinanceExcelRow = Array<string | number | null>;
 
-const financeTemplates: Record<FinanceExcelTemplate, { file: string; firstDataRow: number; moneyColumns: number[] }> = {
-  proveedores: { file: 'PagosProveedores-06112026194436.xlsx', firstDataRow: 5, moneyColumns: [5] },
-  hoteles: { file: 'PagosHoteles-06112026194256.xlsx', firstDataRow: 5, moneyColumns: [6, 7, 8] },
-  'cobros-hoteles': { file: 'PagosDeHotelesABaftravel-06112026194138.xlsx', firstDataRow: 5, moneyColumns: [6, 7, 8, 9] },
-  balance: { file: 'BalancesHotelesBaftravel-07112026145954.xlsx', firstDataRow: 8, moneyColumns: [7, 8, 9] },
-  liquidaciones: { file: 'LiquidacionesBaftravel-07112026150010.xlsx', firstDataRow: 5, moneyColumns: [7, 9] },
+const financeTemplates: Record<FinanceExcelTemplate, { file: string; firstDataRow: number; moneyColumns: number[]; headers: string[] }> = {
+  proveedores: {
+    file: 'PagosProveedores-06112026194436.xlsx', firstDataRow: 5, moneyColumns: [5],
+    headers: ['Proveedor', 'Fecha de excursión', 'Excursión', 'Pasajeros', 'Importe del proveedor', 'Pagado', 'Fecha de pago'],
+  },
+  hoteles: {
+    file: 'PagosHoteles-06112026194256.xlsx', firstDataRow: 5, moneyColumns: [6, 7, 8],
+    headers: ['Hotel', 'Pasajeros', 'Adultos', 'Menores', 'Excursión', 'Total de la reserva', 'Comisión por transferencia', 'Comisión por tarjeta', 'Pagado', 'Fecha de pago'],
+  },
+  'cobros-hoteles': {
+    file: 'PagosDeHotelesABaftravel-06112026194138.xlsx', firstDataRow: 5, moneyColumns: [6, 7, 8, 9],
+    headers: ['Hotel', 'Pasajeros', 'Adultos', 'Menores', 'Excursión', 'Total de la reserva', 'Cobrado por el hotel', 'Comisión en efectivo', 'Importe esperado', 'Recibido', 'Fecha de recepción'],
+  },
+  balance: {
+    file: 'BalancesHotelesBaftravel-07112026145954.xlsx', firstDataRow: 8, moneyColumns: [7, 8, 9],
+    headers: ['Hotel', 'Pasajeros', 'Adultos', 'Menores', 'Fecha de excursión', 'Excursión', 'A pagar por Baftravel', 'A cobrar por Baftravel', 'Saldo'],
+  },
+  liquidaciones: {
+    file: 'LiquidacionesBaftravel-07112026150010.xlsx', firstDataRow: 5, moneyColumns: [7, 9],
+    headers: ['Fecha de excursión', 'Pasajeros', 'Correo', 'Teléfono', 'Excursión', 'Proveedor', 'Total', 'Canal', 'Importe comisión'],
+  },
 };
 
 /** Populate the supplied finance workbook without replacing its titles, columns, or layout. */
@@ -22,7 +39,26 @@ export async function financeTemplateWorkbook(
 ) {
   const config = financeTemplates[template];
   const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.readFile(resolve(process.cwd(), 'ejemplos', config.file));
+  try {
+    await workbook.xlsx.read(createReadStream(resolve(process.cwd(), 'ejemplos', config.file)));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+
+    const title = paymentSections.find((section) => section.id === template)?.label ?? template;
+    const fallback = workbook.addWorksheet(title);
+    fallback.getCell('A1').value = title;
+    fallback.getCell('A1').font = { bold: true, size: 14 };
+    const headings = fallback.getRow(config.firstDataRow - 1);
+    headings.values = config.headers;
+    headings.font = { bold: true };
+    config.headers.forEach((header, index) => { fallback.getColumn(index + 1).width = Math.max(20, header.length + 4); });
+    if (template === 'balance') {
+      fallback.getCell('D4').value = 'Total a pagar';
+      fallback.getCell('E4').value = 'Total a cobrar';
+      fallback.getCell('F4').value = 'Saldo';
+      fallback.getRow(4).font = { bold: true };
+    }
+  }
   const sheet = workbook.worksheets[0];
   if (!sheet) throw new Error(`La plantilla ${config.file} no contiene una hoja`);
 
