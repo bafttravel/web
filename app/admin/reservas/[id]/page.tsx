@@ -6,7 +6,7 @@ import ReservationItineraryEditor from '@/components/admin/ReservationItineraryE
 import { RESERVATION_ATTACHMENT_ACCEPT } from '@/lib/admin/files';
 import { attachReservationFile } from '@/lib/reservas/attachment-client';
 import { MAX_MULTIPART_FILE_BYTES } from '@/lib/utils/imageValidation';
-import { adminDateLabel, adminDateTimeLabel } from '@/lib/admin/dates';
+import { adminDateLabel, adminDateTimeLabel, argentinaDateKey, resolveAdminMovementDate } from '@/lib/admin/dates';
 import ReservationOperationsPanel from '@/components/admin/ReservationOperationsPanel';
 import { collectorForPayment } from '@/lib/operations/calculations';
 import AddonDisclosureButton from '@/components/admin/AddonDisclosureButton';
@@ -125,10 +125,10 @@ const toMs = (value: unknown): number => {
   if (value && typeof value === 'object' && 'seconds' in value) return ((value as { seconds: number }).seconds ?? 0) * 1000;
   return 0;
 };
-const argentinaToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(new Date());
+const argentinaToday = () => argentinaDateKey();
 const movementDateInput = (value: unknown) => {
   const ms = toMs(value);
-  return ms ? new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(new Date(ms)) : argentinaToday();
+  return ms ? argentinaDateKey(new Date(ms)) : argentinaToday();
 };
 
 const formatAmount = (cents: number, currency: string): string => {
@@ -532,12 +532,10 @@ export default function ReservaDetailPage() {
       if (!moneyToCents(addonPrice)) { toast.error('Ingresá un precio válido para el adicional'); return; }
       if (addonEditDirty && !editedExtra) { toast.error('El adicional cambió. Actualizá la venta e intentá otra vez.'); return; }
     }
-    let movementDate: Date | null = null;
     if (movementDirty) {
       if (!moneyToCents(form.amount)) { toast.error('Ingresá un monto válido para el movimiento'); return; }
-      movementDate = new Date(`${form.occurredAt}T12:00:00-03:00`);
-      if (!form.occurredAt || Number.isNaN(movementDate.getTime())) { toast.error('Ingresá una fecha válida para el movimiento'); return; }
-      if (movementDate.getTime() > Date.now() + 60000) { toast.error('La fecha del movimiento no puede ser futura'); return; }
+      const movementDate = resolveAdminMovementDate(form.occurredAt);
+      if ('error' in movementDate) { toast.error(movementDate.error); return; }
       if (editingMovementId && correctionReason.trim().length < 3) { toast.error('Indicá el motivo de la corrección (al menos 3 caracteres)'); return; }
     }
 
@@ -588,13 +586,15 @@ export default function ReservaDetailPage() {
         await load(false);
       }
 
-      if (movementDirty && movementDate) {
-        const amount = moneyToCents(form.amount);
-        const occurredAt = movementDate.toISOString();
+      if (movementDirty) {
+        const movement = {
+          movementType: form.movementType, amount: moneyToCents(form.amount), method: form.method,
+          reference: form.reference.trim() || undefined, message: form.message.trim(), occurredOn: form.occurredAt,
+        };
         await patchReservation(token, editingMovementId ? {
-          correctPaymentEvent: { paymentId: editingMovementId, movementType: form.movementType, amount, method: form.method, reference: form.reference.trim() || undefined, message: form.message.trim(), reason: correctionReason.trim(), occurredAt },
+          correctPaymentEvent: { ...movement, paymentId: editingMovementId, reason: correctionReason.trim() },
         } : {
-          addPaymentEvent: { movementType: form.movementType, amount, currency: reserva.currency, method: form.method, reference: form.reference.trim() || undefined, message: form.message.trim(), occurredAt },
+          addPaymentEvent: { ...movement, currency: reserva.currency },
         });
         setForm({ movementType: 'payment', amount: '', method: 'transfer', reference: '', message: '', occurredAt: argentinaToday() });
         setEditingMovementId(''); setCorrectionReason(''); setShowMovementForm(false);

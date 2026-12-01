@@ -87,7 +87,7 @@ test('complete reservation form has semantic typography on desktop and mobile', 
     await page.setViewportSize({ width, height: 1000 });
     await page.goto('/e2e/admin-design?screen=reservation-form');
     await expect(page.getByRole('heading', { name: 'Crear reserva manual' })).toHaveCSS('font-size', '24px');
-    for (const name of ['01 · Excursión y salida', '02 · Titular y pasajeros', '03 · Venta y retiro', '04 · Notas y comprobantes']) {
+    for (const name of ['01 · Excursión y salida', '02 · Titular y pasajeros', '03 · Venta y retiro', '04 · Pagos', '05 · Notas y comprobantes']) {
       await expect(page.getByRole('heading', { name, exact: true })).toHaveCSS('font-size', '18px');
       await expect(page.getByRole('heading', { name, exact: true })).toHaveCSS('text-transform', 'none');
     }
@@ -162,8 +162,10 @@ test('manual reservation offers all initial states and requires a matching real 
     creations.push(route.request().postDataJSON());
     await route.fulfill({ json: { id: 'estado-demo' } });
   });
-  const state = page.getByRole('combobox', { name: 'Estado inicial', exact: true });
-  const payment = page.getByRole('group', { name: 'Cobro inicial', exact: true });
+  const excursionSection = page.locator('#reservation-excursion');
+  const state = excursionSection.getByRole('combobox', { name: 'Estado inicial', exact: true });
+  const paymentsSection = page.getByRole('region', { name: '04 · Pagos', exact: true });
+  const payment = paymentsSection.getByRole('group', { name: 'Cobro inicial', exact: true });
   const create = page.getByRole('button', { name: 'Crear reserva', exact: true });
   for (const choice of ['reserved', 'completed', 'cancelled', 'courtesy']) {
     await page.goto('/e2e/admin-design?screen=reservation-form');
@@ -171,15 +173,17 @@ test('manual reservation offers all initial states and requires a matching real 
     await page.getByRole('textbox', { name: 'Apellido', exact: true }).fill('Ejemplo');
     await expect(state).toHaveValue('pending');
     await expect(state.locator('option')).toHaveText(['Reservado sin pago', 'Reservado pendiente con seña', 'Confirmada', 'Cancelada']);
+    await expect(paymentsSection).toContainText('La reserva se creará sin cobro inicial.');
     await expect(payment).toHaveCount(0);
     if (choice === 'courtesy') {
       await page.getByRole('combobox', { name: 'Excursión', exact: true }).click();
       await page.getByRole('option', { name: 'Excursión de cortesía', exact: true }).click();
       await state.selectOption('completed');
       await expect(payment).toHaveCount(0);
-      await page.getByRole('checkbox', { name: 'Registrar cortesía', exact: true }).check();
+      await paymentsSection.getByRole('checkbox', { name: 'Registrar cortesía', exact: true }).check();
     } else if (choice !== 'cancelled') {
       await state.selectOption(choice);
+      await expect(excursionSection.getByRole('group', { name: 'Cobro inicial', exact: true })).toHaveCount(0);
       await payment.getByRole('combobox', { name: 'Medio de cobro', exact: true }).selectOption('transfer');
       await expect(payment.getByRole('button', { name: 'Fecha del cobro', exact: true })).toBeVisible();
       const amount = payment.getByRole('spinbutton', { name: 'Importe recibido (ARS)', exact: true });
@@ -193,6 +197,7 @@ test('manual reservation offers all initial states and requires a matching real 
       await payment.getByRole('spinbutton', { name: 'Importe recibido (ARS)', exact: true }).fill('20000');
       await state.selectOption('cancelled');
       await expect(payment).toHaveCount(0);
+      await expect(paymentsSection).toContainText('No se registrará un cobro al crear la reserva cancelada.');
     }
     await create.click();
     await expect(page).toHaveURL(/created=estado-demo$/);
@@ -218,8 +223,11 @@ test('complete manual editor keeps excursion dates, pickup time and one live sum
   await expect(page.getByRole('button', { name: 'Fecha de la excursión', exact: true })).toHaveCount(0);
   await expect(page.getByRole('combobox', { name: 'Estado inicial', exact: true })).toHaveValue('pending');
   for (const removed of ['Detalles opcionales: horario e indicaciones', 'Dieta / alergias', 'Indicaciones', 'Enviar confirmación y voucher al cliente', '04 · Cobro', '¿Se recibió dinero?', 'Registrá solamente el dinero que ya se recibió.', 'La reserva se crea sin cobro registrado. Podés cargarlo después.']) await expect(page.getByText(removed, { exact: true })).toHaveCount(0);
-  await expect(page.locator('#reservation-payment')).toHaveCount(0);
-  await expect(page.getByRole('navigation', { name: 'Secciones de la reserva' }).getByRole('link', { name: 'Cobro', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: /^0[1-5] ·/ })).toHaveText([
+    '01 · Excursión y salida', '02 · Titular y pasajeros', '03 · Venta y retiro', '04 · Pagos', '05 · Notas y comprobantes',
+  ]);
+  const paymentsLink = page.getByRole('navigation', { name: 'Secciones de la reserva' }).getByRole('link', { name: 'Pagos', exact: true });
+  await expect(paymentsLink).toHaveAttribute('href', '#reservation-payment');
   await expect(page.getByRole('combobox', { name: 'Medio de cobro', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Hotel', exact: true }).first().click();
   await chooseCatalog(page.getByRole('combobox', { name: 'Hotel que realizó la venta', exact: true }), 'Hotel Lago Austral');
@@ -259,7 +267,11 @@ test('complete manual editor keeps excursion dates, pickup time and one live sum
   await page.getByRole('combobox', { name: 'Horario de retiro: hora', exact: true }).selectOption('09');
   await page.getByRole('combobox', { name: 'Horario de retiro: minutos', exact: true }).selectOption('15');
   await expect(summary).toContainText('09:15');
-  await expect(page.locator('#reservation-payment')).toHaveCount(0);
+  await page.getByRole('combobox', { name: 'Estado inicial', exact: true }).selectOption('reserved');
+  await paymentsLink.click();
+  await expect(page).toHaveURL(/#reservation-payment$/);
+  await expect(page.getByRole('heading', { name: '04 · Pagos', exact: true })).toBeInViewport();
+  await expect(page.getByRole('region', { name: '04 · Pagos', exact: true }).getByRole('button', { name: 'Fecha del cobro', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Sí, registrar cobro', exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
@@ -609,6 +621,34 @@ test('payment tasks constrain parties and reset forms without mixing payment con
   await page.getByRole('button', { name: 'Pagos recibidos', exact: true }).click();
   await expect(page.locator('tbody')).toContainText('Pago de hotel a Baftravel');
   await expect(page.locator('tbody')).not.toContainText('Pago a proveedor');
+});
+
+test('catalog input text stays clear of both icons inside payment dialogs', async ({ page }) => {
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/e2e/admin-design?screen=finance');
+    await page.getByRole('button', { name: 'Pagos a hoteles', exact: true }).click();
+    await page.getByRole('button', { name: 'Registrar pago a hotel', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    const hotel = dialog.getByRole('combobox', { name: 'Hotel del movimiento', exact: true });
+    const reservation = dialog.getByRole('combobox', { name: 'Reserva del movimiento', exact: true });
+
+    await expect(hotel).toHaveValue('');
+    for (const field of [hotel, reservation]) {
+      await expect(field).toHaveCSS('padding-left', '36px');
+      await expect(field).toHaveCSS('padding-right', '32px');
+      await expect(field).toHaveCSS('text-overflow', 'ellipsis');
+    }
+    await chooseCatalog(hotel, 'hosteria', 'Hostería del Bosque');
+    await reservation.fill('demo-1002');
+    await expect(reservation).toHaveCSS('padding-left', '36px');
+    await expect(reservation).toHaveCSS('padding-right', '32px');
+    const option = page.getByRole('listbox').getByRole('option', { name: /DEMO-1002.*El Chaltén/ });
+    await expect(option).toBeVisible();
+    await option.click();
+    await expect(reservation).toHaveValue(/DEMO-1002.*El Chaltén/);
+    await expect(hotel).toHaveValue('Hostería del Bosque');
+  }
 });
 
 test('hotel balances lead to the matching settlement and offsets stay with the same hotel', async ({ page }, testInfo) => {

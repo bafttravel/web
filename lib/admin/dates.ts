@@ -37,6 +37,16 @@ function instant(value: unknown): Date | undefined {
   } catch { return undefined; }
 }
 
+export function resolveAdminMovementDate(day: string, now = new Date(), previous?: unknown): { date: Date } | { error: string } {
+  if (!dateOnly(day)) return { error: 'Ingresá una fecha válida para el movimiento' };
+  const today = argentinaDateKey(now);
+  if (day > today) return { error: 'La fecha del movimiento no puede ser futura' };
+
+  const original = instant(previous);
+  if (original && original <= now && argentinaDateKey(original) === day) return { date: original };
+  return { date: day === today ? now : new Date(`${day}T12:00:00-03:00`) };
+}
+
 export function adminTimeLabel(value: unknown): string {
   if (typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) return value;
   const date = instant(value);

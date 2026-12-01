@@ -3,11 +3,26 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { adminNavigation, canonicalAdminPath, isAdminNavigationActive } from '../lib/admin/navigation.ts';
 import { referralDateLabel, referralStatus, referralStatuses } from '../lib/admin/referrals.ts';
-import { adminTimeLabel, adminDateTimeLabel, dateOnly, dateOnlyKey, adminReportDate } from '../lib/admin/dates.ts';
+import { adminTimeLabel, adminDateTimeLabel, dateOnly, dateOnlyKey, adminReportDate, resolveAdminMovementDate } from '../lib/admin/dates.ts';
 import { paymentSections, paymentKindForView, paymentPartyKind, paymentLimit, parsePaymentView } from '../lib/admin/payments.ts';
 import { createPaymentSearch } from '../lib/admin/payment-search.ts';
 import { fileSizeLabel, fileRejectionLabel, RECEIPT_MAX_SIZE, RECEIPT_ACCEPT } from '../lib/admin/files.ts';
 import { salesChannels, salesChannelLabel } from '../lib/admin/sales-channels.ts';
+
+test('a payment can be recorded before noon on the current Argentine date', () => {
+  const morning = new Date('2026-12-01T12:00:00Z');
+  assert.deepEqual(resolveAdminMovementDate('2026-12-01', morning), { date: morning });
+  assert.deepEqual(resolveAdminMovementDate('2026-11-30', morning), { date: new Date('2026-11-30T15:00:00Z') });
+  assert.deepEqual(resolveAdminMovementDate('2026-12-02', morning), { error: 'La fecha del movimiento no puede ser futura' });
+  assert.deepEqual(resolveAdminMovementDate('2026-02-30', morning), { error: 'Ingresá una fecha válida para el movimiento' });
+
+  const night = new Date('2026-12-02T02:59:59Z');
+  const previous = '2026-12-01T11:20:00.000Z';
+  assert.deepEqual(resolveAdminMovementDate('2026-12-01', night), { date: night });
+  assert.deepEqual(resolveAdminMovementDate('2026-12-02', night), { error: 'La fecha del movimiento no puede ser futura' });
+  assert.deepEqual(resolveAdminMovementDate('2026-12-01', morning, previous), { date: new Date(previous) });
+  assert.deepEqual(resolveAdminMovementDate('2026-12-01', morning, '2026-12-01T15:00:00Z'), { date: morning });
+});
 
 test('payment search handles accents, multiple columns, display dates and peso amounts', () => {
   const row = {
@@ -35,7 +50,8 @@ test('initial collection belongs to reservation creation and the detail uses sto
   const flow = readFileSync('components/admin/ManualReservationFlow.tsx', 'utf8');
   assert.doesNotMatch(flow, /reservation-payment|¿Se recibió dinero|registrar cobro|onPaymentChange|InitialCollection/);
   const form = readFileSync('components/admin/AdminReservaForm.tsx', 'utf8');
-  assert.doesNotMatch(form, /href="#reservation-payment"|admin-reservation-balance|initialPartial/);
+  assert.match(form, /href="#reservation-payment"/);
+  assert.doesNotMatch(form, /admin-reservation-balance|initialPartial/);
   assert.match(form, /initialReservationStatusError/);
   assert.doesNotMatch(form, /method: initialData \? 'PATCH'/);
   const detail = readFileSync('app/admin/reservas/[id]/page.tsx', 'utf8');

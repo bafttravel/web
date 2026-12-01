@@ -57,7 +57,7 @@ import { changeReservationItinerary, itinerarySchema } from '@/lib/admin/reserva
 import { reservationExtraLineAmount } from '@/lib/reservas/extra-pricing';
 import { reservationServiceExecuted } from '@/lib/reservas/business-status';
 import { computeVentaFinance } from '@/lib/sales/finance';
-import { argentinaDateKey } from '@/lib/admin/dates';
+import { argentinaDateKey, resolveAdminMovementDate } from '@/lib/admin/dates';
 import { initialReservationStatusError } from '@/lib/admin/manual-reservation';
 
 const COLLECTION = 'reservas';
@@ -85,6 +85,7 @@ const paymentMovementSchema = z.object({
   reference: z.string().max(80).optional(),
   message: z.string().trim().max(160).default(''),
   occurredAt: z.string().datetime().optional(),
+  occurredOn: z.string().max(10).optional(),
 });
 
 /**
@@ -112,6 +113,7 @@ const correctionMovementSchema = z.object({
   message: z.string().trim().max(160).default(''),
   reason: z.string().trim().min(3).max(160),
   occurredAt: z.string().datetime().optional(),
+  occurredOn: z.string().max(10).optional(),
 });
 
 const adminReservaSchema = z.object({
@@ -599,7 +601,9 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
     const initialPaymentAmount = status !== 'cancelled' && initialPayment && initialPayment.method !== 'pending'
       ? initialPayment.amount ?? subtotalAmount : 0;
     const paidOn = payload.initialStatus ? initialPayment?.occurredOn : undefined;
-    const paymentDate = paidOn ? Timestamp.fromDate(new Date(`${paidOn}T12:00:00-03:00`)) : now;
+    const initialDate = paidOn ? resolveAdminMovementDate(paidOn, now.toDate()) : { date: now.toDate() };
+    if ('error' in initialDate) return NextResponse.json({ error: initialDate.error }, { status: 400 });
+    const paymentDate = Timestamp.fromDate(initialDate.date);
 
     const referredBy = await resolveReservationReferralAssignment({
       packageId: paquete.id,
@@ -1023,9 +1027,11 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
       const now = Timestamp.now();
       const movement = payload.addPaymentEvent;
       const paymentRef = doc(collection(db, COLLECTION, payload.reservationId, 'payments'), `manual_${randomUUID()}`);
-      const occurredAt = movement.occurredAt
-        ? Timestamp.fromDate(new Date(movement.occurredAt))
-        : now;
+      const movementDate = movement.occurredOn !== undefined
+        ? resolveAdminMovementDate(movement.occurredOn, now.toDate())
+        : { date: movement.occurredAt ? new Date(movement.occurredAt) : now.toDate() };
+      if ('error' in movementDate) return NextResponse.json({ error: movementDate.error }, { status: 400 });
+      const occurredAt = movementDate.date;
 
       if (!adminDb) throw new Error('Firebase Admin no está configurado');
       const movementCurrency = String(movement.currency || reservation.currency || 'ars').toLowerCase();
@@ -1040,7 +1046,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         message: movement.message,
         reference: movement.reference?.trim() || null,
         recordedBy: adminUser?.email ?? 'admin',
-        occurredAt: occurredAt.toDate(),
+        occurredAt,
         createdAt: now.toDate(),
         updatedAt: now.toDate(),
       };
@@ -1050,7 +1056,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         const current = await tx.get(ref);
         const prior = movement.movementType === 'refund' ? await tx.get(ref.collection('payments')) : null;
         if (!current.exists) throw new Error('La reserva no existe');
-        if (occurredAt.toMillis() > Date.now() + 60000) throw new Error('No se puede registrar un movimiento futuro');
+        if (occurredAt.getTime() > Date.now() + 60000) throw new Error('No se puede registrar un movimiento futuro');
         const collector = ['payment', 'refund'].includes(movement.movementType)
           ? collectorForPayment(String(current.data()?.operations?.sellerHotelId ?? ''), movementData.method)
           : undefined;
@@ -1083,6 +1089,11 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
       const originalRef = paymentCollection.doc(correction.paymentId);
       const replacementRef = paymentCollection.doc(`manual_${randomUUID()}`);
       const now = Timestamp.now();
+      const correctionDay = correction.occurredOn;
+      if (correctionDay !== undefined) {
+        const movementDate = resolveAdminMovementDate(correctionDay, now.toDate());
+        if ('error' in movementDate) return NextResponse.json({ error: movementDate.error }, { status: 400 });
+      }
       const method = normalizePaymentMovementMethod(correction.method, correction.movementType);
       const currency = String(reservation.currency || 'ars').toLowerCase();
       await privateDb.runTransaction(async (tx) => {
@@ -1121,9 +1132,12 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
             throw new Error(collector === 'hotel' ? 'El reintegro supera lo que recibió el hotel.' : 'La devolución supera lo cobrado por Baftravel.');
           }
         }
-        const occurredAt = correction.occurredAt
-          ? Timestamp.fromDate(new Date(correction.occurredAt)).toDate()
-          : original.occurredAt ?? now.toDate();
+        let occurredAt = correction.occurredAt ? new Date(correction.occurredAt) : original.occurredAt ?? now.toDate();
+        if (correctionDay !== undefined) {
+          const movementDate = resolveAdminMovementDate(correctionDay, now.toDate(), original.occurredAt ?? original.createdAt);
+          if ('error' in movementDate) throw new Error(movementDate.error);
+          occurredAt = movementDate.date;
+        }
         if (occurredAt instanceof Date && occurredAt.getTime() > Date.now() + 60000) throw new Error('No se puede registrar un movimiento futuro.');
         const nextMovement = {
           method,

@@ -686,7 +686,13 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
         </Button>
       </div>
 
-      {!hideVendorSelect && <nav className="admin-editor-nav" aria-label="Secciones de la reserva"><a href="#reservation-excursion">Excursión</a><a href="#reservation-customer">Pasajeros</a><a href="#reservation-pickup">Venta y retiro</a><a href="#reservation-notes">Notas y archivos</a></nav>}
+      {!hideVendorSelect && <nav className="admin-editor-nav" aria-label="Secciones de la reserva">
+        <a href="#reservation-excursion">Excursión</a>
+        <a href="#reservation-customer">Pasajeros</a>
+        <a href="#reservation-pickup">Venta y retiro</a>
+        <a href="#reservation-payment">Pagos</a>
+        <a href="#reservation-notes">Notas y archivos</a>
+      </nav>}
       <div className={!hideVendorSelect ? 'admin-reservation-editor grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px]' : 'grid gap-6 lg:grid-cols-[1.15fr_0.85fr]'}>
         <Card className="admin-reservation-main-card bg-white shadow-sm ring-1 ring-black/5">
           <CardContent className="p-5 sm:p-6">
@@ -733,47 +739,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                   </div>}
               </div>
 
-              {canRegisterCourtesy ? (
-                <label className="flex items-center gap-2 text-sm">
-                  <input type="checkbox" checked={courtesyChecked} disabled={submitting} onChange={(event) => setCourtesyChecked(event.target.checked)} />
-                  Registrar cortesía
-                </label>
-              ) : choosingPaidStatus && (
-                <fieldset className="space-y-3 rounded-xl bg-slate-50 p-4" disabled={submitting}>
-                  <legend className="px-1 font-semibold">Cobro inicial</legend>
-                  <p className="admin-caption">
-                    Registrá solo dinero que ya recibiste. Total: {formatAmountCents(amountTotal, currency)}.
-                    {' '}{initialStatus === 'reserved' ? 'La seña debe ser menor al total.' : 'El cobro debe cubrir el total.'}
-                  </p>
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <div className="space-y-1">
-                      <Label htmlFor="reservation-initial-method">Medio de cobro</Label>
-                      <select
-                        id="reservation-initial-method"
-                        className="h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm"
-                        value={initialPaymentMethod === 'pending' ? '' : initialPaymentMethod}
-                        required
-                        onChange={(event) => setInitialPaymentMethod((event.target.value || 'pending') as InitialPayment['method'])}
-                      >
-                        <option value="">Seleccioná</option>
-                        <option value="cash">Efectivo</option>
-                        <option value="transfer">Transferencia</option>
-                        <option value="card">Tarjeta</option>
-                      </select>
-                    </div>
-                    <div className="space-y-1">
-                      <Label htmlFor="reservation-initial-amount">Importe recibido ({currency})</Label>
-                      <Input id="reservation-initial-amount" type="number" min="0.01" step="0.01" required value={initialAmount} onChange={(event) => setInitialAmount(event.target.value)} />
-                    </div>
-                    <div className="space-y-1">
-                      <Label htmlFor="reservation-initial-day">Fecha del cobro</Label>
-                      <AdminDatePicker id="reservation-initial-day" required max={argentinaDateKey()} value={initialPaymentDay} onValueChange={setInitialPaymentDay} />
-                    </div>
-                  </div>
-                </fieldset>
-              )}
-
-              <div className="grid gap-4 sm:grid-cols-2">
+               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label>Fecha de la excursión</Label>
                   {hideVendorSelect || dateOptions.length > 1 ? <AdminDatePicker aria-label="Fecha de la excursión" required={!hideVendorSelect && dateOptions.length > 1} value={date === 'sin-fecha' ? '' : date} allowedDates={dateOptions.length ? dateOptions : undefined} onValueChange={(value) => { if (hideVendorSelect || dateOptions.includes(value)) setDate(value || 'sin-fecha'); }} /> : <div className="admin-reservation-departure"><CalendarDays size={16} aria-hidden="true" /><output aria-label="Fecha de la excursión">{dateOptions.length === 1 ? adminDateLabel(dateOptions[0]) : 'A coordinar'}</output></div>}
@@ -1257,10 +1223,62 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
               ) : null}
               </section>
 
-               {!hideVendorSelect ? <ManualReservationFlow embedded loader={loadManualHotels} onHotelsLoaded={setOperationalHotels} value={operations} onChange={setOperations} total={amountTotal} currency={currency} /> : <section id="reservation-payment" className="space-y-3 rounded-xl border bg-white p-5"><h2 className="font-semibold">Cobro inicial</h2><div className="grid gap-3 sm:grid-cols-2"><label className="text-sm">Medio<select className="h-10 w-full rounded border px-2" value={initialPaymentMethod} onChange={(e) => setInitialPaymentMethod(e.target.value as InitialPayment['method'])}><option value="pending">Sin cobro registrado</option><option value="cash">Efectivo</option><option value="transfer">Transferencia</option><option value="card">Tarjeta</option></select></label><label className="text-sm">Importe (vacío = total)<Input type="number" min="0" step="0.01" disabled={initialPaymentMethod === 'pending'} value={initialAmount} onChange={(e) => setInitialAmount(e.target.value)} /></label></div></section>}
-              <section id="reservation-notes" className="space-y-4">
-                <div className="flex items-center gap-3">
-                  <span role="heading" aria-level={2} className="admin-section-title text-[10px] font-bold uppercase tracking-[0.18em] text-gray-400">{hideVendorSelect ? '05 · Notas y comprobantes' : '04 · Notas y comprobantes'}</span><span className="admin-caption">Opcional</span>
+                {!hideVendorSelect ? <ManualReservationFlow embedded loader={loadManualHotels} onHotelsLoaded={setOperationalHotels} value={operations} onChange={setOperations} total={amountTotal} currency={currency} /> : <section id="reservation-payment" className="space-y-3 rounded-xl border bg-white p-5"><h2 className="font-semibold">Cobro inicial</h2><div className="grid gap-3 sm:grid-cols-2"><label className="text-sm">Medio<select className="h-10 w-full rounded border px-2" value={initialPaymentMethod} onChange={(e) => setInitialPaymentMethod(e.target.value as InitialPayment['method'])}><option value="pending">Sin cobro registrado</option><option value="cash">Efectivo</option><option value="transfer">Transferencia</option><option value="card">Tarjeta</option></select></label><label className="text-sm">Importe (vacío = total)<Input type="number" min="0" step="0.01" disabled={initialPaymentMethod === 'pending'} value={initialAmount} onChange={(e) => setInitialAmount(e.target.value)} /></label></div></section>}
+               {!hideVendorSelect && <section id="reservation-payment" aria-labelledby="reservation-payment-title" className="space-y-4">
+                 <div className="flex items-center gap-3">
+                   <h2 id="reservation-payment-title" className="admin-section-title">04 · Pagos</h2>
+                   <div className="h-px flex-1 bg-gray-100" />
+                 </div>
+
+                 {canRegisterCourtesy ? (
+                   <label className="flex items-center gap-2 text-sm">
+                     <input type="checkbox" checked={courtesyChecked} disabled={submitting} onChange={(event) => setCourtesyChecked(event.target.checked)} />
+                     Registrar cortesía
+                   </label>
+                 ) : choosingPaidStatus ? (
+                   <fieldset className="space-y-3 rounded-xl bg-slate-50 p-4" disabled={submitting}>
+                     <legend className="px-1 font-semibold">Cobro inicial</legend>
+                     <p className="admin-caption">
+                       Registrá solo dinero que ya recibiste. Total: {formatAmountCents(amountTotal, currency)}.
+                       {' '}{initialStatus === 'reserved' ? 'La seña debe ser menor al total.' : 'El cobro debe cubrir el total.'}
+                     </p>
+                     <div className="grid gap-3 sm:grid-cols-3">
+                       <div className="space-y-1">
+                         <Label htmlFor="reservation-initial-method">Medio de cobro</Label>
+                         <select
+                           id="reservation-initial-method"
+                           className="h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm"
+                           value={initialPaymentMethod === 'pending' ? '' : initialPaymentMethod}
+                           required
+                           onChange={(event) => setInitialPaymentMethod((event.target.value || 'pending') as InitialPayment['method'])}
+                         >
+                           <option value="">Seleccioná</option>
+                           <option value="cash">Efectivo</option>
+                           <option value="transfer">Transferencia</option>
+                           <option value="card">Tarjeta</option>
+                         </select>
+                       </div>
+                       <div className="space-y-1">
+                         <Label htmlFor="reservation-initial-amount">Importe recibido ({currency})</Label>
+                         <Input id="reservation-initial-amount" type="number" min="0.01" step="0.01" required value={initialAmount} onChange={(event) => setInitialAmount(event.target.value)} />
+                       </div>
+                       <div className="space-y-1">
+                         <Label htmlFor="reservation-initial-day">Fecha del cobro</Label>
+                         <AdminDatePicker id="reservation-initial-day" required max={argentinaDateKey()} value={initialPaymentDay} onValueChange={setInitialPaymentDay} />
+                       </div>
+                     </div>
+                   </fieldset>
+                 ) : (
+                   <p className="admin-caption">
+                     {initialStatus === 'cancelled'
+                       ? 'No se registrará un cobro al crear la reserva cancelada.'
+                       : 'La reserva se creará sin cobro inicial. Podés registrarlo después desde su detalle.'}
+                   </p>
+                 )}
+               </section>}
+               <section id="reservation-notes" className="space-y-4">
+                 <div className="flex items-center gap-3">
+                   <span role="heading" aria-level={2} className="admin-section-title text-[10px] font-bold uppercase tracking-[0.18em] text-gray-400">05 · Notas y comprobantes</span><span className="admin-caption">Opcional</span>
                   <div className="h-px flex-1 bg-gray-100" />
                 </div>
 

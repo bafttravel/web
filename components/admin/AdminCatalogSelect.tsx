@@ -111,7 +111,8 @@ export default function AdminCatalogSelect({ id, label, options, value, onValueC
           autoComplete="off" disabled={disabled} required={required && !value} aria-required={required}
           placeholder={expanded ? 'Escribí para buscar…' : placeholder}
           value={expanded ? query : selected?.label ?? valueLabel ?? ''}
-          className="truncate pl-9 pr-8"
+          className="truncate"
+          style={{ paddingInline: '2.25rem 2rem' }}
           onFocus={(event) => event.currentTarget.select()}
           onClick={() => setOpen(true)}
           onChange={(event) => { setQuery(event.target.value); setCursor(0); setOpen(true); }}
