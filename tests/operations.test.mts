@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { ageAt, collectorForPayment, dateKey, reservationFinancials, ruleAmount, signedPayment, type BusinessReservation } from '../lib/operations/calculations.ts';
 import { buildReport, type ReportData, type ReportFilters } from '../lib/operations/reports.ts';
 import { buildBaftravelLiquidation, buildFinancialDashboard, filterHotelBalanceObligations, sortFinanceRecordsByCreation } from '../lib/operations/finance.ts';
+import { buildFinanceReservationDetail } from '../lib/operations/finance-detail.ts';
 import { excelWorkbook, financeTemplateWorkbook } from '../lib/operations/excel.ts';
 import { commissionRuleSchema, packageOperationsSchema, reservationOperationsSchema } from '../lib/operations/schemas.ts';
 import { EMPTY_RESERVATION_OPERATIONS, type LedgerEntry, type PaymentRecord } from '../lib/operations/types.ts';
@@ -38,6 +39,55 @@ test('finance lists order by creation, preserving excursion and movement dates s
   const early = e('hotel_receipt', 200, { id: 'early', occurredAt: '2026-11-02T12:00:00-03:00', createdAt: '2026-11-03T13:00:00-03:00' });
   const legacy = e('hotel_receipt', 300, { id: 'legacy', occurredAt: '2026-11-03T12:00:00-03:00' });
   assert.deepEqual(sortFinanceRecordsByCreation([legacy, early, late]), [late, early, legacy]);
+});
+
+test('finance detail reconciles a reservation with reversals, two-sided offsets and passenger payments', () => {
+  const d = data();
+  const reservation = d.reservations[0];
+  d.ledger = [
+    e('provider_payment', 5000, { id: 'provider-paid' }),
+    e('provider_payment', 3000, { id: 'provider-reversed', receiptUrl: 'https://example.test/receipt.pdf' }),
+    e('reversal', 3000, { reversalOf: 'provider-reversed', note: 'Movimiento duplicado' }),
+    e('hotel_payment', 2000),
+    e('hotel_receipt', 5000, { method: 'cash' }),
+    e('offset', 1000, { offsetSide: 'payable', pairedReservationId: 'r2' }),
+    e('offset', 3000, { offsetSide: 'receivable', pairedReservationId: 'r3' }),
+  ];
+  const detail = buildFinanceReservationDetail({
+    reservation, payments: d.payments, ledger: d.ledger, relatedCodes: new Map([['r2', 'BAFT-002'], ['r3', 'BAFT-003']]),
+  });
+  const dashboard = buildFinancialDashboard(d, 'ARS').obligations;
+  assert.equal(detail.sale?.totalPaid, 100000);
+  assert.equal(detail.sale?.balance, 0);
+  assert.equal(detail.passengerMovements[0].collector, 'Hotel 1');
+  assert.equal(detail.providers[0].paid, 5000);
+  assert.equal(detail.providers[0].payable, dashboard.find((row) => row.type === 'provider')?.payable);
+  assert.equal(detail.hotel?.paid, 2000);
+  assert.equal(detail.hotel?.received, 5000);
+  assert.equal(detail.hotel?.retained, 7000);
+  assert.equal(detail.hotel?.compensatedPayable, 1000);
+  assert.equal(detail.hotel?.compensatedReceivable, 3000);
+  assert.equal(detail.hotel?.payable, dashboard.find((row) => row.type === 'hotel')?.payable);
+  assert.equal(detail.hotel?.receivable, dashboard.find((row) => row.type === 'hotel')?.receivable);
+  const reversed = detail.movements.find((movement) => movement.id === 'provider-reversed');
+  assert.equal(reversed?.reversal?.note, 'Movimiento duplicado');
+  assert.equal(reversed?.receiptUrl, 'https://example.test/receipt.pdf');
+  assert.equal(detail.movements.find((movement) => movement.offsetSide === 'payable')?.pairedReservationCode, 'BAFT-002');
+});
+
+test('finance detail keeps archived evidence and marks passenger balances with unidentified currency for review', () => {
+  const reservation = r();
+  const payments = [p(100000, 'cash', { currency: '' })];
+  const ledger = [e('hotel_receipt', 5000)];
+  const active = buildFinanceReservationDetail({ reservation, payments, ledger });
+  assert.equal(active.sale?.totalPaid, null);
+  assert.equal(active.hotel?.receivable, null);
+  const archived = buildFinanceReservationDetail({ reservation, payments, ledger, archived: { deletedAt: '2026-11-20' } });
+  assert.equal(archived.reservation?.archivedTotal, 100000);
+  assert.equal(archived.sale, null);
+  assert.equal(archived.hotel, null);
+  assert.equal(archived.passengerMovements.length, 1);
+  assert.equal(archived.movements.length, 1);
 });
 
 test('finance Excel exports matching amounts and handles an empty search without template files', async () => {

@@ -15,17 +15,26 @@ export function sortFinanceRecordsByCreation<T extends { id: string; createdAt?:
 export function effectiveLedger(ledger: LedgerEntry[]) {
   return ledger.filter((e) => e.kind !== 'reversal' && !ledger.some((x) => x.reversalOf === e.id));
 }
+
+export function providerPaymentsTotal(activeLedger: LedgerEntry[], reservationId: string, providerId: string, currency: string) {
+  return activeLedger.filter((entry) =>
+    entry.kind === 'provider_payment' && entry.reservationId === reservationId &&
+    entry.counterpartyId === providerId && currencyCode(entry.currency) === currency,
+  ).reduce((total, entry) => total + entry.amount, 0);
+}
+
 export function buildFinancialDashboard(data: ReportData, currency: string) {
   const reservations = sortFinanceRecordsByCreation(data.reservations.filter((r) => {
     const code = currencyCode(r.currency);
     return code && code === currency;
   }));
+  const activeLedger = effectiveLedger(data.ledger);
   const obligations = reservations.flatMap((r) => {
     const f = reservationFinancials(r, data.payments, data.ledger);
     const rows: Array<{ id: string; reservationId: string; reservationCode: string; counterpartyId: string; name: string; type: 'hotel' | 'provider'; date: string; excursion: string; customer: string; people: number; payable: number; receivable: number; provisional: boolean; receiptStatus?: HotelReceiptStatus }> = [];
     if (r.operations?.sellerHotelId) rows.push({ id: `${r.id}:hotel`, reservationId: r.id, reservationCode: r.reservationCode || 'Sin código', counterpartyId: r.operations.sellerHotelId, name: r.operations.sellerHotelName, type: 'hotel', date: r.date, excursion: r.packageTitle ?? r.experienceTitle ?? '', customer: r.customerName ?? '', people: r.people, payable: f.hotelPayable, receivable: f.hotelReceivable, provisional: f.hotelPaymentProvisional, receiptStatus: hotelReceiptStatus(f) });
     if (r.status !== 'cancelled' || f.serviceExecuted) f.providers.forEach((p) => {
-      const paid = effectiveLedger(data.ledger).filter((e) => e.kind === 'provider_payment' && e.reservationId === r.id && e.counterpartyId === p.providerId && currencyCode(e.currency) === currency).reduce((s, e) => s + e.amount, 0);
+      const paid = providerPaymentsTotal(activeLedger, r.id, p.providerId, currency);
       rows.push({ id: `${r.id}:${p.providerId}`, reservationId: r.id, reservationCode: r.reservationCode || 'Sin código', counterpartyId: p.providerId, name: p.name, type: 'provider', date: r.date, excursion: r.packageTitle ?? r.experienceTitle ?? '', customer: r.customerName ?? '', people: r.people, payable: Math.max(0, (p.amount ?? 0) - paid), receivable: 0, provisional: !f.moneyComplete || p.amount === null || !f.serviceExecuted });
     });
     return rows;

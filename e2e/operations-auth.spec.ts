@@ -1,12 +1,13 @@
 import { test, expect } from '@playwright/test';
 
 test('new administrative reads never disclose business data without authentication', async ({ request }) => {
-  for (const path of ['/api/admin/reportes', '/api/admin/finanzas', '/api/admin/counterparties', '/api/admin/package-operations?id=test']) {
+  for (const path of ['/api/admin/reportes', '/api/admin/finanzas', '/api/admin/finanzas/detalle?reserva=test', '/api/admin/counterparties', '/api/admin/package-operations?id=test']) {
     const response = await request.get(path);
     expect([401, 403, 500]).toContain(response.status());
     const body = await response.json();
     expect(body.error).toBeTruthy();
     expect(body).not.toHaveProperty('reservations');
+    expect(body).not.toHaveProperty('reservation');
     expect(body).not.toHaveProperty('summary');
     expect(body).not.toHaveProperty('counterparties');
   }

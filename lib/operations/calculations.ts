@@ -128,8 +128,13 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const entries = ledger.filter((e) => e.reservationId === r.id && !!currency && currencyCode(e.currency) === currency);
   const activeEntries = entries.filter((e) => e.kind !== 'reversal' && !entries.some((x) => x.reversalOf === e.id));
   const allocatedExpenses = activeEntries.filter((e) => e.kind === 'expense').reduce((s, e) => s + e.amount, 0);
-  const hotelPaid = activeEntries.filter((e) => e.kind === 'hotel_payment' || e.kind === 'offset' && e.offsetSide !== 'receivable').reduce((s, e) => s + e.amount, 0);
-  const hotelReceived = activeEntries.filter((e) => e.kind === 'hotel_receipt' || e.kind === 'offset' && e.offsetSide !== 'payable').reduce((s, e) => s + e.amount, 0);
+  const hotelPaidInMoney = activeEntries.filter((e) => e.kind === 'hotel_payment').reduce((s, e) => s + e.amount, 0);
+  const hotelReceivedInMoney = activeEntries.filter((e) => e.kind === 'hotel_receipt').reduce((s, e) => s + e.amount, 0);
+  const offsets = activeEntries.filter((e) => e.kind === 'offset');
+  const hotelPayableOffset = offsets.filter((e) => e.offsetSide !== 'receivable').reduce((s, e) => s + e.amount, 0);
+  const hotelReceivableOffset = offsets.filter((e) => e.offsetSide !== 'payable').reduce((s, e) => s + e.amount, 0);
+  const hotelPaid = hotelPaidInMoney + hotelPayableOffset;
+  const hotelReceived = hotelReceivedInMoney + hotelReceivableOffset;
   const hotelCommissionRetained = Math.min(collectedByHotel, cashCommission, Math.max(0, hotelCommission - hotelPaid));
   const unknownHotelPayments = payments.some((p) => p.reservationId === r.id && activePayment(p) && (!p.movementType || p.movementType === 'payment' || p.movementType === 'refund') && collectorForPayment(r.operations?.sellerHotelId, p.method) === 'hotel' && !currencyCode(p.currency));
   const unknownHotelPaymentsLedger = ledger.some((e) => e.reservationId === r.id && !currencyCode(e.currency) && (e.kind === 'hotel_payment' || e.kind === 'offset' && e.offsetSide !== 'receivable'));
@@ -142,6 +147,7 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
     costComplete, commissionComplete, vendorComplete, moneyComplete: !!currency && !unknownPayments && !unknownEntries,
     hotelPayable: Math.max(0, hotelCommission - hotelPaid - hotelCommissionRetained),
     hotelReceivable: Math.max(0, collectedByHotel - hotelCommissionRetained - hotelReceived),
+    hotelPaidInMoney, hotelReceivedInMoney, hotelPayableOffset, hotelReceivableOffset,
     collectedByHotel, hotelCommissionRetained, cashCommission,
     hotelCashCommission: reportedCashCommission, hotelDepositCommission: depositCommission, hotelCardCommission: cardCommission,
     hotelPaymentProvisional, hotelReceiptReview, serviceExecuted,

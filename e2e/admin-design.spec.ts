@@ -396,6 +396,44 @@ test('payment lists show the most recently created reservation or movement first
   await expect(rows.last()).toContainText('Movimiento de prueba');
 });
 
+test('payment detail opens from every tab and highlights the movement selected in history', async ({ page }) => {
+  await page.goto('/e2e/admin-design?screen=finance');
+  const sections = page.getByRole('navigation', { name: 'Secciones de pagos' });
+  const search = page.getByRole('searchbox', { name: 'Buscar en la lista' });
+  const dialog = page.getByRole('dialog', { name: 'Detalle financiero' });
+  for (const view of ['Pagos a proveedores', 'Pagos a hoteles', 'Pagos de hoteles a BAFT', 'Balance Hoteles', 'Liquidaciones BAFT']) {
+    await sections.getByRole('button', { name: view, exact: true }).click();
+    await search.fill('DEMO-1001');
+    const trigger = page.getByRole('button', { name: 'Ver detalle de la reserva DEMO-1001', exact: true }).first();
+    await trigger.click();
+    await expect(dialog.getByRole('heading', { name: 'Reserva · DEMO-1001' })).toBeVisible();
+    await expect(dialog.getByRole('region', { name: 'Cobros del pasajero' })).toContainText('Recibió: BAFT');
+    await expect(dialog.getByRole('region', { name: 'Proveedores', exact: true })).toContainText('Guías de la Patagonia');
+    await expect(dialog.getByRole('region', { name: 'Hotel · Patagonia Suites' })).toContainText('Saldo por pagar al hotel');
+    await expect(dialog.getByRole('link', { name: 'Abrir reserva' })).toHaveAttribute('href', '/admin/ventas/fixture-r1');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await expect(search).toHaveValue('DEMO-1001');
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await sections.getByRole('button', { name: 'Pagos a proveedores', exact: true }).click();
+  await page.getByRole('button', { name: 'Pagos realizados', exact: true }).click();
+  await search.fill('DEMO-1001');
+  await page.getByRole('button', { name: 'Ver detalle del movimiento de Navegaciones del Sur' }).click();
+  await dialog.getByRole('button', { name: 'Ir al movimiento seleccionado' }).click();
+  const selected = dialog.locator('[aria-current="true"]');
+  await expect(selected).toBeFocused();
+  await expect(selected).toContainText('Movimiento seleccionado');
+  await expect(selected).toContainText('demo@example.test');
+  await expect(selected.getByRole('link', { name: 'Ver comprobante' })).toHaveAttribute('href', 'https://example.test/comprobante.pdf');
+  await expect(dialog.getByRole('button', { name: 'Cerrar' })).toBeInViewport();
+  await dialog.getByRole('button', { name: 'Cerrar' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(search).toHaveValue('DEMO-1001');
+});
+
 test('payment lists search live and liquidation keeps matching reservations together', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto('/e2e/admin-design?screen=finance');

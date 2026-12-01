@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { Plus, DownloadSimple, Globe, MagnifyingGlass, Money, Storefront, SuitcaseSimple, WhatsappLogo, X } from '@phosphor-icons/react';
+import { Plus, DownloadSimple, Eye, Globe, MagnifyingGlass, Money, Storefront, SuitcaseSimple, WhatsappLogo, X } from '@phosphor-icons/react';
 import { Archive } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -11,6 +11,7 @@ import { operationsFetch } from '@/lib/operations/client';
 import { getAuthInstance } from '@/lib/firebase';
 import { filterHotelBalanceObligations, hotelBalanceTotals, summarizeBaftravelLiquidation } from '@/lib/operations/finance';
 import type { BaftravelLiquidationData, buildFinancialDashboard } from '@/lib/operations/finance';
+import type { FinanceDetailTarget, FinanceReservationDetail } from '@/lib/operations/finance-detail';
 import type { LedgerEntry } from '@/lib/operations/types';
 import { paymentMethodLabel } from '@/lib/operations/labels';
 import { salesChannelLabel } from '@/lib/admin/sales-channels';
@@ -21,6 +22,7 @@ import { createPaymentSearch, PAYMENT_SEARCH_MAX_LENGTH } from '@/lib/admin/paym
 import AdminDatePicker from './AdminDatePicker';
 import AdminFilePicker from './AdminFilePicker';
 import AdminCatalogSelect from './AdminCatalogSelect';
+import FinanceDetailDialog, { type FinanceDetailLoader } from './FinanceDetailDialog';
 import { fileSizeLabel, RECEIPT_ACCEPT, RECEIPT_MAX_SIZE } from '@/lib/admin/files';
 import Link from 'next/link';
 
@@ -55,8 +57,14 @@ type Obligation = FinanceData['obligations'][number];
 const day = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
 const newEntry = (kind: PaymentEntryKind, counterpartyId = '') => ({ kind, counterpartyId, reservationId: '', pairedReservationId: '', amount: '', method: kind === 'offset' ? 'credit_balance' : kind === 'hotel_receipt' ? 'cash' : 'transfer', note: '', occurredAt: day(), receiptUrl: '' });
 const loadFinancials = (currency: string) => operationsFetch<FinanceData>(`/api/admin/finanzas?currency=${currency}`);
+const loadReservationDetail: FinanceDetailLoader = (target, signal) => {
+  const params = new URLSearchParams(target.reservationId ? { reserva: target.reservationId } : { movimiento: target.movementId ?? '' });
+  return operationsFetch<FinanceReservationDetail>(`/api/admin/finanzas/detalle?${params}`, { signal });
+};
 
-export default function FinanceManager({ loader = loadFinancials, preview = false, initialView = 'proveedores' }: { loader?: typeof loadFinancials; preview?: boolean; initialView?: PaymentView }) {
+export default function FinanceManager({ loader = loadFinancials, detailLoader = loadReservationDetail, preview = false, initialView = 'proveedores' }: {
+  loader?: typeof loadFinancials; detailLoader?: FinanceDetailLoader; preview?: boolean; initialView?: PaymentView;
+}) {
   const [currency, setCurrency] = useState('ARS');
   const [data, setData] = useState<FinanceData | null>(null);
   const [error, setError] = useState('');
@@ -77,6 +85,8 @@ export default function FinanceManager({ loader = loadFinancials, preview = fals
   const [archiveError, setArchiveError] = useState('');
   const [deletionArchives, setDeletionArchives] = useState<DeletionArchive[]>([]);
   const [selectedArchiveId, setSelectedArchiveId] = useState('');
+  const [detailTarget, setDetailTarget] = useState<FinanceDetailTarget | null>(null);
+  const detailTrigger = useRef<HTMLButtonElement>(null);
   const requestId = useRef(crypto.randomUUID());
   const sequence = useRef(0);
   const load = useCallback(async () => {
@@ -232,6 +242,11 @@ export default function FinanceManager({ loader = loadFinancials, preview = fals
     }
   };
   const selectedArchive = deletionArchives.find((archive) => archive.id === selectedArchiveId) ?? deletionArchives[0] ?? null;
+  const viewDetail = (target: FinanceDetailTarget, label: string) =>
+    <Button type="button" variant="outline" size="icon-sm" title="Ver detalle" aria-label={label} aria-haspopup="dialog"
+      onClick={(event) => { detailTrigger.current = event.currentTarget; setDetailTarget(target); }}>
+      <Eye size={16} aria-hidden="true" />
+    </Button>;
 
   return <div className="admin-finance space-y-6">
     <header className="admin-page-heading"><p className="admin-eyebrow">ADMINISTRACIÓN</p><h1>Pagos</h1><p>Pagos, cobros y saldos de hoteles y proveedores.</p></header>
@@ -307,7 +322,7 @@ export default function FinanceManager({ loader = loadFinancials, preview = fals
            </p>
          </div>
          {view === 'liquidaciones' && <>
-          <div className="admin-data-table admin-baftravel-liquidation-table overflow-x-auto"><table><thead><tr>{['Fecha de excursión', 'Datos pax', 'Excursión', 'Proveedor', 'Total', 'Canal', 'Importe Comisión'].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead><tbody>
+           <div className="admin-data-table admin-baftravel-liquidation-table overflow-x-auto"><table><thead><tr>{['Fecha de excursión', 'Datos pax', 'Excursión', 'Proveedor', 'Total', 'Canal', 'Importe Comisión', 'Acciones'].map((heading) => <th key={heading}>{heading}</th>)}</tr></thead><tbody>
             {liquidationReservations.flatMap((reservation) => reservation.providers.map((provider, index) => <tr key={`${reservation.reservationId}:${provider.id || 'none'}:${index}`}>
               <td>{adminDateLabel(reservation.date)}</td>
               <td><strong>{reservation.pax[0] || 'Sin informar'}</strong><p className="admin-cell-secondary">{reservation.pax.slice(1).join(', ') || `${reservation.people} pasajero${reservation.people === 1 ? '' : 's'}`} · {reservation.reservationCode}</p></td>
@@ -315,7 +330,8 @@ export default function FinanceManager({ loader = loadFinancials, preview = fals
               <td>{provider.name}</td>
               <td>{index === 0 ? money(reservation.total) : '—'}</td>
               <td>{salesChannelLabel(reservation.channel)}</td>
-              <td>{index > 0 ? '—' : reservation.commission === null ? <span className="admin-balance-review">Por revisar</span> : money(reservation.commission)}</td>
+               <td>{index > 0 ? '—' : reservation.commission === null ? <span className="admin-balance-review">Por revisar</span> : money(reservation.commission)}</td>
+               <td>{viewDetail({ reservationId: reservation.reservationId }, `Ver detalle de la reserva ${reservation.reservationCode}`)}</td>
             </tr>))}
            </tbody></table>{!liquidationReservations.length && <p className="dash-empty">{search ? searchEmpty : 'No hay excursiones que coincidan con estos filtros.'}</p>}</div>
         </>}
@@ -335,7 +351,8 @@ export default function FinanceManager({ loader = loadFinancials, preview = fals
                <td>{receiptNeedsReview ? <span className="admin-balance-review">Por revisar</span> : money(row.receivable)}</td>
                <td>{balanceNeedsReview ? <span className="admin-balance-review">Por revisar</span> : money(row.payable - row.receivable)}</td>
                 <td>
-                  <div className="flex flex-wrap gap-2">
+                   <div className="flex flex-wrap gap-2">
+                     {viewDetail({ reservationId: row.reservationId }, `Ver detalle de la reserva ${row.reservationCode}`)}
                      <Button size="sm" variant="outline" onClick={() => { setView('liquidaciones'); setParty(row.counterpartyId); setQuery(''); }}>Ver liquidación</Button>
                     {row.payable > 0 && <Button size="sm" variant="outline" disabled={busy || balanceNeedsReview || !hotelsWithReceivables.has(row.counterpartyId)} onClick={() => startSettlement(row, 'offset')}>Compensar</Button>}
                   </div>
@@ -348,7 +365,7 @@ export default function FinanceManager({ loader = loadFinancials, preview = fals
         <td>{o.name}{view === 'cobros-hoteles' && o.receiptStatus ? <p className="admin-cell-secondary">{hotelReceiptExplanation(o.receiptStatus)}</p> : o.provisional && <p className="admin-cell-secondary">{o.type === 'hotel' ? 'Falta definir el medio de comisión.' : 'Disponible al completar la reserva.'}</p>}</td>
         <td>{o.excursion}<p className="admin-cell-secondary">{o.customer} · {o.reservationCode}</p></td><td>{adminDateLabel(o.date)}</td>
          {view === 'cobros-hoteles' ? <td>{o.receiptStatus === 'review' ? 'Por revisar' : money(o.receivable)}</td> : <td>{o.provisional && o.payable === 0 ? 'Por completar' : money(o.payable)}</td>}
-         <td><div className="flex flex-wrap gap-2">{view !== 'cobros-hoteles' && o.payable > 0 && <Button size="sm" variant="outline" disabled={busy || o.provisional} onClick={() => startSettlement(o, o.type === 'hotel' ? 'hotel_payment' : 'provider_payment')}>Pagar</Button>}{view === 'cobros-hoteles' && o.receivable > 0 && o.receiptStatus !== 'review' && <Button size="sm" variant="outline" disabled={busy} onClick={() => startSettlement(o, 'hotel_receipt')}>Registrar recepción</Button>}{view === 'cobros-hoteles' && o.receiptStatus !== 'receivable' && <Link href={`/admin/ventas/${o.reservationId}`} className="underline">{o.receiptStatus === 'not_collected' ? 'Registrar cobro del pasajero' : 'Revisar reserva'}</Link>}</div></td>
+          <td><div className="flex flex-wrap gap-2">{viewDetail({ reservationId: o.reservationId }, `Ver detalle de la reserva ${o.reservationCode}`)}{view !== 'cobros-hoteles' && o.payable > 0 && <Button size="sm" variant="outline" disabled={busy || o.provisional} onClick={() => startSettlement(o, o.type === 'hotel' ? 'hotel_payment' : 'provider_payment')}>Pagar</Button>}{view === 'cobros-hoteles' && o.receivable > 0 && o.receiptStatus !== 'review' && <Button size="sm" variant="outline" disabled={busy} onClick={() => startSettlement(o, 'hotel_receipt')}>Registrar recepción</Button>}{view === 'cobros-hoteles' && o.receiptStatus !== 'receivable' && <Link href={`/admin/ventas/${o.reservationId}`} className="underline">{o.receiptStatus === 'not_collected' ? 'Registrar cobro del pasajero' : 'Revisar reserva'}</Link>}</div></td>
        </tr>)}</tbody></table>{!obligations.length && <p className="dash-empty">{search ? searchEmpty : view === 'cobros-hoteles' && settled === 'pending' ? 'No hay dinero de hoteles pendiente de recibir para estos filtros.' : 'No hay reservas que coincidan con estos filtros.'}</p>}</div>}
         {isHistory && <div className="admin-data-table overflow-x-auto">
           <table><thead><tr>{['Fecha', 'Hotel o proveedor', 'Concepto', 'Importe', 'Registrado por', 'Acciones'].map((h) => <th key={h}>{h}</th>)}</tr></thead>
@@ -358,8 +375,11 @@ export default function FinanceManager({ loader = loadFinancials, preview = fals
             <td>{paymentEntryLabels[payment.kind]}{payment.note?.trim() ? ` · ${payment.note}` : ''}{reversal && <p className="admin-cell-secondary">Anulado: {reversal.note?.trim() || 'Motivo no informado'}</p>}</td>
             <td>{money(payment.amount)}</td>
             <td>{payment.recordedBy}</td>
-            <td>{payment.receiptUrl && <a href={payment.receiptUrl} className="mr-3 underline" target="_blank" rel="noopener noreferrer">Comprobante</a>}
-              {!reversal && <Button size="sm" variant="outline" disabled={busy} onClick={() => void reverse(payment)}>Anular</Button>}</td>
+             <td><div className="flex flex-wrap items-center gap-2">
+               {viewDetail({ reservationId: payment.reservationId, movementId: payment.id }, `Ver detalle del movimiento${name ? ` de ${name}` : ''}`)}
+               {payment.receiptUrl && <a href={payment.receiptUrl} className="underline" target="_blank" rel="noopener noreferrer">Comprobante</a>}
+               {!reversal && <Button size="sm" variant="outline" disabled={busy} onClick={() => void reverse(payment)}>Anular</Button>}
+             </div></td>
           </tr>)}</tbody></table>
           {!history.length && <p className="dash-empty">{search ? searchEmpty : `Todavía no hay ${view === 'cobros-hoteles' ? 'pagos recibidos' : 'movimientos registrados'} para esta selección.`}</p>}
         </div>}
@@ -450,5 +470,6 @@ export default function FinanceManager({ loader = loadFinancials, preview = fals
           )}
         </DialogContent>
       </Dialog>
-   </div>;
+      <FinanceDetailDialog target={detailTarget} loader={detailLoader} onClose={() => setDetailTarget(null)} restoreFocus={() => detailTrigger.current?.focus({ preventScroll: true })} />
+    </div>;
 }

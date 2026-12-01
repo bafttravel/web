@@ -7,6 +7,7 @@ import CounterpartiesManager from '@/components/admin/CounterpartiesManager';
 import FinanceManager, { type FinanceData } from '@/components/admin/FinanceManager';
 import { buildReport, type ReportData, type ReportFilters } from '@/lib/operations/reports';
 import { buildBaftravelLiquidation, buildFinancialDashboard, sortFinanceRecordsByCreation } from '@/lib/operations/finance';
+import { buildFinanceReservationDetail, type FinanceDetailTarget } from '@/lib/operations/finance-detail';
 import { EMPTY_RESERVATION_OPERATIONS, type Counterparty, type PaymentRecord } from '@/lib/operations/types';
 import type { BusinessReservation } from '@/lib/operations/calculations';
 import ReferralReservationsTable, { type ReferralTableRow } from '@/components/admin/ReferralReservationsTable';
@@ -41,10 +42,10 @@ function fixtureData(): ReportData {
     payments.push({ id: `fixture-payment${i}`, reservationId: `fixture-r${i}`, amount: i % 5 === 0 ? Math.round(amount / 2) : amount, currency: 'ARS', method: i % 2 ? 'transfer' : 'cash', status: 'paid', occurredAt: iso, createdAt: iso });
   }
   const ledger = [
-    { id: 'fixture-ledger-provider', kind: 'provider_payment' as const, reservationId: 'fixture-r1', counterpartyId: 'fixture-p1', amount: 100000 },
+    { id: 'fixture-ledger-provider', kind: 'provider_payment' as const, reservationId: 'fixture-r1', counterpartyId: 'fixture-p1', amount: 100000, receiptUrl: 'https://example.test/comprobante.pdf' },
     { id: 'fixture-ledger-hotel', kind: 'hotel_payment' as const, reservationId: 'fixture-r2', counterpartyId: 'fixture-h3', amount: 50000 },
     { id: 'fixture-ledger-receipt', kind: 'hotel_receipt' as const, reservationId: 'fixture-r0', counterpartyId: 'fixture-h1', amount: 500000 },
-  ].map((e) => ({ ...e, currency: 'ARS' as const, method: 'transfer', note: 'Movimiento de prueba', occurredAt: `${reservations[0].date}T12:00:00-03:00`, createdAt: `${reservations[0].date}T12:00:00-03:00`, recordedBy: 'demo@example.test', receiptUrl: '', reversalOf: '' }));
+  ].map((e) => ({ ...e, currency: 'ARS' as const, method: 'transfer', note: 'Movimiento de prueba', occurredAt: `${reservations[0].date}T12:00:00-03:00`, createdAt: `${reservations[0].date}T12:00:00-03:00`, recordedBy: 'demo@example.test', receiptUrl: e.receiptUrl ?? '', reversalOf: '' }));
   return { reservations, payments, ledger, counterparties, packages };
 }
 
@@ -62,7 +63,7 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
       fixture.reservations[2].createdAt = recentCreation;
       fixture.ledger.push({
         ...fixture.ledger[0], id: 'fixture-ledger-backdated', reservationId: 'fixture-r3', amount: 100,
-        note: 'Movimiento cargado con fecha anterior',
+        note: 'Movimiento cargado con fecha anterior', receiptUrl: '',
         occurredAt: `${fixture.reservations[31].date}T12:00:00-03:00`, createdAt: recentCreation,
       });
       fixture.reservations[1].operations?.providers.push({
@@ -75,6 +76,12 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
   const load = async (filters: ReportFilters): Promise<DashboardData> => ({ ...buildReport(data, filters), attention: { pendingPayments: 7, missingPickup: 3, departuresToday: 4 }, position: buildFinancialDashboard(data, filters.currency).totals, options: { packages: data.packages.map((p) => ({ id: p.id, name: String(p.titulo) })), counterparties: data.counterparties.map((p) => ({ id: p.id, name: p.name, kind: p.kind })), vendors: [{ id: 'fixture-v1', name: 'Vendedor de prueba' }], nationalities: ['Argentina', 'Brasil', 'Chile', 'España'], methods: ['cash', 'transfer'] } });
   const loadParties = async () => ({ counterparties: data.counterparties });
   const loadFinance = async (currency: string): Promise<FinanceData> => { const dashboard = buildFinancialDashboard(data, currency); return { obligations: dashboard.obligations, balances: dashboard.balances, currencyIssues: dashboard.currencyIssues, totals: dashboard.totals, currency, baftravelLiquidation: buildBaftravelLiquidation(data, currency), reservations: data.reservations.map((r) => ({ id: r.id, name: paymentReservationLabel(r), hotelId: r.operations?.sellerHotelId ?? '' })), counterparties: data.counterparties.map((p) => ({ id: p.id, name: p.name, kind: p.kind })), ledger: sortFinanceRecordsByCreation(data.ledger.filter((e) => e.currency === currency)) }; };
+  const loadDetail = async ({ reservationId }: FinanceDetailTarget) => buildFinanceReservationDetail({
+    reservation: data.reservations.find((r) => r.id === reservationId) ?? null,
+    payments: data.payments.filter((p) => p.reservationId === reservationId),
+    ledger: data.ledger.filter((entry) => entry.reservationId === reservationId),
+    partyNames: new Map(data.counterparties.map((party) => [party.id, party.name])),
+  });
   const pathname = screen === 'dashboard' ? '/admin' : screen === 'hotels' ? '/admin/hoteles' : screen === 'providers' ? '/admin/proveedores' : screen === 'commissions' ? '/admin/referidos' : '/admin/pagos';
   if (screen === 'datepickers') return <div className="admin-scope"><AdminWorkspace pathname="/admin" email="demo@example.test" preview><DatePickersPreview /></AdminWorkspace></div>;
   if (screen === 'uploads') return <div className="admin-scope"><AdminWorkspace pathname="/admin" email="demo@example.test" preview><UploadsPreview /></AdminWorkspace></div>;
@@ -89,5 +96,5 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
     }));
     return <div className="admin-scope"><AdminWorkspace pathname={pathname} email="demo@example.test" preview><div className="space-y-6"><header className="admin-page-heading"><h1>Comisiones de vendedores</h1><p>Reservas con vendedor asignado y comisiones.</p></header><ReferralReservationsTable rows={rows} selected={selected} onToggle={(id) => setSelected((previous) => previous.includes(id) ? previous.filter((value) => value !== id) : [...previous, id])} /></div></AdminWorkspace></div>;
   }
-  return <div className="admin-scope"><AdminWorkspace pathname={pathname} email="demo@example.test" preview>{screen === 'dashboard' ? <BusinessReports loader={load} initialFilters={defaults} preview /> : screen === 'finance' ? <FinanceManager loader={loadFinance} preview /> : <CounterpartiesManager kind={screen === 'hotels' ? 'hotel' : 'provider'} loader={loadParties} preview />}</AdminWorkspace></div>;
+  return <div className="admin-scope"><AdminWorkspace pathname={pathname} email="demo@example.test" preview>{screen === 'dashboard' ? <BusinessReports loader={load} initialFilters={defaults} preview /> : screen === 'finance' ? <FinanceManager loader={loadFinance} detailLoader={loadDetail} preview /> : <CounterpartiesManager kind={screen === 'hotels' ? 'hotel' : 'provider'} loader={loadParties} preview />}</AdminWorkspace></div>;
 }
