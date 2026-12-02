@@ -85,7 +85,7 @@ export async function prepareReservationOperations(reservationId: string, queueC
         ? Timestamp.fromMillis(voucherSchedule.nextAttemptAtMs)
         : j.nextAttemptAt;
       const prior = existing[i].data();
-      if (prior && (voucherSchedule?.kind !== 'scheduled' || prior.status === 'sent' || prior.status === 'sending' ||
+      if (prior && (prior.cancelledBy || voucherSchedule?.kind !== 'scheduled' || prior.status === 'sent' || prior.status === 'sending' ||
           prior.status !== 'cancelled' && prior.scheduledDepartureAtMs === voucherSchedule.departureAtMs)) return;
       tx.set(db.collection('emailJobs').doc(j.id), {
         type: j.type,

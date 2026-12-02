@@ -335,6 +335,66 @@ test('Dashboard unifies analysis and supports compact navigation, filters and ke
   await expect(page.getByRole('dialog')).not.toBeVisible();
 });
 
+test('email queue simplifies details and cancels individual, selected and reservation-scoped deliveries', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/e2e/admin-design?screen=emails');
+  await expect(page.getByRole('heading', { name: 'Correos', exact: true })).toBeVisible();
+  const states = page.getByRole('navigation', { name: 'Estados de correo' });
+  const list = page.getByRole('region', { name: 'Listado de correos' });
+  const rows = list.getByRole('listitem');
+  const search = page.getByRole('searchbox', { name: 'Buscar por código de reserva o email' });
+  const modal = page.getByRole('dialog');
+  await expect(rows).toHaveCount(4);
+  await expect(page.getByText('fixture-voucher', { exact: false })).toHaveCount(0);
+  await expect(list.getByText('Programado', { exact: true })).toBeVisible();
+  const sending = rows.filter({ hasText: 'Enviando' });
+  await expect(sending.getByRole('button', { name: 'Cancelar envío' })).toHaveCount(0);
+
+  const voucher = rows.filter({ hasText: 'Voucher y recordatorio de salida' });
+  await voucher.getByRole('button', { name: 'Enviar ahora' }).click();
+  await modal.getByRole('button', { name: 'Confirmar envío' }).click();
+  await expect(modal).toBeHidden();
+  await expect(voucher.getByText('Programado', { exact: true })).toBeVisible();
+
+  await voucher.getByRole('button', { name: 'Cancelar envío' }).click();
+  await modal.getByRole('button', { name: 'Volver' }).click();
+  await expect(voucher).toBeVisible();
+  await voucher.getByRole('button', { name: 'Cancelar envío' }).click();
+  await modal.getByRole('button', { name: 'Confirmar cancelación' }).click();
+  await expect(voucher).toHaveCount(0);
+
+  await list.getByRole('button', { name: 'Seleccionar correos visibles' }).click();
+  await list.getByRole('button', { name: 'Cancelar seleccionados (2)' }).click();
+  await expect(modal.getByRole('heading', { name: 'Cancelar 2 envíos' })).toBeVisible();
+  await modal.getByRole('button', { name: 'Confirmar cancelación' }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(sending).toBeVisible();
+
+  await states.getByRole('button', { name: 'Con problema' }).click();
+  await search.fill('000087');
+  await page.getByRole('button', { name: 'Buscar', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Reserva 000087' })).toBeVisible();
+  await expect(rows.getByRole('button', { name: 'Reintentar' })).toBeVisible();
+  await rows.getByRole('button', { name: 'Ver detalle' }).click();
+  await expect(modal.getByText('Detalle técnico simulado')).toBeHidden();
+  await modal.getByText('Información técnica').click();
+  await expect(modal.getByText('Detalle técnico simulado')).toBeVisible();
+  await modal.getByRole('button', { name: 'Cerrar', exact: true }).click();
+
+  await page.getByRole('button', { name: 'Cancelar pendientes de la reserva (1)' }).click();
+  await modal.getByRole('button', { name: 'Confirmar cancelación' }).click();
+  await expect(rows).toHaveCount(0);
+  await states.getByRole('button', { name: 'Cancelados' }).click();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.getByRole('button', { name: /Cancelar envío|Enviar ahora|Reintentar/ })).toHaveCount(0);
+  await states.getByRole('button', { name: 'Enviados' }).click();
+  await search.fill('OTRA@EXAMPLE.TEST');
+  await page.getByRole('button', { name: 'Buscar', exact: true }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.getByRole('button', { name: /Cancelar envío|Enviar ahora|Reintentar/ })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
 test('hotel directory uses search and a focused editor rather than displacing the table', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto('/e2e/admin-design?screen=hotels');

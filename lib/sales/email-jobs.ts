@@ -8,6 +8,10 @@ export type VentaEmailJobType =
   | 'admin_aviso';
 export type VentaEmailJobStatus = 'pending' | 'sending' | 'sent' | 'failed' | 'cancelled';
 
+export function canCancelEmailJob(status: unknown): boolean {
+  return status === 'pending' || status === 'failed';
+}
+
 export function emailDeliveryPathForJobType(type: VentaEmailJobType): string {
   if (type === 'vendedor_aviso') return 'emailDelivery.vendorNotification';
   if (type === 'admin_aviso') return 'emailDelivery.adminNotification';
@@ -48,9 +52,9 @@ export function buildEmailJobDocument(input: {
   };
 }
 
-export function buildEmailDeliveryState(input: {
+export function buildEmailDeliveryState<TimestampValue>(input: {
   status: 'queued' | 'sent' | 'failed' | 'cancelled';
-  now: Timestamp;
+  now: TimestampValue;
   jobId: string;
   provider?: string | null;
   providerMessageId?: string | null;

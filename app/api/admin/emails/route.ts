@@ -1,253 +1,176 @@
+import { FieldPath, type DocumentData, type DocumentSnapshot, type Firestore, type Query } from 'firebase-admin/firestore';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { db } from '@/lib/firebase';
-import {
-  Timestamp,
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  limit as firestoreLimit,
-  orderBy as firestoreOrderBy,
-  query,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
+import { adminCreationTime } from '@/lib/admin/dates';
+import { emailQueueTabs, type EmailQueueJob, type EmailQueueList, type EmailQueueView } from '@/lib/admin/email-queue';
 import { requireAdminToken } from '@/lib/adminAuth';
-import { INTERNAL_NOTIFICATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
-import { getFromEmail, isResendConfigured } from '@/lib/resend';
+import { adminDb } from '@/lib/firebaseAdmin';
+import { isResendConfigured } from '@/lib/resend';
+import { canCancelEmailJob } from '@/lib/sales/email-jobs';
+import { cancelQueuedEmails, retryFailedEmail } from '@/lib/sales/email-queue-server';
 import { sendEmailJobNow } from '@/lib/sales/send-email-job';
 
 export const runtime = 'nodejs';
 
-type AdminAction = 'retry' | 'sendNow';
+const docId = z.string().min(1).max(350).refine((value) => !value.includes('/') && value !== '.' && value !== '..');
+const actionSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('cancel'), jobIds: z.array(docId).min(1).max(1000) }),
+  z.object({ action: z.literal('retry'), jobId: docId }),
+  z.object({ action: z.literal('sendNow'), jobId: docId }),
+]);
+const pageSize = 30;
+const jobFields = [
+  'status', 'type', 'subject', 'to', 'reservationId', 'nextAttemptAt', 'sentAt', 'cancelledAt',
+  'updatedAt', 'createdAt', 'cancelledBy', 'attempts', 'lastError', 'providerMessageId',
+];
 
-const actionSchema = z.object({
-  action: z.enum(['retry', 'sendNow']),
-  jobId: z.string().min(1).max(200),
-});
-
-function toMillis(value: unknown): number {
-  if (!value) return 0;
-  if (value instanceof Date) return value.getTime();
-  if (typeof value === 'number') return value;
-  if (typeof value === 'string') {
-    const ms = Date.parse(value);
-    return Number.isNaN(ms) ? 0 : ms;
-  }
-  const anyValue = value as any;
-  if (typeof anyValue?.toMillis === 'function') return anyValue.toMillis();
-  if (typeof anyValue?.seconds === 'number') return anyValue.seconds * 1000;
-  return 0;
+function isoDate(value: unknown) {
+  const millis = adminCreationTime(value);
+  return millis === undefined ? null : new Date(millis).toISOString();
 }
 
-function serializeValue(value: unknown): unknown {
-  if (!value) return value ?? null;
-  const anyValue = value as any;
-  if (typeof anyValue?.toDate === 'function') {
+async function emailPage(scope: Query, view: EmailQueueView, cursor: DocumentSnapshot | null, fallback: boolean, searching: boolean) {
+  const statuses: readonly string[] = emailQueueTabs.find((tab) => tab.id === view)!.statuses;
+  const filtered = scope.where('status', 'in', [...statuses]);
+  if (!fallback) {
+    const sorted = view === 'queue' ? filtered.orderBy('nextAttemptAt') : filtered.orderBy('updatedAt', 'desc');
     try {
-      return anyValue.toDate().toISOString();
-    } catch {
-      return null;
+      const candidates = (await (cursor ? sorted.startAfter(cursor) : sorted).limit(pageSize + 1).select(...jobFields).get()).docs;
+      const docs = candidates.slice(0, pageSize);
+      return { docs, nextCursor: candidates.length > pageSize ? `date:${docs.at(-1)!.id}` : null };
+    } catch (error) {
+      if ((error as { code?: number }).code !== 9) throw error;
     }
   }
-  if (value instanceof Date) return value.toISOString();
-  if (Array.isArray(value)) return value.map(serializeValue);
-  if (typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, serializeValue(v)]));
+
+  // Without a composite index, still page through the relevant collection without silently capping results.
+  const sorted = (searching ? scope : filtered).orderBy(FieldPath.documentId());
+  let after = cursor;
+  const docs: DocumentSnapshot[] = [];
+  for (let batch = 0; batch < 5; batch++) {
+    const page = await (after ? sorted.startAfter(after) : sorted).limit(60).select(...jobFields).get();
+    for (const doc of page.docs) {
+      if (!statuses.includes(doc.get('status'))) continue;
+      if (docs.length === pageSize) return { docs, nextCursor: `id:${docs.at(-1)!.id}` };
+      docs.push(doc);
+    }
+    if (page.size < 60) return { docs, nextCursor: null };
+    after = page.docs.at(-1)!;
   }
-  return value;
+  return { docs, nextCursor: after ? `id:${after.id}` : null };
 }
 
-function reservationSummary(data: any) {
+function readJob(doc: DocumentSnapshot, reservationCodes: ReadonlyMap<string, string>): EmailQueueJob {
+  const data = doc.data()!;
+  const text = (value: unknown) => typeof value === 'string' && value.trim() ? value : null;
+  const reservationId = text(data.reservationId);
   return {
-    reservationCode: String(data?.reservationCode ?? ''),
-    status: String(data?.status ?? ''),
-    packageTitle: String(data?.packageTitle ?? data?.experienceTitle ?? ''),
-    date: String(data?.date ?? ''),
-    people: Number(data?.people ?? 0) || 0,
-    amountTotal: Number(data?.amountTotal ?? 0) || 0,
-    currency: String(data?.currency ?? ''),
-    paymentMethod: String(data?.paymentMethod ?? ''),
-    mercadoPagoPaymentId: String(data?.mercadoPagoPaymentId ?? ''),
-    mercadoPagoStatus: String(data?.mercadoPagoStatus ?? ''),
-    customerEmail: String(data?.customerEmail ?? ''),
-    customerName: String(data?.customerName ?? ''),
-    paidAt: serializeValue(data?.paidAt ?? null),
-    voucherSent: Boolean(data?.voucherSent ?? false),
-    voucherSentAt: serializeValue(data?.voucherSentAt ?? null),
-    voucherScheduledAt: serializeValue(data?.voucherScheduledAt ?? null),
-    emailDelivery: serializeValue(data?.emailDelivery ?? null) as any,
-    createdAt: serializeValue(data?.createdAt ?? null),
+    id: doc.id, status: text(data.status) ?? '', type: text(data.type) ?? '',
+    subject: text(data.subject) ?? '', to: text(data.to) ?? '',
+    reservationId, reservationCode: reservationId ? reservationCodes.get(reservationId) ?? null : null,
+    updatedAt: isoDate(data.updatedAt), createdAt: isoDate(data.createdAt), sentAt: isoDate(data.sentAt),
+    nextAttemptAt: isoDate(data.nextAttemptAt), cancelledAt: isoDate(data.cancelledAt),
+    cancelledBy: text(data.cancelledBy), lastError: text(data.lastError), providerMessageId: text(data.providerMessageId),
+    attempts: Number(data.attempts) || 0,
   };
 }
 
-/**
- * Diagnóstico de emails de compra/vouchers (solo admin).
- *
- * GET /api/admin/emails?reservationId=.. | ?jobId=.. | ?email=.. | ?status=failed
- * Devuelve la reserva (si aplica), sus emailJobs y el estado de la config.
- */
+async function reservationCodes(db: Firestore, docs: DocumentSnapshot[], reservation: DocumentSnapshot | null) {
+  const ids = [...new Set(docs.map((doc) => doc.get('reservationId')).filter((id): id is string => docId.safeParse(id).success))];
+  const refs = ids.filter((id) => id !== reservation?.id).map((id) => db.collection('reservas').doc(id));
+  const snapshots = refs.length ? await db.getAll(...refs) : [];
+  if (reservation) snapshots.push(reservation);
+  return new Map(snapshots.flatMap((snap) => {
+    const code = snap.get('reservationCode');
+    return typeof code === 'string' && code ? [[snap.id, code] as const] : [];
+  }));
+}
+
+function privateJson(payload: EmailQueueList) {
+  return NextResponse.json(payload, { headers: { 'Cache-Control': 'private, no-store' } });
+}
+
 export async function GET(request: Request) {
-  try {
-    await requireAdminToken(request);
-  } catch {
-    return NextResponse.json({ error: 'Autenticación inválida' }, { status: 401 });
+  try { await requireAdminToken(request); } catch {
+    return NextResponse.json({ error: 'Necesitás iniciar sesión como administrador.' }, { status: 401 });
+  }
+  if (!adminDb) return NextResponse.json({ error: 'El servicio de correo no está disponible.' }, { status: 503 });
+  const db = adminDb;
+  const params = new URL(request.url).searchParams;
+  const view = emailQueueTabs.find((tab) => tab.id === params.get('view'))?.id ?? 'queue';
+  const search = (params.get('q') ?? params.get('email') ?? '').trim().replace(/^#\s*/, '');
+  const reservationId = params.get('reservationId');
+  const cursorParam = params.get('cursor');
+  const cursorMatch = cursorParam?.match(/^(date|id):(.+)$/);
+  if (search.length > 254 || reservationId && !docId.safeParse(reservationId).success ||
+      cursorParam && (!cursorMatch || !docId.safeParse(cursorMatch[2]).success)) {
+    return NextResponse.json({ error: 'La búsqueda o la página no son válidas.' }, { status: 400 });
   }
 
-  const url = new URL(request.url);
-  const reservationId = (url.searchParams.get('reservationId') ?? '').trim();
-  const jobId = (url.searchParams.get('jobId') ?? '').trim();
-  const email = (url.searchParams.get('email') ?? '').trim().toLowerCase();
-  const status = (url.searchParams.get('status') ?? '').trim().toLowerCase();
-  const limitParam = Math.min(50, Math.max(1, Number(url.searchParams.get('limit') ?? 20) || 20));
-
-  const config = {
-    resendConfigured: isResendConfigured(),
-    from: (() => { try { return getFromEmail(); } catch { return null; } })(),
-    adminEmail: INTERNAL_NOTIFICATIONS_EMAIL,
-    siteName: SITE_NAME,
-    cronEmailPath: '/api/cron/email',
-    cronVoucherHint: 'El voucher 48hs se programa con nextAttemptAt; el cron lo envía cuando llega la fecha.',
-  };
-
   try {
-    // 1) Búsqueda directa por job.
-    if (jobId) {
-      const snap = await getDoc(doc(db, 'emailJobs', jobId));
-      if (!snap.exists()) return NextResponse.json({ error: 'Job no encontrado', config }, { status: 404 });
-      const data = snap.data() as any;
-      let reservation: any = null;
-      if (data?.reservationId) {
-        const rSnap = await getDoc(doc(db, 'reservas', String(data.reservationId))).catch(() => null);
-        if (rSnap?.exists()) reservation = { ...reservationSummary(rSnap.data()), id: rSnap.id };
-      }
-      return NextResponse.json({
-        ok: true,
-        config,
-        job: { id: snap.id, ...((serializeValue(data) as any) ?? {}) },
-        reservation,
-      });
+    const sendingAvailable = isResendConfigured();
+    const emailAddress = !reservationId && search.includes('@');
+    const reservations = db.collection('reservas');
+    const reservation = reservationId ? await reservations.doc(reservationId).get()
+      : search && !emailAddress ? (await reservations.where('reservationCode', '==', search).limit(1).get()).docs[0] ?? null
+      : null;
+    if (reservation && !reservation.exists || search && !emailAddress && !reservation) {
+      return privateJson({ jobs: [], nextCursor: null, reservation: null, sendingAvailable });
     }
 
-    // 2) Reserva + sus jobs.
-    if (reservationId) {
-      const rSnap = await getDoc(doc(db, 'reservas', reservationId));
-      if (!rSnap.exists()) return NextResponse.json({ error: 'Venta no encontrada', config }, { status: 404 });
-      const data = rSnap.data() as any;
-      const jobsCol = collection(db, 'emailJobs');
-      let jobDocs: Array<{ id: string; data: any }> = [];
-      try {
-        const q = query(jobsCol, where('reservationId', '==', reservationId), firestoreLimit(25));
-        const snap = await getDocs(q);
-        jobDocs = snap.docs.map((d) => ({ id: d.id, data: serializeValue(d.data()) }));
-      } catch {
-        jobDocs = [];
-      }
-      return NextResponse.json({
-        ok: true,
-        config,
-        reservation: { ...reservationSummary(data), id: rSnap.id },
-        jobs: jobDocs,
-      });
+    const jobs = db.collection('emailJobs');
+    let scope: Query = jobs;
+    if (reservation) scope = jobs.where('reservationId', '==', reservation.id);
+    else if (emailAddress) {
+      const addresses = [...new Set([search, search.toLowerCase()])];
+      scope = addresses.length === 1 ? jobs.where('to', '==', addresses[0]) : jobs.where('to', 'in', addresses);
     }
-
-    // 3) Listado con filtros (logs).
-    const col = collection(db, 'emailJobs');
-    let docs: Array<{ id: string; data: any }> = [];
-    try {
-      if (status === 'failed' || status === 'pending' || status === 'sent' || status === 'sending' || status === 'cancelled') {
-        const q = query(
-          col,
-          where('status', '==', status),
-          firestoreOrderBy('updatedAt', 'desc'),
-          firestoreLimit(limitParam)
-        );
-        const snap = await getDocs(q);
-        docs = snap.docs.map((d) => ({ id: d.id, data: serializeValue(d.data()) }));
-      } else if (email) {
-        const q = query(col, where('to', '==', email), firestoreLimit(limitParam));
-        const snap = await getDocs(q);
-        docs = snap.docs
-          .map((d) => ({ id: d.id, data: serializeValue(d.data()) }))
-          .sort((a, b) => toMillis((b.data as any)?.updatedAt) - toMillis((a.data as any)?.updatedAt));
-      } else {
-        const q = query(col, firestoreOrderBy('updatedAt', 'desc'), firestoreLimit(limitParam));
-        const snap = await getDocs(q);
-        docs = snap.docs.map((d) => ({ id: d.id, data: serializeValue(d.data()) }));
-      }
-    } catch {
-      // Fallback sin índices: traer últimos y filtrar en memoria.
-      const q = query(col, firestoreLimit(200));
-      const snap = await getDocs(q);
-      docs = snap.docs
-        .map((d) => ({ id: d.id, data: serializeValue(d.data()) }))
-        .filter((j) => {
-          const data = j.data as any;
-          if (status && String(data?.status ?? '').toLowerCase() !== status) return false;
-          if (email && String(data?.to ?? '').toLowerCase() !== email) return false;
-          return true;
-        })
-        .sort((a, b) => toMillis((b.data as any)?.updatedAt) - toMillis((a.data as any)?.updatedAt))
-        .slice(0, limitParam);
-    }
-
-    return NextResponse.json({ ok: true, config, jobs: docs });
+    const cursor = cursorMatch ? await jobs.doc(cursorMatch[2]).get() : null;
+    if (cursor && !cursor.exists) return NextResponse.json({ error: 'La lista cambió. Actualizala para continuar.' }, { status: 409 });
+    const [{ docs, nextCursor }, reservationJobs] = await Promise.all([
+      emailPage(scope, view, cursor, cursorMatch?.[1] === 'id', !!(reservation || emailAddress)),
+      reservation ? scope.select('status').get() : null,
+    ]);
+    const codes = await reservationCodes(db, docs, reservation);
+    const info: DocumentData | undefined = reservation?.data();
+    return privateJson({
+      jobs: docs.map((doc) => readJob(doc, codes)), nextCursor, sendingAvailable,
+      reservation: reservation ? {
+        id: reservation.id, code: codes.get(reservation.id) || search,
+        excursion: String(info?.packageTitle ?? info?.experienceTitle ?? 'Reserva'),
+        cancellableJobIds: reservationJobs?.docs.filter((doc) => canCancelEmailJob(doc.get('status'))).map(({ id }) => id) ?? [],
+      } : null,
+    });
   } catch (error) {
-    return NextResponse.json(
-      { error: 'No se pudo consultar los emails', detail: error instanceof Error ? error.message : String(error) },
-      { status: 500 }
-    );
+    console.error('[emails] No se pudo consultar el listado', error);
+    return NextResponse.json({ error: 'No se pudo consultar el listado de correos.' }, { status: 500 });
   }
 }
 
-/**
- * POST /api/admin/emails { action: 'retry' | 'sendNow', jobId }
- * - retry: vuelve a pending con nextAttemptAt=ahora (lo toma el cron).
- * - sendNow: envía con Resend en el momento (solo admin) y marca sent/failed.
- */
 export async function POST(request: Request) {
-  let adminUser: any;
+  let actor: { email?: string };
+  try { actor = await requireAdminToken(request); } catch {
+    return NextResponse.json({ error: 'Necesitás iniciar sesión como administrador.' }, { status: 401 });
+  }
+  if (!adminDb) return NextResponse.json({ error: 'El servicio de correo no está disponible.' }, { status: 503 });
+  const parsed = actionSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return NextResponse.json({ error: 'Seleccioná los correos para completar la acción.' }, { status: 400 });
+  const input = parsed.data;
   try {
-    adminUser = await requireAdminToken(request);
-  } catch {
-    return NextResponse.json({ error: 'Autenticación inválida' }, { status: 401 });
-  }
-
-  const body = await request.json().catch(() => null);
-  const parsed = actionSchema.safeParse(body ?? {});
-  if (!parsed.success) {
-    return NextResponse.json({ error: 'Datos inválidos (action, jobId).' }, { status: 400 });
-  }
-  const { action, jobId } = parsed.data as { action: AdminAction; jobId: string };
-
-  const jobRef = doc(db, 'emailJobs', jobId);
-  const jobSnap = await getDoc(jobRef).catch(() => null);
-  if (!jobSnap?.exists()) {
-    return NextResponse.json({ error: 'Job no encontrado' }, { status: 404 });
-  }
-  const job = jobSnap.data() as any;
-
-  if (action === 'retry') {
-    if (job.status === 'cancelled') {
-      return NextResponse.json({ error: 'El trabajo fue cancelado y ya no se puede reintentar.' }, { status: 409 });
+    if (input.action === 'cancel') {
+      return NextResponse.json(await cancelQueuedEmails(adminDb, input.jobIds, actor.email || 'admin'));
     }
-    const now = Timestamp.now();
-    await updateDoc(jobRef, {
-      status: 'pending',
-      nextAttemptAt: now,
-      lastError: null,
-      updatedAt: now,
-    });
-    return NextResponse.json({ ok: true, jobId, queued: true });
+    if (input.action === 'retry') {
+      const result = await retryFailedEmail(adminDb, input.jobId);
+      if (result === 'missing') return NextResponse.json({ error: 'No encontramos ese correo.' }, { status: 404 });
+      if (result !== 'queued') return NextResponse.json({ error: 'Solo se pueden reintentar correos con un problema de envío.' }, { status: 409 });
+      return NextResponse.json({ ok: true, queued: true });
+    }
+    const result = await sendEmailJobNow(input.jobId);
+    if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
+    return NextResponse.json('deferred' in result ? { ok: true, deferred: true } : { ok: true, sent: true });
+  } catch (error) {
+    console.error('[emails] No se pudo completar la acción', error);
+    return NextResponse.json({ error: 'No se pudo completar la acción. Actualizá la lista y verificá el estado del correo.' }, { status: 500 });
   }
-
-  const result = await sendEmailJobNow(jobId);
-  if (!result.ok) {
-    return NextResponse.json({ error: result.error, sentBy: adminUser?.email ?? 'admin' }, { status: result.status });
-  }
-  if ('deferred' in result && result.deferred) {
-    return NextResponse.json({ ok: true, jobId, queued: true, deferred: true, nextAttemptAt: result.nextAttemptAt });
-  }
-  return NextResponse.json({ ok: true, jobId, sent: true, providerMessageId: 'providerMessageId' in result ? result.providerMessageId : null });
 }

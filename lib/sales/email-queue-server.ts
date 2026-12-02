@@ -1,0 +1,118 @@
+import { Timestamp, type DocumentData, type DocumentSnapshot, type Firestore, type Transaction } from 'firebase-admin/firestore';
+import { buildEmailDeliveryState, canCancelEmailJob, emailDeliveryPathForJobType, type VentaEmailJobStatus, type VentaEmailJobType } from './email-jobs';
+
+export type QueuedEmailJob = {
+  status: VentaEmailJobStatus;
+  type: VentaEmailJobType;
+  to: string;
+  from?: string | null;
+  replyTo?: string | null;
+  subject?: string;
+  html?: string | null;
+  text?: string | null;
+  attempts?: number;
+  reservationId?: string;
+  statusLinkVersion?: string | null;
+  scheduledDepartureAtMs?: number | null;
+  nextAttemptAt?: unknown;
+  createdAt?: Timestamp;
+  providerMessageId?: string | null;
+};
+
+export const administratorCancellationReason = 'Envío cancelado desde el panel de administración.';
+
+export function emailReservationRef(db: Firestore, job: QueuedEmailJob) {
+  return typeof job.reservationId === 'string' && job.reservationId && !job.reservationId.includes('/')
+    ? db.collection('reservas').doc(job.reservationId)
+    : null;
+}
+
+export function updateReservationEmailDelivery(
+  tx: Transaction,
+  reservation: DocumentSnapshot | undefined,
+  jobId: string,
+  job: QueuedEmailJob,
+  update: { status: 'queued' | 'sent' | 'failed' | 'cancelled'; now: Timestamp; error?: string; providerMessageId?: string | null; nextAttemptAt?: Timestamp },
+) {
+  const data = reservation?.data();
+  if (!reservation || !data || !['cliente_confirmacion_compra', 'cliente_voucher_48hs', 'cliente_confirmacion', 'admin_aviso', 'vendedor_aviso'].includes(job.type)) return;
+  const path = emailDeliveryPathForJobType(job.type);
+  const current = reservation.get(path);
+  if (current?.jobId && current.jobId !== jobId) return;
+  if (job.type.startsWith('cliente_') && (data.statusLinkVersion ?? null) !== (job.statusLinkVersion ?? null)) return;
+  const voucher = path === 'emailDelivery.customerVoucher';
+  tx.update(reservation.ref, {
+    [path]: buildEmailDeliveryState({ ...update, jobId }),
+    ...(voucher && update.status === 'sent' ? { voucherSent: true, voucherSentAt: update.now } : {}),
+    ...(voucher && update.status === 'cancelled' ? { voucherScheduledAt: null } : {}),
+    ...(voucher && update.status === 'queued' && update.nextAttemptAt ? { voucherScheduledAt: update.nextAttemptAt } : {}),
+    updatedAt: update.now,
+  });
+}
+
+export async function finishEmailJob(
+  db: Firestore, jobId: string, job: QueuedEmailJob, fields: DocumentData,
+  delivery: Parameters<typeof updateReservationEmailDelivery>[4] | null,
+) {
+  const ref = db.collection('emailJobs').doc(jobId);
+  await db.runTransaction(async (tx) => {
+    const current = await tx.get(ref);
+    if (current.get('status') !== 'sending') throw new Error('El estado del correo cambió durante el envío.');
+    const reservationRef = delivery ? emailReservationRef(db, job) : null;
+    const reservation = reservationRef ? await tx.get(reservationRef) : undefined;
+    tx.update(ref, { ...fields, updatedAt: delivery?.now ?? Timestamp.now() });
+    if (delivery) updateReservationEmailDelivery(tx, reservation, jobId, job, delivery);
+  });
+}
+
+export async function cancelQueuedEmails(db: Firestore, jobIds: string[], cancelledBy: string) {
+  const ids = [...new Set(jobIds)];
+  let cancelled = 0;
+  let failed = 0;
+  for (let start = 0; start < ids.length; start += 50) {
+    const refs = ids.slice(start, start + 50).map((id) => db.collection('emailJobs').doc(id));
+    try {
+      cancelled += await db.runTransaction(async (tx) => {
+        const snapshots = await tx.getAll(...refs);
+        const candidates = snapshots.flatMap((snap) => {
+          const job = snap.data() as QueuedEmailJob | undefined;
+          return job && canCancelEmailJob(job.status) ? [{ snap, job, reservationRef: emailReservationRef(db, job) }] : [];
+        });
+        const reservationRefs = new Map(candidates.flatMap(({ reservationRef }) => reservationRef ? [[reservationRef.path, reservationRef] as const] : []));
+        const reservations = reservationRefs.size ? await tx.getAll(...reservationRefs.values()) : [];
+        const byPath = new Map(reservations.map((snap) => [snap.ref.path, snap]));
+        const now = Timestamp.now();
+        for (const { snap, job, reservationRef } of candidates) {
+          tx.update(snap.ref, {
+            status: 'cancelled', cancelledBy, cancelledAt: now, updatedAt: now, nextAttemptAt: null,
+            lastError: administratorCancellationReason,
+          });
+          if (reservationRef) updateReservationEmailDelivery(tx, byPath.get(reservationRef.path), snap.id, job, {
+            status: 'cancelled', now, error: administratorCancellationReason,
+          });
+        }
+        return candidates.length;
+      });
+    } catch (error) {
+      console.error('[emails] No se pudo cancelar el lote', error);
+      failed += refs.length;
+    }
+  }
+  return { cancelled, skipped: ids.length - cancelled - failed, failed };
+}
+
+export async function retryFailedEmail(db: Firestore, jobId: string) {
+  const ref = db.collection('emailJobs').doc(jobId);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return 'missing';
+    const job = snap.data() as QueuedEmailJob;
+    if (job.status !== 'failed') return 'not_failed';
+    const reservationRef = emailReservationRef(db, job);
+    const reservation = reservationRef ? await tx.get(reservationRef) : undefined;
+    const now = Timestamp.now();
+    tx.update(ref, { status: 'pending', nextAttemptAt: now, lastError: null, updatedAt: now });
+    updateReservationEmailDelivery(tx, reservation, jobId, job, { status: 'queued', now, nextAttemptAt: now });
+    return 'queued';
+  });
+}

@@ -38,7 +38,9 @@ Requiere las credenciales Firebase Admin existentes (`FIREBASE_SERVICE_ACCOUNT` 
 
 Comprobantes de pagos: PDF/JPG/PNG hasta 4 MB, validación básica de firma, claves aleatorias y protección contra sobrescritura/eliminación desde los endpoints genéricos del proyecto. Se usa la infraestructura R2 existente. **El almacenamiento actual sirve URLs públicas a quien conozca el enlace**; para documentación contable sensible, configurar almacenamiento privado y descarga autenticada antes de uso productivo. No enviar comprobantes con secretos ni publicar sus enlaces.
 
-## Emails
+## Correos
+
+En `/admin/emails`, la cola se separa de los correos con problema, enviados y cancelados. Buscá por código de reserva o email para encontrar sus mensajes. Se pueden cancelar los pendientes o con reintentos de a uno, por selección o para toda la reserva; la cancelación queda en el historial y no se deshace al reprogramar la salida. Los correos en proceso de envío y los enviados no se pueden cancelar desde el panel.
 
 Configurar `NEXT_PUBLIC_SITE_URL` con el dominio público y `RESERVATION_STATUS_LINK_SECRET` con 32 bytes aleatorios en base64url (`node -p "require('crypto').randomBytes(32).toString('base64url')"`). Usar la misma clave en el proceso que envía y el que verifica. El enlace vence al año; un cambio de email o de clave anterior lo invalida. La consulta con código y email/documento se conserva para correos viejos.
 

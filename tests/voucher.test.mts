@@ -104,11 +104,11 @@ test('reminder renders the voucher copy on a white card, with a safe action on a
 });
 
 test('all reminder send paths forward generated attachments and ADMIN downloads the same server renderer', () => {
-  for (const file of ['lib/sales/send-email-job.ts', 'app/api/cron/email/route.ts']) {
-    const code = readFileSync(file, 'utf8');
-    assert.match(code, /currentReservationEmail\(/); assert.match(code, /attachments/);
-    assert.match(code, /El recordatorio no tiene una reserva asociada/);
-  }
+  const sender = readFileSync('lib/sales/send-email-job.ts', 'utf8');
+  assert.match(sender, /currentReservationEmail\(/);
+  assert.match(sender, /attachments = content\.attachments/);
+  assert.match(sender, /El recordatorio no tiene una reserva asociada/);
+  assert.match(readFileSync('app/api/cron/email/route.ts', 'utf8'), /sendEmailJobNow\(id, \{ scheduled: true \}\)/);
   assert.match(readFileSync('app/api/admin/emails/route.ts', 'utf8'), /sendEmailJobNow\(/);
   assert.match(readFileSync('lib/operations/email-content.ts', 'utf8'), /buildVoucherReminder\(r,/);
   assert.match(readFileSync('app/api/admin/reservas/[id]/voucher/route.ts', 'utf8'), /guardAdmin\(request\)/);

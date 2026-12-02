@@ -53,8 +53,8 @@ export async function PATCH(request: Request) {
         statusHistory: FieldValue.arrayUnion({ status: currentData.status, actor: 'admin', note: 'Datos operativos actualizados', createdAt: now }),
       };
 
-      if (voucherJobRef && voucherJobSnap?.exists) {
-        const voucherJob = voucherJobSnap.data()!;
+      const voucherJob = voucherJobSnap?.data();
+      if (voucherJobRef && voucherJob && !voucherJob.cancelledBy && voucherJob.status !== 'sending') {
         const schedule = calculateVoucherReminderSchedule({
           date: currentData.date,
           departureTime: next.pickupTime || currentData.departureTime,
@@ -78,7 +78,8 @@ export async function PATCH(request: Request) {
           const replacementId = `${input.reservationId}_cliente_voucher_48hs_${schedule.departureAtMs}`;
           const replacementRef = guard.db.collection('emailJobs').doc(replacementId);
           const replacementSnap = await tx.get(replacementRef);
-          if (!replacementSnap.exists || replacementSnap.data()?.status !== 'sent') {
+          const replacement = replacementSnap.data();
+          if (!replacement || (!replacement.cancelledBy && replacement.status !== 'sent' && replacement.status !== 'sending')) {
             const nextAttemptAt = new Date(schedule.nextAttemptAtMs);
             if (!replacementSnap.exists) {
               tx.set(replacementRef, {

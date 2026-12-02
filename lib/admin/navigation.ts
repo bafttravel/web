@@ -17,7 +17,7 @@ export const adminNavigation = [
     { label: 'Banners', href: '/admin/banners', icon: 'banners' },
     { label: 'Secciones del sitio', href: '/admin/secciones', icon: 'sections' },
     { label: 'Consultas', href: '/admin/consultas', icon: 'messages' },
-    { label: 'Emails', href: '/admin/emails', icon: 'emails' },
+    { label: 'Correos', href: '/admin/emails', icon: 'emails' },
     { label: 'Newsletter', href: '/admin/newsletter', icon: 'newsletter' },
   ] },
   { label: 'Sistema', items: [

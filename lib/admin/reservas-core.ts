@@ -13,7 +13,7 @@ import {
 } from '@/lib/reservas';
 import { getPaqueteById } from '@/lib/paquetes';
 import { randomUUID } from 'crypto';
-import { arrayUnion, collection, doc, getDoc, runTransaction, setDoc, Timestamp, updateDoc } from 'firebase/firestore';
+import { arrayUnion, collection, doc, getDoc, runTransaction, Timestamp, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { getVendorById, getReferralByCode } from '@/lib/vendors';
 import {
@@ -30,7 +30,7 @@ import {
 } from '@/lib/reservas/code';
 import type { SeatLayoutTemplate, SeatStatus } from '@/types';
 import { buildDefaultEmailDelivery } from '@/lib/sales/status';
-import { buildEmailDeliveryState, buildEmailJobDocument, emailDeliveryPathForJobType } from '@/lib/sales/email-jobs';
+import { buildEmailDeliveryState, buildEmailJobDocument, canCancelEmailJob, emailDeliveryPathForJobType } from '@/lib/sales/email-jobs';
 import { getFromEmail } from '@/lib/resend';
 import { sendEmailJobNow } from '@/lib/sales/send-email-job';
 import {
@@ -417,9 +417,11 @@ async function enqueueReservationEmailJob(options: {
         ? buildClienteVoucher48hsText(emailData)
       : buildAdminNuevaReservaText(emailData);
 
-  await setDoc(
-    emailJobRef,
-    buildEmailJobDocument({
+  await runTransaction(db, async (tx) => {
+    const [existing, current] = await Promise.all([tx.get(emailJobRef), tx.get(reservationRef)]);
+    if (existing.exists()) return;
+    if (!current.exists() || current.data().status === 'cancelled') throw new Error('La reserva ya no está disponible para este envío.');
+    tx.set(emailJobRef, buildEmailJobDocument({
       type: options.type,
       to,
       from: getFromEmail(),
@@ -433,17 +435,12 @@ async function enqueueReservationEmailJob(options: {
         ...(typeof options.scheduledDepartureAtMs === 'number' ? { scheduledDepartureAtMs: options.scheduledDepartureAtMs } : {}),
         ...(options.type.startsWith('cliente_') ? { statusLinkVersion: reservation.statusLinkVersion ?? null } : {}),
       },
-    })
-  );
-
-  await updateDoc(reservationRef, {
-    [emailDeliveryPathForJobType(options.type)]: buildEmailDeliveryState({
-      status: 'queued',
-      now,
-      jobId,
-    }),
-    updatedAt: now,
-  }).catch(() => null);
+    }));
+    tx.update(reservationRef, {
+      [emailDeliveryPathForJobType(options.type)]: buildEmailDeliveryState({ status: 'queued', now, jobId }),
+      updatedAt: now,
+    });
+  });
 
   return jobId;
 }
@@ -909,7 +906,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
           tx.update(mapRef, { seats, updatedAt: now });
         }
         const note = status === 'cancelled' ? 'Reserva cancelada' : 'Servicio realizado';
-        const cancelVoucher = job?.exists() && !['sent', 'sending'].includes(job.data().status);
+        const cancelVoucher = job?.exists() && canCancelEmailJob(job.data().status);
         if (cancelVoucher && jobRef) tx.update(jobRef, { status: 'cancelled', lastError: note, updatedAt: now });
         tx.update(ref, {
           status, updatedAt: now,
