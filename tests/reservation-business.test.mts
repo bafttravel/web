@@ -100,6 +100,26 @@ test('el aviso de WhatsApp usa la plantilla aprobada y el enlace de la reserva s
   assert.doesNotMatch(partial, /Código de reserva|code=/);
 });
 
+test('WhatsApp usa el teléfono guardado más reciente y permite elegir destinatario si el número falta o es ambiguo', () => {
+  const reservation = { customerName: 'Ana Pérez', reservationCode: 'BAFT-42' };
+  const url = (customerPhone?: string, customerCountry?: string) =>
+    new URL(reservationWhatsAppUrl({ ...reservation, customerPhone, customerCountry }, 'https://example.test'));
+  const share = url();
+  const direct = url('+54 9 2966 70-1907');
+  assert.equal(share.pathname, '/');
+  assert.equal(direct.pathname, '/5492966701907');
+  assert.equal(direct.search, share.search);
+  assert.equal(url('+54 2966 70-1907').pathname, '/5492966701907');
+  assert.equal(url('02966 15-701907', 'Argentina').pathname, direct.pathname);
+  assert.equal(url('11 5555-5500').pathname, '/5491155555500');
+  assert.equal(url('00 55 (11) 91234-5678', 'Argentina').pathname, '/5511912345678');
+  assert.equal(url('+1 (202) 555-0142').pathname, '/12025550142');
+  assert.equal(url('11 91234-5678', 'Brasil').pathname, '/');
+  assert.equal(url('+54').pathname, '/');
+  assert.equal(url('12345678').pathname, '/');
+  assert.equal(url('+1 (202) 555-0142 ext 40').pathname, '/');
+});
+
 test('el alta manual exige que el estado elegido coincida con el cobro real', () => {
   const today = '2026-12-01';
   const payment = { method: 'transfer' as const, amount: 3000, occurredOn: today };

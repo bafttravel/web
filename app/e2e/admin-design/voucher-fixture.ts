@@ -4,6 +4,7 @@ import { EMPTY_RESERVATION_OPERATIONS } from '@/lib/operations/types';
 /** Synthetic customer data; never read or write a business reservation here. */
 export const voucherFixture: Reservation & { reservationCode: string; createdByName: string; confirmedByName: string } = {
   id: 'fixture-voucher', reservationCode: 'DEMO-5806', customerName: 'María de Prueba', customerEmail: 'demo@example.test',
+  customerPhone: '+1 (202) 555-0142',
   packageTitle: 'Discovery C/T', experienceTitle: 'Discovery C/T', experienceId: 'fixture-package', experienceSlug: 'fixture',
   date: '2027-01-17', people: 2, peopleAdults: 2, peopleMinors: 0, amountTotal: 20000000, currency: 'ARS',
   paymentMethod: 'admin', status: 'reserved', createdAt: {},

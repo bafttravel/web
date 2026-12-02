@@ -33,9 +33,12 @@ test('reservation PDF download uses the shared attachment renderer and a minimal
   await expect(page.getByText(/Habitación|LEGACY-ROOM-SECRET/)).toHaveCount(0);
   await page.getByRole('button', { name: 'Cancelar edición', exact: true }).click();
   await page.evaluate(() => { window.open = (url) => { document.documentElement.dataset.sharedVoucherUrl = String(url); return null; }; });
-  await page.getByRole('button', { name: 'Compartir voucher por WhatsApp', exact: true }).click();
+  await page.getByRole('button', { name: 'Abrir chat de WhatsApp', exact: true }).click();
   const shared = await page.evaluate(() => document.documentElement.dataset.sharedVoucherUrl || '');
-  const whatsappMessage = new URL(shared).searchParams.get('text');
+  const whatsappUrl = new URL(shared);
+  expect(whatsappUrl.origin).toBe('https://wa.me');
+  expect(whatsappUrl.pathname).toBe('/12025550142');
+  const whatsappMessage = whatsappUrl.searchParams.get('text');
   expect(whatsappMessage).toContain('Gracias por elegirnos para disfrutar de *Discovery C/T*');
   expect(whatsappMessage).toContain('📍 *Punto de encuentro:* Hostería de Prueba — Avenida del Lago 100');
   expect(whatsappMessage).toContain('/consultar-reserva?code=DEMO-5806');
