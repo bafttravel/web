@@ -14,8 +14,7 @@ import {
   buildAdminNuevaReservaText,
   buildClienteCompraConfirmadaHtml,
   buildClienteCompraConfirmadaText,
-  buildClienteVoucher48hsHtml,
-  buildClienteVoucher48hsText,
+  buildClienteVoucherEmail,
 } from '@/lib/emails/reserva-confirmada';
 import { getFromEmail } from '@/lib/resend';
 import { normalizeDigits, normalizeEmail, prepareNextReservationCodeInTransaction } from '@/lib/reservas/code';
@@ -131,8 +130,7 @@ export async function finalizeWeTravelPaidCheckout(input: {
     };
     const htmlConfirm = buildClienteCompraConfirmadaHtml(emailData);
     const textConfirm = buildClienteCompraConfirmadaText(emailData);
-    const htmlVoucher = buildClienteVoucher48hsHtml(emailData);
-    const textVoucher = buildClienteVoucher48hsText(emailData);
+    const voucherEmail = buildClienteVoucherEmail(emailData);
     const htmlAdmin = buildAdminNuevaReservaHtml(emailData);
     const textAdmin = buildAdminNuevaReservaText(emailData);
     const emailDelivery = buildQueuedEmailDelivery({
@@ -146,6 +144,7 @@ export async function finalizeWeTravelPaidCheckout(input: {
       packageId, packageSlug, packageTitle: finalTitle,
       experienceId: packageId, experienceSlug: packageSlug, experienceTitle: finalTitle,
       date, people,
+      serviceStartTime: String(intentData.departureTime || '').trim() || null,
       ...(departureTime ? { departureTime } : {}),
       ...(timeZone ? { timeZone } : {}),
       peopleAdults: typeof intentData.peopleAdults === 'number' ? intentData.peopleAdults : null,
@@ -191,7 +190,7 @@ export async function finalizeWeTravelPaidCheckout(input: {
       subject: `Compra confirmada: ${finalTitle}`, html: htmlConfirm, text: textConfirm, attempts: 0, lastError: null,
       providerMessageId: null, sentAt: null, wetravelPaymentId: paymentId, reservationId, nextAttemptAt: now, createdAt: now, updatedAt: now });
     if (!voucherSnap.exists() && shouldQueueVoucher) tx.set(voucherJobRef, { type: 'cliente_voucher_48hs', status: 'pending', to: customerEmail, from, replyTo,
-      subject: `Recordatorio de salida (48 hs): ${finalTitle}`, html: htmlVoucher, text: textVoucher, attempts: 0, lastError: null,
+      ...voucherEmail, attempts: 0, lastError: null,
       providerMessageId: null, sentAt: null, wetravelPaymentId: paymentId, reservationId, nextAttemptAt: nextVoucherAt!,
       scheduledDepartureAtMs: voucherSchedule.kind === 'scheduled' ? voucherSchedule.departureAtMs : null, createdAt: now, updatedAt: now });
     if (!adminSnap.exists() && INTERNAL_NOTIFICATIONS_EMAIL) tx.set(adminJobRef, { type: 'admin_aviso', status: 'pending', to: INTERNAL_NOTIFICATIONS_EMAIL, from, replyTo,

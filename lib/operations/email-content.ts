@@ -36,7 +36,7 @@ export async function currentReservationEmail(reservationId: string, type: strin
   let voucherDecision: ReturnType<typeof decideVoucherDelivery> | undefined;
   if (voucher) {
     voucherDecision = decideVoucherDelivery({
-      reservationStatus: reservationServiceExecuted({ status: r.status, createdByAdmin: r.createdByAdmin,
+      reservationStatus: reservationServiceExecuted({ status: r.status, createdByAdmin: r.createdByAdmin, serviceExecutedAt: r.serviceExecutedAt,
         operations: op, statusHistory: r.statusHistory }) ? 'completed' : r.status === 'completed' ? 'reserved' : r.status,
       date: r.date,
       departureTime: op?.pickupTime || r.departureTime,

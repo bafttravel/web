@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { guardAdmin } from '@/lib/vendor-admin';
 import { deleteReservationPermanently } from '@/lib/admin/reservation-deletion';
+import { canCompleteService, SERVICE_COMPLETION_JOB_ID, serviceCompletionDueAt } from '@/lib/reservas/service-completion';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
+import type { PackageOperations } from '@/lib/operations/types';
 
 export const runtime = 'nodejs';
 
@@ -20,13 +22,26 @@ export async function GET(request: Request, { params }: RouteContext) {
 
   try {
     const snapshot = await guard.db.collection('reservas').doc(id).get();
-    if (!snapshot.exists) return NextResponse.json({ error: 'Reserva inexistente' }, { status: 404 });
-    const payments = new URL(request.url).searchParams.get('payments') === '1'
-      ? (await snapshot.ref.collection('payments').get()).docs.map((doc) => ({ ...doc.data(), id: doc.id }))
+    const reservation = snapshot.data();
+    if (!reservation) return NextResponse.json({ error: 'Reserva inexistente' }, { status: 404 });
+    const includePayments = new URL(request.url).searchParams.get('payments') === '1';
+    const service = reservation as Parameters<typeof serviceCompletionDueAt>[0];
+    const packageId = reservation.packageId || reservation.experienceId;
+    const checkSchedule = includePayments && canCompleteService(service);
+    const [payments, settings, activation] = await Promise.all([
+      includePayments ? snapshot.ref.collection('payments').get() : null,
+      checkSchedule && typeof packageId === 'string' && packageId && !packageId.includes('/')
+        ? guard.db.collection('packageOperations').doc(packageId).get() : null,
+      checkSchedule ? guard.db.collection('systemJobs').doc(SERVICE_COMPLETION_JOB_ID).get() : null,
+    ]);
+    const firstScheduledDate = activation?.get('firstDate');
+    const insideSchedule = typeof firstScheduledDate !== 'string' || String(service.date ?? '') >= firstScheduledDate;
+    const serviceDueAt = checkSchedule && insideSchedule
+      ? serviceCompletionDueAt(service, settings?.data() as PackageOperations | undefined, activation?.get('activeSinceMs') ?? Date.now())
       : null;
     return NextResponse.json(
-      { reservation: serializeFirestoreData({ ...snapshot.data(), id: snapshot.id }),
-        ...(payments ? { payments: serializeFirestoreData(payments) } : {}) },
+      { reservation: serializeFirestoreData({ ...reservation, id: snapshot.id }),
+        ...(payments ? { payments: serializeFirestoreData(payments.docs.map((doc) => ({ ...doc.data(), id: doc.id }))), serviceDueAt } : {}) },
       { headers: { 'Cache-Control': 'private, no-store' } },
     );
   } catch (error) {

@@ -15,6 +15,7 @@ function financialSnapshot(reservation: Record<string, any>) {
     currency: reservation.currency ?? null,
     paymentMethod: reservation.paymentMethod ?? null,
     status: reservation.status ?? null,
+    serviceExecutedAt: reservation.serviceExecutedAt ?? null,
     createdAt: reservation.createdAt ?? null,
     customerName: reservation.customerName ?? null,
     selectedExtras: reservation.selectedExtras ?? [],

@@ -382,6 +382,13 @@ test('Excel is a genuine workbook, preserves text as text and numeric money', as
 test('a past departure does not imply execution; completing the reservation enables supplier payment', () => {
   const d = data(); d.reservations[0].date = '2020-01-01';
   assert.equal(buildFinancialDashboard(d, 'ARS').obligations.find((o) => o.type === 'provider')!.provisional, true);
+  const hotelBefore = buildFinancialDashboard(d, 'ARS').obligations.find((o) => o.type === 'hotel');
+  d.reservations[0].serviceExecutedAt = '2020-01-01T15:00Z';
+  const after = buildFinancialDashboard(d, 'ARS').obligations;
+  assert.equal(after.find((o) => o.type === 'provider')!.provisional, false);
+  assert.deepEqual(after.find((o) => o.type === 'hotel'), hotelBefore);
+  assert.equal(d.reservations[0].status, 'reserved');
+  delete d.reservations[0].serviceExecutedAt;
   d.reservations[0].status = 'completed';
   d.reservations[0].operations!.serviceExecuted = false;
   assert.equal(buildFinancialDashboard(d, 'ARS').obligations.find((o) => o.type === 'provider')!.provisional, false);

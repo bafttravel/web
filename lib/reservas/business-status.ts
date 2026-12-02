@@ -9,11 +9,12 @@ export type ReservationBusinessStatus = keyof typeof reservationStatusLabels;
 
 export function reservationServiceExecuted(reservation: {
   status: string;
+  serviceExecutedAt?: unknown;
   createdByAdmin?: boolean;
   operations?: { serviceExecuted?: boolean };
   statusHistory?: Array<{ status?: unknown; actor?: unknown }>;
 }) {
-  return !!reservation.operations?.serviceExecuted ||
+  return Boolean(reservation.serviceExecutedAt) || !!reservation.operations?.serviceExecuted ||
     reservation.status === 'completed' && (reservation.createdByAdmin !== false ||
       Boolean(reservation.statusHistory?.some((entry) => entry.status === 'completed' && entry.actor === 'admin')));
 }

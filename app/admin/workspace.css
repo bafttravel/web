@@ -130,6 +130,14 @@ body[data-admin-ui='true'] [role='dialog'] input:not([type='checkbox']):not([typ
 .admin-content [data-slot='badge'][data-variant='default'], .admin-content [data-slot='badge'][data-variant='secondary'] { background: var(--admin-accent-soft); color: var(--admin-primary); }
 .admin-content [data-slot='badge'][data-variant='outline'] { background: var(--admin-field); color: var(--admin-muted); }
 .admin-content [data-slot='badge'][data-variant='destructive'] { background: #fff0f2; color: #a33242; }
+.admin-content [data-slot='badge'].admin-reservation-status:is([data-reservation-status='pending'], [data-reservation-status='reserved']) { background: #ffedd5; color: #9a3412; }
+.admin-content [data-slot='badge'].admin-reservation-status[data-reservation-status='completed'] { background: #dcfce7; color: #166534; }
+.admin-content [data-slot='badge'].admin-reservation-status[data-reservation-status='cancelled'] { background: #fee2e2; color: #991b1b; }
+.admin-content [data-slot='badge'].admin-reservation-status[data-reservation-status='realized'] { background: #047857; color: #fff; }
+.admin-content .admin-reservation-filters [data-slot='button'][aria-pressed='false'] { background: var(--admin-field); color: var(--admin-muted); }
+.admin-content .admin-reservation-filters [data-slot='button'][aria-pressed='false']:hover { background: #e7ecf6; color: var(--admin-ink); }
+.admin-content .admin-reservation-filters [data-slot='button'][aria-pressed='true'] { background: var(--admin-primary); color: #fff; }
+.admin-content .admin-reservation-filters [data-slot='button'][aria-pressed='true']:hover { background: var(--admin-primary-hover); }
 .admin-content [data-slot='badge'].admin-commission-status { display: inline-flex; gap: 7px; padding: 5px 10px; border: 0; border-radius: 999px; background: #eef1f5; color: #5f6878; font-size: var(--admin-text-caption); font-weight: 500; }
 .admin-content [data-slot='badge'].admin-commission-status[data-tone='pending'] { background: #fff7e5; color: #805a16; }
 .admin-content [data-slot='badge'].admin-commission-status[data-tone='ready'] { background: var(--admin-accent-soft); color: #19346e; }

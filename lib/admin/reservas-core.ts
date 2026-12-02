@@ -38,8 +38,7 @@ import {
   buildAdminNuevaReservaText,
   buildClienteCompraConfirmadaHtml,
   buildClienteCompraConfirmadaText,
-  buildClienteVoucher48hsHtml,
-  buildClienteVoucher48hsText,
+  buildClienteVoucherEmail,
 } from '@/lib/emails/reserva-confirmada';
 import { INTERNAL_NOTIFICATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
 import {
@@ -55,7 +54,6 @@ import { removeReservaAttachmentsById } from '@/lib/admin/reservation-attachment
 import { manualPassengerSchema, optionalBirthDate, optionalReservationEmail } from '@/lib/reservas/passengers';
 import { changeReservationItinerary, itinerarySchema } from '@/lib/admin/reservation-itinerary';
 import { reservationExtraLineAmount } from '@/lib/reservas/extra-pricing';
-import { reservationServiceExecuted } from '@/lib/reservas/business-status';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { argentinaDateKey, resolveAdminMovementDate } from '@/lib/admin/dates';
 import { initialReservationStatusError } from '@/lib/admin/manual-reservation';
@@ -393,29 +391,15 @@ async function enqueueReservationEmailJob(options: {
   const jobId = options.jobId || `${options.reservationId}_${options.type}_${Date.now()}`;
   const emailJobRef = doc(db, 'emailJobs', jobId);
   const reservationRef = doc(db, COLLECTION, options.reservationId);
-  const subject =
-    options.type === 'cliente_confirmacion_compra'
-      ? `Compra confirmada: ${reservation.packageTitle || reservation.experienceTitle || SITE_NAME}`
-      : options.type === 'cliente_voucher_48hs'
-        ? `Recordatorio de salida (48 hs): ${reservation.packageTitle || reservation.experienceTitle || SITE_NAME}`
-      : `Nueva venta: ${reservation.packageTitle || reservation.experienceTitle || 'Paquete'} — ${reservation.customerName || reservation.customerEmail}`;
-  const to =
-    options.type === 'cliente_confirmacion_compra' || options.type === 'cliente_voucher_48hs'
-      ? reservation.customerEmail
-      : INTERNAL_NOTIFICATIONS_EMAIL;
+  const voucherEmail = options.type === 'cliente_voucher_48hs' ? buildClienteVoucherEmail(emailData) : null;
+  const isConfirmation = options.type === 'cliente_confirmacion_compra';
+  const subject = voucherEmail?.subject ?? (isConfirmation
+    ? `Compra confirmada: ${emailData.experienceTitle}`
+    : `Nueva venta: ${reservation.packageTitle || reservation.experienceTitle || 'Paquete'} — ${reservation.customerName || reservation.customerEmail}`);
+  const to = options.type === 'admin_aviso' ? INTERNAL_NOTIFICATIONS_EMAIL : reservation.customerEmail;
   if (!to) throw new Error('La reserva no tiene un destinatario para este correo.');
-  const html =
-    options.type === 'cliente_confirmacion_compra'
-      ? buildClienteCompraConfirmadaHtml(emailData)
-      : options.type === 'cliente_voucher_48hs'
-        ? buildClienteVoucher48hsHtml(emailData)
-      : buildAdminNuevaReservaHtml(emailData);
-  const text =
-    options.type === 'cliente_confirmacion_compra'
-      ? buildClienteCompraConfirmadaText(emailData)
-      : options.type === 'cliente_voucher_48hs'
-        ? buildClienteVoucher48hsText(emailData)
-      : buildAdminNuevaReservaText(emailData);
+  const html = voucherEmail?.html ?? (isConfirmation ? buildClienteCompraConfirmadaHtml(emailData) : buildAdminNuevaReservaHtml(emailData));
+  const text = voucherEmail?.text ?? (isConfirmation ? buildClienteCompraConfirmadaText(emailData) : buildAdminNuevaReservaText(emailData));
 
   await runTransaction(db, async (tx) => {
     const [existing, current] = await Promise.all([tx.get(emailJobRef), tx.get(reservationRef)]);
@@ -874,23 +858,21 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
       }
     }
     if (payload.status) {
-      const status = payload.status;
-      if (status !== 'cancelled' && (status !== 'completed' || ctx.role !== 'admin')) {
-        return NextResponse.json({ error: 'El estado de la reserva se actualiza a partir de sus cobros.' }, { status: 400 });
+      if (payload.status !== 'cancelled') {
+        return NextResponse.json({ error: 'El estado de cobro y la realización del servicio se actualizan automáticamente.' }, { status: 400 });
       }
+      const status = payload.status;
       const ref = doc(db, COLLECTION, reservation.id);
       await runTransaction(db, async (tx) => {
         const snapshot = await tx.get(ref);
         if (!snapshot.exists()) throw new Error('La reserva no existe.');
         const current = snapshot.data();
-        if (current.status === status && (status === 'cancelled' || reservationServiceExecuted({ status: current.status,
-          createdByAdmin: current.createdByAdmin, operations: current.operations, statusHistory: current.statusHistory }))) return;
-        if (current.status === 'cancelled') throw new Error('La reserva ya está cancelada.');
+        if (current.status === 'cancelled') return;
         if (ctx.role === 'vendor' && (current.referredBy?.vendorId !== ctx.vendor?.id ||
             !current.createdByAdmin || !['pending', 'reserved'].includes(current.status))) {
           throw new Error('La reserva no se puede cancelar desde el portal del vendedor.');
         }
-        const mapRef = status === 'cancelled' && current.date !== 'sin-fecha' && current.seatLayoutId
+        const mapRef = current.date !== 'sin-fecha' && current.seatLayoutId
           ? doc(db, 'seatReservations', getSeatDepartureId(current.packageId ?? current.experienceId, current.date)) : null;
         const seatMap = mapRef ? await tx.get(mapRef) : null;
         const jobId = current.emailDelivery?.customerVoucher?.jobId;
@@ -905,13 +887,11 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
           }
           tx.update(mapRef, { seats, updatedAt: now });
         }
-        const note = status === 'cancelled' ? 'Reserva cancelada' : 'Servicio realizado';
+        const note = 'Reserva cancelada';
         const cancelVoucher = job?.exists() && canCancelEmailJob(job.data().status);
         if (cancelVoucher && jobRef) tx.update(jobRef, { status: 'cancelled', lastError: note, updatedAt: now });
         tx.update(ref, {
-          status, updatedAt: now,
-          ...(status === 'cancelled' ? { cancelledByOperator: true } : {}),
-          ...(status === 'completed' ? { 'operations.serviceExecuted': true } : {}),
+          status, updatedAt: now, cancelledByOperator: true,
           ...(cancelVoucher ? { 'emailDelivery.customerVoucher.status': 'cancelled', 'emailDelivery.customerVoucher.error': note, voucherScheduledAt: null } : {}),
           statusHistory: arrayUnion({ status, actor: ctx.role, actorEmail: ctx.email, note: payload.note?.trim() || note, createdAt: now }),
         });

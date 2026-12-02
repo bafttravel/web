@@ -4,7 +4,7 @@ export type VoucherSource = {
   date?: unknown; people?: unknown; peopleAdults?: unknown; peopleMinors?: unknown;
   createdByName?: unknown; confirmedByName?: unknown;
   createdByAdmin?: unknown; createdByVendorId?: unknown; status?: unknown; displayStatus?: string;
-  statusHistory?: Array<{ status?: unknown; actor?: unknown }>;
+  statusHistory?: Array<{ status?: unknown; actor?: unknown; event?: unknown }>;
   operations?: { pickupHotelName?: unknown; pickupAddress?: unknown; pickupTime?: unknown; notes?: unknown };
   selectedSeats?: unknown;
 };
@@ -30,7 +30,9 @@ export function voucherData(source: VoucherSource): VoucherData {
   const details: VoucherData['details'] = [];
   if (Array.isArray(source.selectedSeats) && source.selectedSeats.length) details.push({ label: 'Butacas / Seats', value: source.selectedSeats.map(text).filter(Boolean).join(', ') });
   if (text(op?.notes)) details.push({ label: 'Indicaciones / Instructions', value: text(op?.notes) });
-  const confirmation = Array.isArray(source.statusHistory) ? source.statusHistory.find((entry) => entry && (entry.status === 'reserved' || entry.status === 'completed')) : undefined;
+  const confirmation = Array.isArray(source.statusHistory)
+    ? source.statusHistory.find((entry) => entry && entry.event !== 'service_executed' && (entry.status === 'reserved' || entry.status === 'completed'))
+    : undefined;
   const actor = ({ admin: 'Administración', vendor: 'Vendedor', system: 'Sistema' } as Record<string, string>)[text(confirmation?.actor)];
   return {
     code: text(source.reservationCode) || 'Sin código', customer: text(source.customerName) || 'Sin informar',

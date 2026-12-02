@@ -122,7 +122,7 @@ function FinanceDetailBody({ detail, movementId }: { detail: FinanceReservationD
       {providers.length ? <ul className="space-y-2">{providers.map((provider) => <li key={provider.id} className="space-y-2 rounded-xl border border-slate-200 p-3">
         <h4 className="font-semibold text-slate-900 [overflow-wrap:anywhere]">{provider.name}</h4>
         <DetailFields fields={[['Costo', amount(provider.cost)], ['Pagado', amount(provider.paid)], ['Saldo por pagar', amount(provider.payable)]]} />
-        {provider.servicePending && <p className="text-xs text-slate-600">Disponible para pagar al registrar el servicio realizado.</p>}
+        {provider.servicePending && <p className="text-xs text-slate-600">El pago se habilita cuando el servicio figure como realizado.</p>}
       </li>)}</ul> : <p className="text-sm text-slate-600">No hay proveedores asociados.</p>}
     </section>}
     {hotel && <section aria-labelledby="finance-detail-hotel" className="space-y-3 border-t border-slate-200 pt-4">

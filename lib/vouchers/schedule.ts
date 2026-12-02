@@ -1,4 +1,4 @@
-export const VOUCHER_REMINDER_HOURS = 48;
+export const VOUCHER_REMINDER_HOURS = 24;
 export const DEFAULT_VOUCHER_TIME_ZONE = 'America/Argentina/Buenos_Aires';
 export const DEFAULT_VOUCHER_DEPARTURE_TIME = '09:00';
 
@@ -59,7 +59,7 @@ function sameWallClock(a: WallClockParts, b: WallClockParts): boolean {
 }
 
 /** Convert a local date/time in an IANA zone to UTC without assuming the server timezone. */
-function wallClockToEpoch(date: string, time: string, timeZone: string): number | null {
+export function wallClockToEpoch(date: string, time: string, timeZone: string): number | null {
   const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
   const timeMatch = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(time);
   if (!dateMatch || !timeMatch) return null;

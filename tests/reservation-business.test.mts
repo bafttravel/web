@@ -7,6 +7,9 @@ import { manualPassengerSchema, optionalReservationEmail, passengerAge, webPasse
 import { matchesReservationRecipient, readReservationStatusToken, reservationStatusUrl } from '../lib/reservas/status-link.ts';
 import { computeVentaFinance } from '../lib/sales/finance.ts';
 import { initialReservationStatusError } from '../lib/admin/manual-reservation.ts';
+import { packageOperationsSchema } from '../lib/operations/schemas.ts';
+import { serviceCompletionDateBounds, serviceCompletionDueAt } from '../lib/reservas/service-completion.ts';
+import { reservationWhatsAppUrl } from '../lib/reservas/whatsapp-message.ts';
 
 test('reserva manual permite fichas parciales, checkout exige identidad y deriva edad a la salida', () => {
   assert.equal(optionalReservationEmail.safeParse(' ').success, true);
@@ -38,6 +41,63 @@ test('sólo los cobros acreditados en la moneda de la reserva cambian el estado'
   assert.equal(reservationBusinessStatus({ status: 'reserved', complimentary: true }, { billedTotal: 0, totalPaid: 0 }), 'completed');
   assert.equal(reservationServiceExecuted({ status: 'completed', createdByAdmin: false }), false);
   assert.equal(reservationServiceExecuted({ status: 'completed', createdByAdmin: false, operations: { serviceExecuted: true } }), true);
+});
+
+test('el marcado automático usa el inicio local y la demora de la excursión; se recalcula al cambiar la fecha', () => {
+  const activation = Date.parse('2027-01-08T00:00Z');
+  const reservation = { status: 'reserved', date: '2027-01-09', operations: { pickupTime: '08:15' } };
+  const legacyOptions = { hotels: [], providers: [] };
+  const defaults = packageOperationsSchema.parse(legacyOptions);
+  assert.equal(defaults.serviceCompletionDelayHours, 3);
+  assert.equal(defaults.serviceStartTime, '');
+  const settings = { ...defaults, serviceStartTime: '09:30' };
+  assert.equal(serviceCompletionDueAt(reservation, settings, activation), Date.parse('2027-01-09T15:30Z'));
+  const updated = { ...settings, serviceCompletionDelayHours: 5 };
+  assert.equal(serviceCompletionDueAt(reservation, updated, activation), Date.parse('2027-01-09T17:30Z'));
+  assert.equal(serviceCompletionDueAt({ ...reservation, date: '2027-01-10', timeZone: 'America/Lima' }, updated, activation), Date.parse('2027-01-10T19:30Z'));
+  assert.equal(serviceCompletionDueAt({ ...reservation, serviceStartTime: '23:00' }, defaults, activation), Date.parse('2027-01-10T05:00Z'));
+  assert.equal(serviceCompletionDueAt({ ...reservation, serviceStartTime: '09:30' }, { ...defaults, serviceCompletionDelayHours: 0 }, activation), Date.parse('2027-01-09T12:30Z'));
+  for (const invalid of [-1, 1.5, 169]) {
+    assert.equal(packageOperationsSchema.safeParse({ ...legacyOptions, serviceCompletionDelayHours: invalid }).success, false);
+  }
+});
+
+test('no se marca un servicio anterior a la activación, cancelado, ya realizado o sin un inicio válido', () => {
+  const activation = Date.parse('2027-01-08T13:00Z');
+  const reservation = { status: 'reserved', date: '2027-01-08', serviceStartTime: '10:00' };
+  assert.notEqual(serviceCompletionDueAt(reservation, undefined, activation), null);
+  for (const update of [
+    { status: 'cancelled' }, { cancelledByOperator: true }, { status: 'pending' },
+    { serviceExecutedAt: new Date('2027-01-08T16:00Z') }, { operations: { serviceExecuted: true } },
+    { date: 'sin-fecha' }, { date: '2027-02-30' }, { serviceStartTime: '' }, { timeZone: 'Mars/Olympus' },
+    { serviceStartTime: '09:59' },
+  ]) {
+    assert.equal(serviceCompletionDueAt({ ...reservation, ...update }, undefined, activation), null);
+  }
+  const pickupOnly = { status: 'reserved', date: '2027-01-09', departureTime: '10:00', operations: { pickupTime: '10:00' } };
+  assert.equal(serviceCompletionDueAt(pickupOnly, undefined, activation), null);
+  assert.equal(serviceCompletionDueAt({ ...pickupOnly, operations: undefined, paymentMethod: 'mercadopago' }, undefined, activation), null);
+  assert.equal(serviceCompletionDueAt({ ...pickupOnly, serviceStartTime: '11:00' }, undefined, activation), Date.parse('2027-01-09T17:00Z'));
+  const bounds = serviceCompletionDateBounds(activation, Date.parse('2027-01-20T23:00Z'));
+  assert.deepEqual(bounds, { firstDate: '2027-01-07', lastDate: '2027-01-21', closedBefore: '2027-01-13' });
+});
+
+test('el aviso de WhatsApp usa la plantilla aprobada y el enlace de la reserva sin exponer datos internos', () => {
+  const message = (data: Parameters<typeof reservationWhatsAppUrl>[0]) =>
+    new URL(reservationWhatsAppUrl(data, 'https://example.test')).searchParams.get('text')!;
+  const full = message({
+    reservationCode: 'BAFT-42', customerName: 'Ana Pérez', packageTitle: 'Glaciares', date: '2027-01-09',
+    operations: { pickupTime: '08:15', pickupAddress: 'Avenida del Lago 100', notes: 'NOTA INTERNA' },
+  });
+  assert.match(full, /^¡Hola, Ana Pérez! 👋\n\nGracias por elegirnos para disfrutar de \*Glaciares\*\./);
+  assert.match(full, /📅 \*Fecha:\* 09\/01\/2027\n🕒 \*Horario de encuentro:\* 08:15\n📍 \*Punto de encuentro:\* Avenida del Lago 100/);
+  assert.match(full, /🎟️ \*Código de reserva:\* BAFT-42\n\nPodés consultar tu reserva en este enlace: https:\/\/example\.test\/consultar-reserva\?code=BAFT-42/);
+  assert.match(full, /querés sumar otra excursión/);
+  assert.doesNotMatch(full, /NOTA INTERNA|confirmada/i);
+  const partial = message({});
+  assert.match(partial, /^¡Hola! 👋/);
+  assert.match(partial, /Horario de encuentro:\* A confirmar\n📍 \*Punto de encuentro:\* A confirmar/);
+  assert.doesNotMatch(partial, /Código de reserva|code=/);
 });
 
 test('el alta manual exige que el estado elegido coincida con el cobro real', () => {

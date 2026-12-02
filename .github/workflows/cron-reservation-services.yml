@@ -1,0 +1,24 @@
+name: Cron - Servicios realizados
+
+on:
+  schedule:
+    - cron: '2-59/5 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: reservation-services-cron
+  cancel-in-progress: false
+
+jobs:
+  complete-services:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Actualizar los servicios realizados
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          test -n "$APP_URL" || (echo "Falta APP_URL" && exit 1)
+          test -n "$CRON_SECRET" || (echo "Falta CRON_SECRET" && exit 1)
+          curl --fail-with-body --silent --show-error --retry 2 -X POST "${APP_URL%/}/api/cron/reservation-services" \
+            -H "Authorization: Bearer ${CRON_SECRET}"

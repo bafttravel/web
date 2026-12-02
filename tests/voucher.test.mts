@@ -7,7 +7,7 @@ import { voucherConditions, voucherIssuer } from '../lib/vouchers/conditions.ts'
 import { renderVoucherPdf } from '../lib/vouchers/pdf.ts';
 import { buildReservationVoucher } from '../lib/vouchers/server.ts';
 import { buildVoucherReminder } from '../lib/vouchers/delivery.ts';
-import { reminderHtml, reminderText } from '../lib/emails/voucher-reminder.ts';
+import { buildVoucherEmail } from '../lib/emails/voucher-reminder.ts';
 import { calculateVoucherReminderSchedule, decideVoucherDelivery } from '../lib/vouchers/schedule.ts';
 
 const source = {
@@ -83,8 +83,10 @@ test('legacy room data is absent from both the voucher model and customer remind
 test('reminder renders the voucher copy on a white card, with a safe action on a sage background', () => {
   const data = { customerName: '<script>test</script>', experienceTitle: 'Discovery C/T', dateFormatted: '17/01/2027', pickupTime: '07:30', reservationCode: 'BAFT-5806', lookupUrl: 'javascript:alert(1)' };
   const brand = { name: 'BAFT', email: 'contact@example.test', whatsapp: '+54 9 2966 701907' };
-  const html = reminderHtml(data, brand); const text = reminderText(data, brand);
-  const withoutContactEmail = reminderText(data, { ...brand, email: '' });
+  const { subject, html, text } = buildVoucherEmail(data, brand);
+  const { text: withoutContactEmail } = buildVoucherEmail(data, { ...brand, email: '' });
+  assert.equal(subject, 'Voucher de tu excursión: Discovery C/T');
+  assert.doesNotMatch(subject + html + text, /\b(?:24|48)\s*h(?:s|oras?)?\b|recordatorio/i);
   assert.doesNotMatch(html + text + withoutContactEmail, /respondé este correo/);
   assert.match(withoutContactEmail, /escribinos por WhatsApp \(https:\/\/wa\.me\//);
   assert.match(html, /href="https:\/\/wa\.me\/5492966701907"/);
@@ -94,13 +96,13 @@ test('reminder renders the voucher copy on a white card, with a safe action on a
   assert.doesNotMatch(html, /<script>|linear-gradient|box-shadow|javascript:/);
   assert.match(html, /<table role="presentation"[^>]+bgcolor="#eef3ef"/);
   assert.match(html, /<table role="presentation"[^>]+bgcolor="#ffffff"[^>]+border-top:5px solid #174c3c/);
-  assert.match(text, /adjuntamos el voucher/); assert.match(text, /07:30/); assert.match(text, /A confirmar/);
+  assert.match(text, /Adjuntamos el voucher de tu excursión/); assert.match(text, /07:30/); assert.match(text, /Punto de encuentro: A confirmar/);
   assert.match(text, /BAFT-5806/); assert.match(text, /5492966701907/);
   const privateUrl = 'https://www.example.test/consultar-reserva/detalle#token-de-prueba';
-  const linkedHtml = reminderHtml({ ...data, lookupUrl: privateUrl }, brand);
+  const { html: linkedHtml, text: linkedText } = buildVoucherEmail({ ...data, lookupUrl: privateUrl }, brand);
   assert.match(linkedHtml, /<a href="https:\/\/www\.example\.test\/consultar-reserva\/detalle#token-de-prueba"[^>]+background-color:#174c3c[^>]*>.*<span[^>]*>Ver mi reserva<\/span>/);
   assert.equal(linkedHtml.split(privateUrl).length, 2);
-  assert.match(reminderText({ ...data, lookupUrl: privateUrl }, brand), /Ver mi reserva: https:\/\//);
+  assert.match(linkedText, /Ver mi reserva: https:\/\//);
 });
 
 test('all reminder send paths forward generated attachments and ADMIN downloads the same server renderer', () => {
@@ -120,6 +122,7 @@ test('reminder attachment and exported voucher contain the same PDF data, refres
   const brand = { name: 'BAFT', email: 'contact@example.test', whatsapp: '5492966701907' };
   const direct = await buildReservationVoucher(source);
   const reminder = await buildVoucherReminder(source, brand);
+  assert.equal(reminder.subject, 'Voucher de tu excursión: Discovery C/T');
   assert.equal(reminder.attachments.length, 1);
   assert.equal(reminder.attachments[0].filename, direct.filename);
   assert.equal(streams(reminder.attachments[0].content), streams(direct.bytes));
@@ -128,13 +131,13 @@ test('reminder attachment and exported voucher contain the same PDF data, refres
   assert.match(streams(updated.attachments[0].content), /Otro hotel/); assert.match(streams(updated.attachments[0].content), /08:45/);
 });
 
-test('voucher reminder is calculated 48 hours before the local departure time', () => {
+test('voucher reminder is calculated 24 hours before the local departure time', () => {
   const nowMs = Date.parse('2027-01-14T10:30:00.000Z');
   const result = calculateVoucherReminderSchedule({ date: '2027-01-17', departureTime: '07:30', nowMs });
   assert.equal(result.kind, 'scheduled');
   if (result.kind !== 'scheduled') return;
   assert.equal(result.departureAtMs, Date.parse('2027-01-17T10:30:00.000Z'));
-  assert.equal(result.reminderAtMs, Date.parse('2027-01-15T10:30:00.000Z'));
+  assert.equal(result.reminderAtMs, Date.parse('2027-01-16T10:30:00.000Z'));
   assert.equal(result.nextAttemptAtMs, result.reminderAtMs);
   assert.equal(result.timeZone, 'America/Argentina/Buenos_Aires');
 
@@ -163,11 +166,13 @@ test('invalid, missing and past departures are never scheduled', () => {
 });
 
 test('delivery revalidates reservation status and defers early jobs to the recalculated due time', () => {
-  const nowMs = Date.parse('2027-01-14T10:30:00.000Z');
+  const nowMs = Date.parse('2027-01-15T10:30:00.000Z');
   assert.equal(decideVoucherDelivery({ reservationStatus: 'completed', date: '2027-01-17', nowMs }).action, 'cancel');
   assert.equal(decideVoucherDelivery({ reservationStatus: 'cancelled', date: '2027-01-17', nowMs }).action, 'cancel');
   const deferred = decideVoucherDelivery({ reservationStatus: 'reserved', date: '2027-01-17', departureTime: '07:30', nowMs });
   assert.equal(deferred.action, 'defer');
-  if (deferred.action === 'defer') assert.equal(deferred.schedule.nextAttemptAtMs, Date.parse('2027-01-15T10:30:00.000Z'));
+  const dueAt = Date.parse('2027-01-16T10:30:00.000Z');
+  if (deferred.action === 'defer') assert.equal(deferred.schedule.nextAttemptAtMs, dueAt);
+  assert.equal(decideVoucherDelivery({ reservationStatus: 'reserved', date: '2027-01-17', departureTime: '07:30', nowMs: dueAt }).action, 'send');
   assert.equal(decideVoucherDelivery({ reservationStatus: 'reserved', date: '2027-01-17', nowMs }).action, 'defer');
 });

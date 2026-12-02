@@ -6,8 +6,7 @@ import { INTERNAL_NOTIFICATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
 import {
   buildClienteCompraConfirmadaHtml,
   buildClienteCompraConfirmadaText,
-  buildClienteVoucher48hsHtml,
-  buildClienteVoucher48hsText,
+  buildClienteVoucherEmail,
   buildAdminNuevaReservaHtml,
   buildAdminNuevaReservaText,
 } from '@/lib/emails/reserva-confirmada';
@@ -703,6 +702,8 @@ export async function POST(request: Request) {
             const packageSlug = String(it.packageSlug || it.experienceSlug || '');
             const packageTitle = String(it.packageTitle || it.experienceTitle || '');
             const date = String(it.date || 'sin-fecha');
+            const serviceStartTime = [it.departureTime, intentData.departureTime]
+              .find((value) => typeof value === 'string' && value.trim()) ?? null;
             const departureTime = [it.operations?.pickupTime, it.departureTime, intentData.operations?.pickupTime, intentData.departureTime]
               .find((value) => typeof value === 'string' && value.trim()) as string | undefined;
             const timeZone = [it.timeZone, it.timezone, intentData.timeZone, intentData.timezone]
@@ -821,8 +822,7 @@ export async function POST(request: Request) {
               };
               const htmlConfirm = buildClienteCompraConfirmadaHtml(emailData);
               const textConfirm = buildClienteCompraConfirmadaText(emailData);
-              const htmlVoucher = buildClienteVoucher48hsHtml(emailData);
-              const textVoucher = buildClienteVoucher48hsText(emailData);
+              const voucherEmail = buildClienteVoucherEmail(emailData);
               const htmlAdmin = buildAdminNuevaReservaHtml(emailData);
               const textAdmin = buildAdminNuevaReservaText(emailData);
               const voucherSchedule = calculateVoucherReminderSchedule({
@@ -847,6 +847,7 @@ export async function POST(request: Request) {
                 experienceSlug: packageSlug,
                 experienceTitle: finalPackageTitle,
                 date,
+                serviceStartTime,
                 ...(departureTime ? { departureTime } : {}),
                 ...(timeZone ? { timeZone } : {}),
                 people,
@@ -989,9 +990,7 @@ export async function POST(request: Request) {
                   to: customerEmail,
                   from,
                   replyTo,
-                  subject: `Recordatorio de salida (48 hs): ${finalPackageTitle || SITE_NAME}`,
-                  html: htmlVoucher,
-                  text: textVoucher,
+                  ...voucherEmail,
                   attempts: voucherSendId ? 1 : 0,
                   lastError: null,
                   providerMessageId: voucherSendId,
@@ -1380,8 +1379,7 @@ export async function POST(request: Request) {
 
     const htmlConfirm = buildClienteCompraConfirmadaHtml(emailData);
     const textConfirm = buildClienteCompraConfirmadaText(emailData);
-    const htmlVoucher = buildClienteVoucher48hsHtml(emailData);
-    const textVoucher = buildClienteVoucher48hsText(emailData);
+    const voucherEmail = buildClienteVoucherEmail(emailData);
     const htmlAdmin = buildAdminNuevaReservaHtml(emailData);
     const textAdmin = buildAdminNuevaReservaText(emailData);
     const from = getFromEmail(true);
@@ -1473,6 +1471,7 @@ export async function POST(request: Request) {
             experienceSlug: packageSlug,
             experienceTitle: finalPackageTitle,
             date,
+            serviceStartTime: String(intentData.departureTime || '').trim() || null,
             ...(departureTime ? { departureTime } : {}),
             ...(timeZone ? { timeZone } : {}),
             people,
@@ -1584,7 +1583,7 @@ export async function POST(request: Request) {
           // Actualizar reserva existente
           const rawExisting = reservaSnap.data() as any;
           const nextReservationStatus = rawExisting?.cancelledByOperator ? 'cancelled'
-            : rawExisting?.operations?.serviceExecuted && reservationStatus !== 'cancelled' ? 'completed'
+            : !rawExisting?.serviceExecutedAt && rawExisting?.operations?.serviceExecuted && reservationStatus !== 'cancelled' ? 'completed'
             : reservationStatus;
           const updates: any = {
             status: nextReservationStatus,
@@ -1671,9 +1670,7 @@ export async function POST(request: Request) {
             to: customerEmail,
             from,
             replyTo,
-            subject: `Recordatorio de salida (48 hs): ${finalPackageTitle || SITE_NAME}`,
-            html: htmlVoucher,
-            text: textVoucher,
+            ...voucherEmail,
             attempts: directSend.voucher ? 1 : 0,
             lastError: null,
             providerMessageId: directSend.voucher ?? null,

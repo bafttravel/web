@@ -16,8 +16,7 @@ import {
   buildAdminNuevaReservaText,
   buildClienteCompraConfirmadaHtml,
   buildClienteCompraConfirmadaText,
-  buildClienteVoucher48hsHtml,
-  buildClienteVoucher48hsText,
+  buildClienteVoucherEmail,
 } from '@/lib/emails/reserva-confirmada';
 import { getFromEmail, isResendConfigured, resend } from '@/lib/resend';
 import { getPayment, isPaymentApproved, mapPaymentStatusToReservationStatus, searchPayments } from '@/lib/mercadopago';
@@ -393,8 +392,7 @@ export async function POST(request: Request) {
   };
   const htmlConfirm = buildClienteCompraConfirmadaHtml(directEmailData);
   const textConfirm = buildClienteCompraConfirmadaText(directEmailData);
-  const htmlVoucher = buildClienteVoucher48hsHtml(directEmailData);
-  const textVoucher = buildClienteVoucher48hsText(directEmailData);
+  const voucherEmail = buildClienteVoucherEmail(directEmailData);
   const htmlAdmin = buildAdminNuevaReservaHtml(directEmailData);
   const textAdmin = buildAdminNuevaReservaText(directEmailData);
   const voucherSchedule = calculateVoucherReminderSchedule({
@@ -446,6 +444,7 @@ export async function POST(request: Request) {
         experienceSlug: packageSlug,
         experienceTitle: finalPackageTitle,
         date,
+        serviceStartTime: String(intentData.departureTime || '').trim() || null,
         ...(departureTime ? { departureTime } : {}),
         ...(timeZone ? { timeZone } : {}),
         people,
@@ -552,9 +551,7 @@ export async function POST(request: Request) {
           to: customerEmail,
           from,
           replyTo,
-          subject: `Recordatorio de salida (48 hs): ${finalPackageTitle || SITE_NAME}`,
-          html: htmlVoucher,
-          text: textVoucher,
+          ...voucherEmail,
           attempts: voucherSendId ? 1 : 0,
           lastError: null,
           providerMessageId: voucherSendId,

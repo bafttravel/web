@@ -61,6 +61,7 @@ export type ReservationAttachment = {
 export type ReservationHistoryItem = {
   status: ReservationStatus;
   actor: 'admin' | 'system' | 'vendor';
+  event?: 'service_executed';
   note?: string;
   createdAt: object;
 };
@@ -164,6 +165,7 @@ export type Reservation = {
   complimentary?: boolean;
   statusLinkVersion?: string;
   businessStatus?: import('@/lib/reservas/business-status').ReservationBusinessStatus;
+  reservationCode?: string;
   operations?: import('@/lib/operations/types').ReservationOperations;
   id: string;
   // Paquete (nuevo modelo)
@@ -211,6 +213,7 @@ export type Reservation = {
   passengerDetails?: ReservationTravelerDetails[] | null;
   attachments?: ReservationAttachment[];
   statusHistory?: ReservationHistoryItem[];
+  serviceExecutedAt?: object | string | null;
   /** Fecha de creación de la reserva (compra). En Firestore es Timestamp. */
   createdAt: object;
   updatedAt?: object;

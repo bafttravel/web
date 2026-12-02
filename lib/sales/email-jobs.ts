@@ -3,7 +3,7 @@ import type { Timestamp } from 'firebase/firestore';
 export type VentaEmailJobType =
   | 'vendedor_aviso'
   | 'cliente_confirmacion_compra'
-  | 'cliente_voucher_48hs'
+  | 'cliente_voucher_48hs' // Tipo histórico guardado en Firestore; la anticipación se define en el calendario del voucher.
   | 'cliente_confirmacion'
   | 'admin_aviso';
 export type VentaEmailJobStatus = 'pending' | 'sending' | 'sent' | 'failed' | 'cancelled';

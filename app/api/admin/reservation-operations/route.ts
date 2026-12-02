@@ -40,7 +40,7 @@ export async function PATCH(request: Request) {
       const voucherJobSnap = voucherJobRef ? await tx.get(voucherJobRef) : null;
       const operations = {
         ...next,
-        serviceExecuted: reservationServiceExecuted({ status: currentData.status, createdByAdmin: currentData.createdByAdmin,
+         serviceExecuted: reservationServiceExecuted({ status: currentData.status, createdByAdmin: currentData.createdByAdmin, serviceExecutedAt: currentData.serviceExecutedAt,
           operations: previous, statusHistory: currentData.statusHistory }),
         automaticEmails: true,
         ...(previous && 'room' in previous ? { room: previous.room } : {}),

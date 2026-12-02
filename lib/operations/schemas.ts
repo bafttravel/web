@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { salesChannelValues } from '../admin/sales-channels.ts';
+import { DEFAULT_SERVICE_COMPLETION_DELAY_HOURS, MAX_SERVICE_COMPLETION_DELAY_HOURS } from '../reservas/service-completion.ts';
 
 export const currencySchema = z.enum(['ARS', 'USD', 'BRL', 'EUR']);
 export const dateOnlySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((v) => !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v, 'Fecha inválida');
@@ -9,6 +10,8 @@ export const commissionRuleSchema = z.object({
   currency: currencySchema,
 }).refine((r) => r.type !== 'percent' || r.value <= 100, 'El porcentaje no puede superar 100');
 export const packageOperationsSchema = z.object({
+  serviceStartTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^$/).default(''),
+  serviceCompletionDelayHours: z.number().int().min(0).max(MAX_SERVICE_COMPLETION_DELAY_HOURS).default(DEFAULT_SERVICE_COMPLETION_DELAY_HOURS),
   hotels: z.array(z.object({ hotelId: z.string().min(1), cash: commissionRuleSchema.nullable(), deposit: commissionRuleSchema.nullable().optional(), creditCard: commissionRuleSchema.nullable().optional(), bank: commissionRuleSchema.nullable().optional() })).max(300),
   providers: z.array(z.object({ providerId: z.string().min(1), rule: commissionRuleSchema })).max(30),
   // Retain legacy values; reports use the provider costs themselves.

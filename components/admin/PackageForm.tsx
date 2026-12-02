@@ -216,7 +216,7 @@ export default function PackageForm(props: Props) {
       ) : null}
 
       <div className="space-y-5">
-        <nav className="admin-editor-nav" aria-label="Secciones de la excursión"><a href="#editor-basics">Información</a><a href="#editor-content">Contenido</a><a href="#salidas-section">Fechas y salidas</a><a href="#editor-operations">Comisiones y costos</a><a href="#editor-publication">Publicación</a><a href="#imagenes-section">Imágenes</a></nav>
+        <nav className="admin-editor-nav" aria-label="Secciones de la excursión"><a href="#editor-basics">Información</a><a href="#editor-content">Contenido</a><a href="#salidas-section">Fechas y salidas</a><a href="#editor-operations">Operación y costos</a><a href="#editor-publication">Publicación</a><a href="#imagenes-section">Imágenes</a></nav>
         <Card id="editor-basics">
           <CardHeader className="pb-4">
             <CardTitle>Información de la excursión</CardTitle>
@@ -710,7 +710,10 @@ export default function PackageForm(props: Props) {
           </CardContent>
         </Card>
 
-        <div id="editor-operations"><PackageOperationsEditor value={watch('operations') ?? EMPTY_PACKAGE_OPERATIONS} onChange={(value) => setValue('operations', value, { shouldDirty: true, shouldValidate: true })} />{errors.operations && <p role="alert" className="text-red-700">Revisá hoteles, proveedores y sus condiciones: no pueden estar vacíos ni repetidos y los porcentajes deben estar entre 0 y 100.</p>}</div>
+        <div id="editor-operations">
+          <PackageOperationsEditor value={watch('operations') ?? EMPTY_PACKAGE_OPERATIONS} onChange={(value) => setValue('operations', value, { shouldDirty: true, shouldValidate: true })} />
+          {errors.operations && <p role="alert" className="text-red-700">Revisá la configuración del servicio y las condiciones de hoteles y proveedores.</p>}
+        </div>
         <Card id="editor-publication">
           <CardHeader className="pb-4">
             <CardTitle>Configuración y publicación</CardTitle>

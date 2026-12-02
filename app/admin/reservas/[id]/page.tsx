@@ -19,7 +19,6 @@ import type { ReservaPaymentEvent } from '@/lib/reservas';
 import type {
   Reservation,
   ReservationAttachment,
-  ReservationStatus,
 } from '@/components/landing-reserva/types';
 import ProtectedRoute from '@/components/admin/ProtectedRoute';
 import AdminLayout from '@/components/admin/AdminLayout';
@@ -65,7 +64,8 @@ import { getAllPaquetesAdmin } from '@/lib/paquetes';
 import { getPackageAddonOptions } from '@/lib/packages/resolve-departure';
 import { getCountryByName } from '@/lib/countries';
 import { buildVentaStatuses } from '@/lib/sales/status';
-import { reservationBusinessStatus, reservationServiceExecuted, reservationStatusLabels } from '@/lib/reservas/business-status';
+import { reservationBusinessStatus, reservationServiceExecuted } from '@/lib/reservas/business-status';
+import ReservationStatusBadge from '@/components/admin/ReservationStatusBadge';
 import { reservationExtraLineAmount, reservationExtraUnitAmount } from '@/lib/reservas/extra-pricing';
 import { computeVentaFinance, financeStatusLabel, type VentaFinance } from '@/lib/sales/finance';
 import { EMPTY_RESERVATION_OPERATIONS, type ReservationOperationsInput } from '@/lib/operations/types';
@@ -138,13 +138,6 @@ const formatAmount = (cents: number, currency: string): string => {
   if (cur === 'BRL') return `R$ ${value.toLocaleString('pt-BR', { maximumFractionDigits: 0 })}`;
   if (cur === 'USD') return `USD ${value.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
   return `${value.toFixed(2)} ${cur}`;
-};
-
-const commercialBadge: Record<ReservationStatus, 'default' | 'outline' | 'destructive' | 'secondary'> = {
-  pending: 'outline',
-  reserved: 'secondary',
-  completed: 'default',
-  cancelled: 'destructive',
 };
 
 const financeBadge = (f: VentaFinance): 'default' | 'outline' | 'destructive' | 'secondary' =>
@@ -237,8 +230,9 @@ export default function ReservaDetailPage() {
   const { user } = useAuth();
 
   const [reserva, setReserva] = useState<Reservation | null>(null);
+  const [serviceDueAt, setServiceDueAt] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
-  const [status, setStatus] = useState<'completed' | 'cancelled' | null>(null);
+  const [status, setStatus] = useState<'cancelled' | null>(null);
   const [statusNote, setStatusNote] = useState('');
   const [editingDate, setEditingDate] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -277,11 +271,11 @@ export default function ReservaDetailPage() {
   const [customerDraft, setCustomerDraft] = useState<CustomerEditDraft>({ customerName: '', customerEmail: '', customerPhone: '', customerCountry: '', customerDocument: '', customerBirthDate: '', customerComments: '' });
   const [customerPassengersDraft, setCustomerPassengersDraft] = useState<Array<Record<string, unknown>>>([]);
 
-  const load = useCallback(async (withSkeleton = false, syncStatus = false, syncOperations = false) => {
+  const load = useCallback(async (withSkeleton = false, syncStatus = false, syncOperations = false, background = false) => {
     if (!user) return;
     if (withSkeleton) setLoading(true);
     try {
-      setPaymentsLoading(true);
+      if (!background) setPaymentsLoading(true);
       const response = await fetch(`/api/admin/reservas/${encodeURIComponent(params.id)}?payments=1`, {
         headers: { Authorization: `Bearer ${await user.getIdToken()}` },
         cache: 'no-store',
@@ -292,8 +286,11 @@ export default function ReservaDetailPage() {
         return;
       }
       if (!response.ok) throw new Error('No se pudo cargar la venta');
-      const { reservation: data, payments: movements } = await response.json() as { reservation: Reservation; payments: ReservaPaymentEvent[] };
+      const { reservation: data, payments: movements, serviceDueAt: dueAt } = await response.json() as {
+        reservation: Reservation; payments: ReservaPaymentEvent[]; serviceDueAt: number | null;
+      };
       setReserva(data);
+      setServiceDueAt(dueAt);
       if (syncStatus) setStatus(null);
       if (syncOperations) setOperationDraft(operationDraftFrom(data));
       setAttachments(data.attachments ?? []);
@@ -301,14 +298,21 @@ export default function ReservaDetailPage() {
       return data;
     } catch (e) {
       console.error(e);
-      toast.error('No pudimos cargar la venta');
+      if (!background) toast.error('No pudimos cargar la venta');
     } finally {
       if (withSkeleton) setLoading(false);
-      setPaymentsLoading(false);
+      if (!background) setPaymentsLoading(false);
     }
   }, [params.id, router, user]);
 
   useEffect(() => { load(true, true, true); }, [load]);
+  useEffect(() => {
+    if (serviceDueAt === null || busy || savingChanges) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && Date.now() >= serviceDueAt) void load(false, false, false, true);
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [serviceDueAt, busy, savingChanges, load]);
 
   // Catálogo de adicionales de esta + todas las excursiones (edición de la
   // venta: permite sumar un adicional creado para otro paquete).
@@ -472,7 +476,8 @@ export default function ReservaDetailPage() {
     JSON.stringify(customerPassengers) !== JSON.stringify(originalPassengers)
   );
   const statusDirty = status !== null;
-  const operationDirty = JSON.stringify(operationDraft) !== JSON.stringify(operationDraftFrom(reserva));
+  const savedOperations = operationDraftFrom(reserva);
+  const operationDirty = JSON.stringify({ ...operationDraft, serviceExecuted: savedOperations.serviceExecuted }) !== JSON.stringify(savedOperations);
   const referralCodeDraft = manualCode.trim() || pickedCode.trim();
   const referralDirty = referralReady && (vendorId !== String(reserva.referredBy?.vendorId ?? '') || referralCodeDraft !== String(reserva.referredBy?.code ?? ''));
   const currentExtras = Array.isArray(reserva.selectedExtras) ? reserva.selectedExtras as Array<Record<string, unknown>> : [];
@@ -717,7 +722,8 @@ export default function ReservaDetailPage() {
             </div>
             <div className="admin-sale-header-summary">
               <div className="admin-sale-statuses">
-                <Badge variant={commercialBadge[currentBusinessStatus]}>{reservationStatusLabels[currentBusinessStatus]}</Badge>
+                 <ReservationStatusBadge status={currentBusinessStatus} />
+                 {serviceExecuted && <ReservationStatusBadge status="realized" />}
                 <Badge variant={financeBadge(finance)}>{financeStatusLabel(finance)}</Badge>
               </div>
               <div><p className="admin-sale-overline">Total de la venta</p><p className="admin-sale-total">{formatAmount(finance.billedTotal, finance.currency)}</p></div>
@@ -1047,15 +1053,22 @@ export default function ReservaDetailPage() {
             {/* Columna lateral */}
             <aside className="admin-sale-side">
               <Card>
-                <div className="flex items-start justify-between gap-3"><div><h2 className="text-base font-semibold text-slate-900">Estado de la reserva</h2><p className="mt-1 text-xs text-slate-500">Se actualiza a partir de los cobros acreditados.</p></div><Badge variant={commercialBadge[currentBusinessStatus]}>{reservationStatusLabels[currentBusinessStatus]}</Badge></div>
-                <div className="mt-4 space-y-2.5">
-                  <p className="text-xs text-slate-500">{statusDirty ? status === 'cancelled' ? 'Cancelación pendiente de guardar' : 'Servicio realizado pendiente de guardar' : serviceExecuted ? 'Servicio realizado' : 'Servicio pendiente'}</p>
-                  <label className="block space-y-1"><span className="text-xs font-medium text-slate-600">Nota del cambio (opcional)</span><Textarea value={statusNote} onChange={(e) => setStatusNote(e.target.value)} placeholder={status ? 'Agregá contexto para el equipo' : 'Elegí una acción para agregar una nota'} rows={2} disabled={savingChanges || !status} /></label>
+                 <div className="flex items-start justify-between gap-3"><div><h2 className="text-base font-semibold text-slate-900">Estado de la reserva</h2><p className="mt-1 text-xs text-slate-500">Se actualiza a partir de los cobros acreditados.</p></div><ReservationStatusBadge status={currentBusinessStatus} /></div>
+                 <div className="mt-4 space-y-2.5">
+                   {serviceExecuted && <div className="flex flex-wrap items-center gap-2"><span>Servicio</span><ReservationStatusBadge status="realized" />{reserva.serviceExecutedAt && <span className="text-xs text-slate-500">{formatDateTime(reserva.serviceExecutedAt)}</span>}</div>}
+                   {!serviceExecuted && reserva.status !== 'cancelled' && <p className="text-xs text-slate-500">
+                     {serviceDueAt === null
+                       ? 'Servicio pendiente, sin marcado automático programado.'
+                       : `Servicio pendiente. Marcado automático a partir del ${formatDateTime(serviceDueAt)}.`}
+                   </p>}
+                   {statusDirty && <>
+                     <p className="text-xs text-slate-500">Cancelación pendiente de guardar</p>
+                     <label className="block space-y-1"><span className="text-xs font-medium text-slate-600">Nota de cancelación (opcional)</span><Textarea value={statusNote} onChange={(e) => setStatusNote(e.target.value)} placeholder="Agregá contexto para el equipo" rows={2} disabled={savingChanges} /></label>
+                   </>}
                   <div className="flex gap-2">
                     {reserva.status !== 'cancelled' && (
                       <Button size="sm" variant="outline" className="text-rose-600 hover:text-rose-700" disabled={busy || savingChanges} onClick={() => setConfirmCancel(true)}>Marcar como cancelada</Button>
                     )}
-                    {['reserved', 'completed'].includes(reserva.status) && !serviceExecuted && <Button size="sm" variant="outline" disabled={busy || savingChanges} onClick={() => { setStatus('completed'); setStatusNote('Servicio realizado'); }}>Registrar servicio realizado</Button>}
                     {reserva.status !== 'cancelled' && !reserva.complimentary && finance.billedTotal === 0 && finance.totalPaid === 0 && finance.pendingAmount === 0 && <Button size="sm" variant="outline" disabled={busy || savingChanges || hasUnsavedChanges} onClick={async () => {
                       const token = await authed();
                       if (!token) return;
@@ -1075,14 +1088,16 @@ export default function ReservaDetailPage() {
                 <div className="mt-4 border-t border-slate-100 pt-3">
                   <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Historial de estado</p>
                   <ol className="mt-2 space-y-2.5 border-l border-slate-200 pl-3">
-                    {(reserva.statusHistory ?? []).slice().sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt)).slice(0, 6).map((h, i) => (
-                      <li key={i} className="relative text-xs">
-                        <span className={`absolute -left-[17px] top-1 h-2 w-2 rounded-full ring-2 ring-white ${h.status === 'completed' ? 'bg-emerald-500' : h.status === 'cancelled' ? 'bg-rose-500' : h.status === 'reserved' ? 'bg-blue-500' : 'bg-slate-300'}`} />
-                         <p className="font-medium text-slate-700">{h.status === 'completed' ? 'Servicio realizado' : h.status === 'cancelled' ? 'Cancelada' : 'Reserva activa'}</p>
+                     {(reserva.statusHistory ?? []).slice().sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt)).slice(0, 6).map((h, i) => {
+                       const executedEvent = h.event === 'service_executed' ||
+                         (h.status === 'completed' && (h.actor === 'admin' || reserva.createdByAdmin !== false));
+                       return <li key={i} className="relative text-xs">
+                         <span className={`absolute -left-[17px] top-1 h-2 w-2 rounded-full ring-2 ring-white ${executedEvent ? 'bg-emerald-600' : h.status === 'cancelled' ? 'bg-red-600' : h.status === 'completed' ? 'bg-lime-600' : 'bg-orange-500'}`} />
+                         <p className="font-medium text-slate-700">{executedEvent ? 'Servicio realizado' : h.status === 'cancelled' ? 'Cancelada' : 'Reserva activa'}</p>
                         <p className="text-slate-400">{formatDateTime(h.createdAt)}</p>
                         {h.note && <p className="mt-0.5 text-slate-600">{h.note}</p>}
-                      </li>
-                    ))}
+                       </li>;
+                     })}
                     {!(reserva.statusHistory ?? []).length && <p className="text-xs text-slate-400">Todavía no hay cambios de estado registrados.</p>}
                   </ol>
                 </div>
@@ -1098,7 +1113,7 @@ export default function ReservaDetailPage() {
                     <div><p className="font-medium text-slate-700">Confirmación</p><p className="text-xs text-slate-400">{emailLabel(String(venta?.customerConfirmationEmailStatus ?? 'not_sent'))}</p></div>
                   </li>
                   <li className="flex items-center justify-between gap-2">
-                    <div><p className="font-medium text-slate-700">Voucher 48 hs</p><p className="text-xs text-slate-400">{voucherLabel(String(venta?.voucherStatus ?? 'not_generated'))}{reserva.voucherSentAt ? ` · ${formatDateTime(reserva.voucherSentAt)}` : reserva.voucherScheduledAt ? ` · prog. ${formatDateTime(reserva.voucherScheduledAt)}` : ''}</p></div>
+                    <div><p className="font-medium text-slate-700">Voucher de la excursión</p><p className="text-xs text-slate-400">{voucherLabel(String(venta?.voucherStatus ?? 'not_generated'))}{reserva.voucherSentAt ? ` · ${formatDateTime(reserva.voucherSentAt)}` : reserva.voucherScheduledAt ? ` · prog. ${formatDateTime(reserva.voucherScheduledAt)}` : ''}</p></div>
                   </li>
                   <li className="flex items-center justify-between gap-2">
                     <div><p className="font-medium text-slate-700">Aviso interno</p><p className="text-xs text-slate-400">{emailLabel(String(venta?.adminEmailStatus ?? 'not_sent'))}</p></div>

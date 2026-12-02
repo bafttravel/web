@@ -1,6 +1,6 @@
 import { CONTACT_INFO, RESERVATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
 import { reservationMessageHtml, reservationMessageText, type ReservationMessage } from './reservation-message.ts';
-import { reminderHtml, reminderText } from './voucher-reminder.ts';
+import { buildVoucherEmail } from './voucher-reminder.ts';
 
 type ReservaEmailData = {
   pickupAddress?: string;
@@ -92,12 +92,6 @@ export function buildAdminNuevaReservaText(data: ReservaEmailData) {
   return reservationMessageText(adminMessage(data));
 }
 
-const reminderBrand = { name: SITE_NAME, email: RESERVATIONS_EMAIL, whatsapp: CONTACT_INFO.whatsapp };
-
-export function buildClienteVoucher48hsHtml(data: ReservaEmailData) {
-  return reminderHtml(data, reminderBrand);
-}
-
-export function buildClienteVoucher48hsText(data: ReservaEmailData) {
-  return reminderText(data, reminderBrand);
+export function buildClienteVoucherEmail(data: ReservaEmailData) {
+  return buildVoucherEmail(data, { name: SITE_NAME, email: RESERVATIONS_EMAIL, whatsapp: CONTACT_INFO.whatsapp });
 }

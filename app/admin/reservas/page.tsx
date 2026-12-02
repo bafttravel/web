@@ -28,7 +28,8 @@ import {
   buildVentaStatuses,
   paymentMethodLabel,
 } from '@/lib/sales/status';
-import { reservationStatusLabels } from '@/lib/reservas/business-status';
+import { reservationServiceExecuted } from '@/lib/reservas/business-status';
+import ReservationStatusBadge, { reservationDisplayStatusLabels, type ReservationDisplayStatus } from '@/components/admin/ReservationStatusBadge';
 
 import ProtectedRoute from '@/components/admin/ProtectedRoute';
 import AdminLayout from '@/components/admin/AdminLayout';
@@ -99,17 +100,7 @@ function getUnitAmountFromReservation(r: Reservation): number | null {
   return null;
 }
 
-const statusBadgeVariant: Record<
-  Reservation['status'],
-  'default' | 'outline' | 'secondary' | 'destructive'
-> = {
-  completed: 'default',
-  reserved: 'secondary',
-  pending: 'outline',
-  cancelled: 'destructive',
-};
-
-const statusOptions = (Object.keys(reservationStatusLabels) as Reservation['status'][]).map((value) => ({ value, label: reservationStatusLabels[value] }));
+const statusOptions = Object.entries(reservationDisplayStatusLabels) as Array<[ReservationDisplayStatus, string]>;
 
 const paymentOptions = [
   { label: 'Todas', value: 'all' },
@@ -128,7 +119,7 @@ type SaleRow =
       kind: 'reservation';
       id: string;
       sortAt: number;
-      filterStatus: Reservation['status'];
+      filterStatus: ReservationDisplayStatus;
       packageId: string;
       date: string;
       paymentMethod: 'mercadopago' | 'admin';
@@ -178,13 +169,6 @@ function getOrderCommercialStatusLabel(order: Order): string {
   }
 }
 
-function getOrderStatusBadgeVariant(order: Order): 'default' | 'outline' | 'secondary' | 'destructive' {
-  if (order.status === 'paid') return 'default';
-  if (order.status === 'needs_review') return 'secondary';
-  if (order.status === 'failed' || order.status === 'cancelled' || order.status === 'expired') return 'destructive';
-  return 'outline';
-}
-
 export default function ReservasPage() {
   const { user } = useAuth();
 
@@ -197,7 +181,7 @@ export default function ReservasPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterPackageId, setFilterPackageId] = useState<string>('all');
   const [filterDate, setFilterDate] = useState('');
-  const [statusFilters, setStatusFilters] = useState<Reservation['status'][]>(['reserved', 'completed', 'pending']);
+  const [statusFilters, setStatusFilters] = useState<ReservationDisplayStatus[]>(['reserved', 'completed', 'pending', 'realized']);
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<(typeof paymentOptions)[number]['value']>('all');
 
   const [currentPage, setCurrentPage] = useState(1);
@@ -243,6 +227,11 @@ export default function ReservasPage() {
   useEffect(() => {
     if (!user) return;
     fetchData();
+    const refreshOnReturn = () => {
+      if (document.visibilityState === 'visible') void fetchData({ keepLoading: true });
+    };
+    document.addEventListener('visibilitychange', refreshOnReturn);
+    return () => document.removeEventListener('visibilitychange', refreshOnReturn);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user]);
 
@@ -256,7 +245,9 @@ export default function ReservasPage() {
       kind: 'reservation',
       id: reservation.id,
       sortAt: toTimestampMs(reservation.createdAt),
-      filterStatus: reservation.businessStatus ?? reservation.status,
+      filterStatus: reservation.status !== 'cancelled' && reservationServiceExecuted(reservation)
+        ? 'realized'
+        : reservation.businessStatus ?? reservation.status,
       packageId: reservation.packageId || reservation.experienceId || '',
       date: reservation.date,
       paymentMethod: reservation.createdByAdmin ? 'admin' : (reservation.paymentMethod ?? 'mercadopago'),
@@ -376,7 +367,7 @@ export default function ReservasPage() {
     [todaySales]
   );
 
-  const toggleStatus = (status: Reservation['status']) => {
+  const toggleStatus = (status: ReservationDisplayStatus) => {
     setStatusFilters((prev) => (prev.includes(status) ? prev.filter((s) => s !== status) : [...prev, status]));
   };
 
@@ -438,7 +429,10 @@ export default function ReservasPage() {
         prev.map((r) => {
           if (r.id !== payload.reservationId) return r;
           const next: Reservation = { ...r };
-          if (payload.status) next.status = payload.status;
+           if (payload.status) {
+             next.status = payload.status;
+             next.businessStatus = payload.status;
+           }
           return next;
         })
       );
@@ -840,16 +834,17 @@ export default function ReservasPage() {
               />
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              {statusOptions.map((opt) => (
+            <div className="admin-reservation-filters flex flex-wrap gap-2">
+              {statusOptions.map(([value, label]) => (
                 <Button
-                  key={opt.value}
-                  variant={statusFilters.includes(opt.value) ? 'secondary' : 'outline'}
+                  key={value}
+                  variant="outline"
+                  aria-pressed={statusFilters.includes(value)}
                   size="sm"
                   className="text-xs rounded-full"
-                  onClick={() => toggleStatus(opt.value)}
+                  onClick={() => toggleStatus(value)}
                 >
-                  {opt.label}
+                  {label}
                 </Button>
               ))}
 
@@ -858,7 +853,8 @@ export default function ReservasPage() {
               {paymentOptions.map((opt) => (
                 <Button
                   key={opt.value}
-                  variant={paymentMethodFilter === opt.value ? 'secondary' : 'outline'}
+                  variant="outline"
+                  aria-pressed={paymentMethodFilter === opt.value}
                   size="sm"
                   className="text-xs rounded-full"
                   onClick={() => setPaymentMethodFilter(opt.value)}
@@ -942,9 +938,12 @@ export default function ReservasPage() {
                                 <Badge variant="outline" className="text-[11px]">
                                   {paymentMethodLabel('mercadopago')}
                                 </Badge>
-                                <Badge variant="outline" className="text-[11px]">
-                                  Orden
-                                </Badge>
+                                 <Badge variant="outline" className="text-[11px]">
+                                   Orden
+                                 </Badge>
+                                 <Badge variant="outline" className="admin-reservation-status" data-reservation-status={sale.filterStatus}>
+                                   {getOrderCommercialStatusLabel(order)}
+                                 </Badge>
                                 <span className="text-[11px] text-gray-400 font-mono">{order.id}</span>
                               </div>
                             </div>
@@ -1038,9 +1037,8 @@ export default function ReservasPage() {
                               <Badge variant={paymentVariant} className="text-[11px]">
                                 {paymentLabel}
                               </Badge>
-                              <Badge variant="outline" className="text-[11px]">
-                                 {reservationStatusLabels[sale.filterStatus]}
-                              </Badge>
+                               <ReservationStatusBadge status={r.businessStatus ?? r.status} />
+                               {reservationServiceExecuted(r) && <ReservationStatusBadge status="realized" />}
                                <Badge variant="outline" className="text-[11px]">{r.referredBy?.vendorName || 'BAFT'}</Badge>
                               <span className="text-[11px] text-gray-400 font-mono">
                                 {(r as any).reservationCode ? String((r as any).reservationCode) : r.id}

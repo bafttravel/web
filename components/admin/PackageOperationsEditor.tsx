@@ -6,12 +6,32 @@ import type { PackageOperationsFormValue } from '@/lib/operations/schemas';
 import CommissionRuleEditor from './CommissionRuleEditor';
 import AdminCatalogSelect from './AdminCatalogSelect';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import AdminTimePicker from './AdminTimePicker';
+import { MAX_SERVICE_COMPLETION_DELAY_HOURS } from '@/lib/reservas/service-completion';
 
 export default function PackageOperationsEditor({ value, onChange }: { value: PackageOperationsFormValue; onChange: (value: PackageOperationsFormValue) => void }) {
   const [parties, setParties] = useState<Counterparty[]>([]);
   const [error, setError] = useState('');
   useEffect(() => { operationsFetch<{ counterparties: Counterparty[] }>('/api/admin/counterparties').then((d) => setParties(d.counterparties)).catch((e) => setError(e.message)); }, []);
   return <section className="space-y-5 rounded-xl border bg-white p-5">
+    <div className="space-y-3 border-b pb-5">
+      <h2 className="text-lg font-semibold">Servicio realizado automáticamente</h2>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="space-y-1">
+          <label htmlFor="package-service-start-time" className="text-sm font-medium">Hora de inicio de la excursión</label>
+          <AdminTimePicker id="package-service-start-time" label="Hora de inicio de la excursión" appearance="field"
+            value={value.serviceStartTime} onValueChange={(serviceStartTime) => onChange({ ...value, serviceStartTime })} />
+        </div>
+        <label className="space-y-1 text-sm font-medium">
+          Horas después del inicio
+          <Input type="number" min={0} max={MAX_SERVICE_COMPLETION_DELAY_HOURS} step={1} required
+            value={Number.isNaN(value.serviceCompletionDelayHours) ? '' : value.serviceCompletionDelayHours}
+            onChange={(event) => onChange({ ...value, serviceCompletionDelayHours: event.currentTarget.valueAsNumber })} />
+        </label>
+      </div>
+      <p className="text-sm text-gray-500">Por defecto, el servicio se marca 3 horas después del inicio. Cargá la hora de la excursión, que puede ser distinta del horario de retiro.</p>
+    </div>
     <h2 className="text-lg font-semibold">Comisiones de hoteles y costos de proveedores</h2>
     <p className="text-sm text-gray-500">Estos cambios se aplican a nuevas reservas, no a las existentes. Los servicios adicionales no generan comisión.</p>
     {error && <p role="alert" className="text-red-700">{error}</p>}

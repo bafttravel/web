@@ -70,6 +70,7 @@ export type BusinessReservation = {
   passengerDetails?: Array<{ firstName: string; lastName: string; birthDate?: string; nationality?: string; diet?: string }>;
   referredBy?: { vendorId: string; vendorName: string; commissionAmount: number; commissionCurrency: string };
   operations?: ReservationOperations;
+  serviceExecutedAt?: unknown;
   createdByAdmin?: boolean;
   statusHistory?: Array<{ status?: unknown; actor?: unknown }>;
 };

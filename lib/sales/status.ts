@@ -213,13 +213,13 @@ export function formatReservationPublicState(reservation: Reservation): {
       return {
         tone: 'success',
         title: 'Compra confirmada',
-        description: 'La compra está confirmada. Te enviaremos el voucher/recordatorio 48 hs antes de la salida.',
+        description: 'Tu compra está confirmada. Recibirás por correo el voucher de tu excursión.',
       };
     }
     return {
       tone: 'success',
       title: 'Compra confirmada',
-      description: 'El pago fue aprobado. Estamos enviando la confirmación y programando el voucher/recordatorio.',
+      description: 'El pago fue aprobado. Recibirás por correo la confirmación y el voucher de tu excursión.',
     };
   }
 

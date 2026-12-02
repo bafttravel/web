@@ -1,4 +1,5 @@
 import type { PackageOperationsFormValue } from './schemas';
+import { DEFAULT_SERVICE_COMPLETION_DELAY_HOURS } from '../reservas/service-completion.ts';
 
 export type MoneyCurrency = 'ARS' | 'USD' | 'BRL' | 'EUR';
 /** Amounts are integer minor units everywhere except editable rate values. */
@@ -29,6 +30,8 @@ export type Counterparty = {
   commissions: HotelCommissions;
 };
 export type PackageOperations = {
+  serviceStartTime?: string;
+  serviceCompletionDelayHours?: number;
   hotels: Array<{ hotelId: string; cash: CommissionRule | null; deposit?: CommissionRule | null; creditCard?: CommissionRule | null; bank?: CommissionRule | null }>;
   providers: Array<{ providerId: string; rule: CommissionRule }>;
   costsComplete: boolean;
@@ -89,7 +92,10 @@ export type LedgerEntry = {
   reversalOf: string;
 };
 export const EMPTY_RULE: CommissionRule = { type: 'percent', value: 0, currency: 'ARS' };
-export const EMPTY_PACKAGE_OPERATIONS: PackageOperationsFormValue = { hotels: [], providers: [], costsComplete: false };
+export const EMPTY_PACKAGE_OPERATIONS: PackageOperationsFormValue = {
+  hotels: [], providers: [], costsComplete: false,
+  serviceStartTime: '', serviceCompletionDelayHours: DEFAULT_SERVICE_COMPLETION_DELAY_HOURS,
+};
 export const EMPTY_RESERVATION_OPERATIONS: ReservationOperationsInput = {
   serviceExecuted: false,
   channel: 'front',

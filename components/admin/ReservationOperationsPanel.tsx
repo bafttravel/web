@@ -6,8 +6,8 @@ import type { CommissionPaymentMethod, ReservationOperationsInput } from '@/lib/
 import { operationsDownload } from '@/lib/operations/client';
 import ReservationOperationsFields from './ReservationOperationsFields';
 import { Button } from '@/components/ui/button';
-import { adminDateLabel } from '@/lib/admin/dates';
 import { voucherFilename } from '@/lib/vouchers/model';
+import { reservationWhatsAppUrl } from '@/lib/reservas/whatsapp-message';
 import { salesChannelLabel } from '@/lib/admin/sales-channels';
 import { FileDown, Pencil } from 'lucide-react';
 import { SiWhatsapp } from 'react-icons/si';
@@ -28,25 +28,25 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
     onCancel();
     setEditing(false);
   };
-  const voucherText = () => {
-    const op = reservation.operations;
-    const code = String((reservation as unknown as Record<string, unknown>).reservationCode ?? reservation.id);
-    return [`BAFT — Voucher ${code}`, `Estado: ${{ pending: 'Pendiente', reserved: 'Reservada', completed: 'Completada', cancelled: 'Cancelada' }[reservation.status]}`, `Excursión: ${reservation.packageTitle ?? reservation.experienceTitle}`, `Fecha: ${reservation.date === 'sin-fecha' ? 'A coordinar' : adminDateLabel(reservation.date)}`, `Titular: ${reservation.customerName}`, `Pasajeros: ${reservation.people}`, `Retiro: ${[op?.pickupHotelName, op?.pickupAddress].filter(Boolean).join(' — ') || 'A confirmar'}`, `Horario: ${op?.pickupTime || 'A confirmar'}`, ...(op?.notes ? [`Indicaciones: ${op.notes}`] : []), `Consultar reserva: ${window.location.origin}/consultar-reserva?code=${encodeURIComponent(code)}`].join('\n');
-  };
   const download = async () => {
     setDownloading(true);
     try {
       const blob = await downloadPdf(`/api/admin/reservas/${encodeURIComponent(reservation.id)}/voucher`);
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a'); link.href = url;
-      link.download = voucherFilename(String((reservation as unknown as Record<string, unknown>).reservationCode || 'Sin código'));
+      link.download = voucherFilename(String(reservation.reservationCode || 'Sin código'));
       document.body.appendChild(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) { toast.error(error instanceof Error ? error.message : 'No se pudo generar el PDF'); }
     finally { setDownloading(false); }
   };
   return <section className="admin-sale-card admin-sale-operations">
-    <header className="admin-sale-section-heading"><div><h2>Operación y retiro</h2><p>Quién vendió, cómo se coordina el retiro y las indicaciones para el equipo.</p></div><div className="admin-sale-section-actions"><Button type="button" size="sm" variant="outline" aria-label="Descargar voucher PDF" disabled={downloading} onClick={() => void download()}><FileDown className="h-4 w-4" />{downloading ? 'Generando PDF…' : 'Voucher PDF'}</Button><Button type="button" size="sm" variant="outline" aria-label="Compartir voucher por WhatsApp" className="admin-sale-whatsapp" onClick={() => window.open(`https://wa.me/?text=${encodeURIComponent(voucherText())}`, '_blank', 'noopener,noreferrer')}><SiWhatsapp aria-hidden="true" />WhatsApp</Button><Button type="button" size="sm" variant={editing ? 'outline' : 'default'} disabled={disabled} onClick={() => editing ? cancelEditing() : setEditing(true)}>{editing ? 'Cancelar edición' : <><Pencil className="h-4 w-4" />Editar operación</>}</Button></div></header>
+    <header className="admin-sale-section-heading"><div><h2>Operación y retiro</h2><p>Quién vendió, cómo se coordina el retiro y las indicaciones para el equipo.</p></div><div className="admin-sale-section-actions">
+      <Button type="button" size="sm" variant="outline" aria-label="Descargar voucher PDF" disabled={downloading} onClick={() => void download()}><FileDown className="h-4 w-4" />{downloading ? 'Generando PDF…' : 'Voucher PDF'}</Button>
+      <Button type="button" size="sm" variant="outline" aria-label="Compartir voucher por WhatsApp" className="admin-sale-whatsapp"
+        onClick={() => window.open(reservationWhatsAppUrl(reservation, window.location.origin), '_blank', 'noopener,noreferrer')}><SiWhatsapp aria-hidden="true" />WhatsApp</Button>
+      <Button type="button" size="sm" variant={editing ? 'outline' : 'default'} disabled={disabled} onClick={() => editing ? cancelEditing() : setEditing(true)}>{editing ? 'Cancelar edición' : <><Pencil className="h-4 w-4" />Editar operación</>}</Button>
+    </div></header>
     <div className="grid gap-3 rounded-xl bg-slate-50 p-3 text-sm sm:grid-cols-2">
       <p>Venta realizada por: <strong>{reservation.operations?.sellerHotelId ? reservation.operations.sellerHotelName || 'Hotel vendedor' : 'BAFT · venta directa'}</strong></p>
       <p>Canal: <strong>{salesChannelLabel(reservation.operations?.channel ?? '')}</strong></p>

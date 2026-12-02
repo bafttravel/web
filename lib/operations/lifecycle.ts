@@ -2,7 +2,7 @@ import { Timestamp } from 'firebase-admin/firestore';
 import { adminDb } from '@/lib/firebaseAdmin';
 import { snapshotOperations } from './server';
 import { EMPTY_RESERVATION_OPERATIONS, type PackageOperations } from './types';
-import { buildAdminNuevaReservaHtml, buildAdminNuevaReservaText, buildClienteCompraConfirmadaHtml, buildClienteCompraConfirmadaText, buildClienteVoucher48hsHtml, buildClienteVoucher48hsText } from '@/lib/emails/reserva-confirmada';
+import { buildAdminNuevaReservaHtml, buildAdminNuevaReservaText, buildClienteCompraConfirmadaHtml, buildClienteCompraConfirmadaText, buildClienteVoucherEmail } from '@/lib/emails/reserva-confirmada';
 import { getFromEmail } from '@/lib/resend';
 import { INTERNAL_NOTIFICATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
 import { calculateVoucherReminderSchedule } from '@/lib/vouchers/schedule';
@@ -43,7 +43,7 @@ export async function prepareReservationOperations(reservationId: string, queueC
       data.confirmationBusinessStatus && data.confirmationBusinessStatus !== 'completed' &&
       data.emailDelivery?.customerConfirmation?.status === 'sent';
     if (!data.emailDelivery?.customerConfirmation?.jobId || nowConfirmed) jobs.push({ id: `${reservationId}_cliente_confirmacion_compra${emailVersion}${nowConfirmed ? '_pagada' : ''}`, type: 'cliente_confirmacion_compra', to: data.customerEmail, subject: `Estado de tu reserva: ${title}`, html: buildClienteCompraConfirmadaHtml(emailData), text: buildClienteCompraConfirmadaText(emailData), nextAttemptAt: now, path: 'customerConfirmation' });
-    if (businessStatus === 'completed' && !reservationServiceExecuted({ status: data.status, createdByAdmin: data.createdByAdmin, operations, statusHistory: data.statusHistory })) {
+    if (businessStatus === 'completed' && !reservationServiceExecuted({ status: data.status, createdByAdmin: data.createdByAdmin, serviceExecutedAt: data.serviceExecutedAt, operations, statusHistory: data.statusHistory })) {
       const schedule = calculateVoucherReminderSchedule({
         date: data.date,
         departureTime: operations.pickupTime || data.departureTime,
@@ -56,7 +56,11 @@ export async function prepareReservationOperations(reservationId: string, queueC
         const replacement = previous?.status === 'sent' && previous.scheduledDepartureAtMs !== schedule.departureAtMs;
         const jobId = replacement ? `${reservationId}_cliente_voucher_48hs${emailVersion}_${schedule.departureAtMs}`
           : previousId || `${reservationId}_cliente_voucher_48hs${emailVersion}`;
-        jobs.push({ id: jobId, type: 'cliente_voucher_48hs', to: data.customerEmail, subject: `Voucher de salida: ${title}`, html: buildClienteVoucher48hsHtml(emailData), text: buildClienteVoucher48hsText(emailData), nextAttemptAt: Timestamp.fromMillis(schedule.nextAttemptAtMs), path: 'customerVoucher' });
+        jobs.push({
+          id: jobId, type: 'cliente_voucher_48hs', to: data.customerEmail,
+          ...buildClienteVoucherEmail(emailData),
+          nextAttemptAt: Timestamp.fromMillis(schedule.nextAttemptAtMs), path: 'customerVoucher',
+        });
       }
     }
   }
@@ -71,7 +75,7 @@ export async function prepareReservationOperations(reservationId: string, queueC
       if (j.type.startsWith('cliente_') && (currentData.customerEmail !== j.to ||
           currentData.statusLinkVersion !== data.statusLinkVersion || currentData.financeVersion !== data.financeVersion)) return;
       if (j.type === 'cliente_voucher_48hs' && reservationServiceExecuted({ status: currentData.status,
-        createdByAdmin: currentData.createdByAdmin, operations: currentData.operations, statusHistory: currentData.statusHistory })) return;
+        createdByAdmin: currentData.createdByAdmin, serviceExecutedAt: currentData.serviceExecutedAt, operations: currentData.operations, statusHistory: currentData.statusHistory })) return;
       const voucherSchedule = j.type === 'cliente_voucher_48hs'
         ? calculateVoucherReminderSchedule({
             date: currentData.date,

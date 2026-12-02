@@ -6,30 +6,27 @@ type ReminderData = {
   reservationCode?: string; lookupUrl?: string;
 };
 type Brand = { name: string; email: string; whatsapp: string };
-function reminderMessage(data: ReminderData, brand: Brand): ReservationMessage {
-  return {
+export function buildVoucherEmail(data: ReminderData, brand: Brand) {
+  const message: ReservationMessage = {
     brand: brand.name,
-    title: 'Tu voucher',
+    title: 'Voucher de tu excursión',
     intro: [
       data.customerName ? `Hola, ${data.customerName}.` : 'Hola,',
-      'Te adjuntamos el voucher de tu próxima excursión.',
+      'Adjuntamos el voucher de tu excursión con los datos de la reserva.',
     ],
     details: [
       data.experienceTitle,
       `Salida: ${data.dateFormatted}`,
       `Horario: ${data.pickupTime || 'A confirmar'}`,
-      `Retiro: ${[data.pickupHotel, data.pickupAddress].filter(Boolean).join(' — ') || 'A confirmar'}`,
+      `Punto de encuentro: ${[data.pickupHotel, data.pickupAddress].filter(Boolean).join(' — ') || 'A confirmar'}`,
       ...(data.reservationCode ? [`Reserva: ${data.reservationCode}`] : []),
     ],
     action: data.lookupUrl ? { label: 'Ver mi reserva', url: data.lookupUrl } : undefined,
     support: brand,
   };
-}
-
-export function reminderText(data: ReminderData, brand: Brand) {
-  return reservationMessageText(reminderMessage(data, brand));
-}
-
-export function reminderHtml(data: ReminderData, brand: Brand) {
-  return reservationMessageHtml(reminderMessage(data, brand));
+  return {
+    subject: `${message.title}: ${data.experienceTitle}`,
+    html: reservationMessageHtml(message),
+    text: reservationMessageText(message),
+  };
 }
