@@ -40,13 +40,16 @@ test('reservation PDF download uses the shared attachment renderer and a minimal
   expect(whatsappUrl.pathname).toBe('/12025550142');
   const whatsappMessage = whatsappUrl.searchParams.get('text');
   expect(whatsappMessage).toContain('Gracias por elegirnos para disfrutar de *Discovery C/T*');
-  expect(whatsappMessage).toContain('📍 *Punto de encuentro:* Hostería de Prueba — Avenida del Lago 100');
+  expect(whatsappMessage).toContain('*Punto de encuentro:* Hostería de Prueba — Avenida del Lago 100');
+  expect(whatsappMessage).toContain('*Horario de salida:* 08:00\n*Horario de encuentro:* 07:30');
+  expect(whatsappMessage).toContain('*Adicionales incluidos:*\n- Navegación (por pasajero)\n- Lunch (por reserva)');
   expect(whatsappMessage).toContain('/consultar-reserva?code=DEMO-5806');
   expect(whatsappMessage).not.toMatch(/Habitación|LEGACY-ROOM-SECRET/);
   const mail = page.frameLocator('iframe[title="Email de recordatorio con datos de prueba"]');
   await expect(mail.getByText('Hola, María de Prueba.', { exact: true })).toBeVisible();
   await expect(mail.getByText('Adjuntamos el voucher de tu excursión con los datos de la reserva.')).toBeVisible();
-  await expect(mail.getByText(/Horario:\s*07:30/)).toBeVisible();
+  await expect(mail.getByText(/Horario de encuentro:\s*07:30/)).toBeVisible();
+  await expect(mail.getByText(/Navegación \(por pasajero\).*Lunch \(por reserva\)/)).toBeVisible();
   const downloadEvent = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Descargar voucher PDF', exact: true }).click();
   const download = await downloadEvent;

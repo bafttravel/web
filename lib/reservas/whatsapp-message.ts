@@ -31,31 +31,24 @@ export function reservationWhatsAppRecipient({ customerPhone, customerCountry }:
   return /^(?:11|[23]\d)\d{8}$/.test(withoutLocalMobilePrefix) ? `549${withoutLocalMobilePrefix}` : '';
 }
 
-export function reservationWhatsAppUrl(reservation: VoucherSource & ReservationContact & {
-  customerHotel?: string;
-  pickupPoint?: string;
-  pickupPointTime?: string;
-}, siteOrigin: string) {
-  const details = voucherData({
-    ...reservation,
-    operations: {
-      pickupHotelName: reservation.operations?.pickupHotelName || reservation.customerHotel,
-      pickupAddress: reservation.operations?.pickupAddress || reservation.pickupPoint,
-      pickupTime: reservation.operations?.pickupTime || reservation.pickupPointTime,
-    },
-  });
+export function reservationWhatsAppUrl(reservation: VoucherSource & ReservationContact, siteOrigin: string) {
+  const details = voucherData(reservation);
   const lookup = new URL('/consultar-reserva', siteOrigin);
   const hasCode = details.code !== 'Sin código';
   if (hasCode) lookup.searchParams.set('code', details.code);
   const message = [
-    details.customer === 'Sin informar' ? '¡Hola! 👋' : `¡Hola, ${details.customer}! 👋`,
+    details.customer === 'Sin informar' ? '¡Hola!' : `¡Hola, ${details.customer}!`,
     '',
     `Gracias por elegirnos para disfrutar de *${details.service}*. Acá tenés los datos de tu salida:`,
     '',
-    `📅 *Fecha:* ${details.date}`,
-    `🕒 *Horario de encuentro:* ${details.time}`,
-    `📍 *Punto de encuentro:* ${details.pickup}`,
-    ...(hasCode ? [`🎟️ *Código de reserva:* ${details.code}`] : []),
+    `*Fecha:* ${details.date}`,
+    ...(details.departureTime ? [`*Horario de salida:* ${details.departureTime}`] : []),
+    `*Horario de encuentro:* ${details.pickupTime || 'A confirmar'}`,
+    `*Punto de encuentro:* ${details.pickup}`,
+    ...(details.people !== 'Sin informar' ? [`*Pasajeros:* ${details.people}`] : []),
+    ...(details.seats.length ? [`*Butacas:* ${details.seats.join(', ')}`] : []),
+    ...(hasCode ? [`*Código de reserva:* ${details.code}`] : []),
+    ...(details.extras.length ? ['', '*Adicionales incluidos:*', ...details.extras.map((extra) => `- ${extra}`)] : []),
     '',
     `Podés consultar tu reserva en este enlace: ${lookup}`,
     '',

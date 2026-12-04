@@ -2,7 +2,8 @@ import { reservationMessageHtml, reservationMessageText, type ReservationMessage
 
 type ReminderData = {
   customerName: string; experienceTitle: string; dateFormatted: string;
-  pickupTime?: string; pickupHotel?: string; pickupAddress?: string;
+  departureTime?: string; pickupTime?: string; pickupHotel?: string; pickupAddress?: string;
+  people?: string; seatsLabel?: string; extras?: string[];
   reservationCode?: string; lookupUrl?: string;
 };
 type Brand = { name: string; email: string; whatsapp: string };
@@ -16,10 +17,14 @@ export function buildVoucherEmail(data: ReminderData, brand: Brand) {
     ],
     details: [
       data.experienceTitle,
-      `Salida: ${data.dateFormatted}`,
-      `Horario: ${data.pickupTime || 'A confirmar'}`,
+      `Fecha: ${data.dateFormatted}`,
+      ...(data.departureTime ? [`Horario de salida: ${data.departureTime}`] : []),
+      `Horario de encuentro: ${data.pickupTime || 'A confirmar'}`,
       `Punto de encuentro: ${[data.pickupHotel, data.pickupAddress].filter(Boolean).join(' — ') || 'A confirmar'}`,
+      ...(data.people ? [`Pasajeros: ${data.people}`] : []),
+      ...(data.seatsLabel ? [`Butacas: ${data.seatsLabel}`] : []),
       ...(data.reservationCode ? [`Reserva: ${data.reservationCode}`] : []),
+      ...(data.extras?.length ? ['', 'Adicionales incluidos:', ...data.extras.map((extra) => `- ${extra}`)] : []),
     ],
     action: data.lookupUrl ? { label: 'Ver mi reserva', url: data.lookupUrl } : undefined,
     support: brand,

@@ -178,6 +178,7 @@ export type Reservation = {
   experienceTitle: string;
   /** Fecha de la experiencia: YYYY-MM-DD o "sin-fecha" */
   date: string;
+  departureTime?: string | null;
   people: number;
   peopleAdults?: number | null;
   peopleMinors?: number | null;

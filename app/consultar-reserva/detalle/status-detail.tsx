@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { useLocale } from 'next-intl';
 import { Armchair, BusFront, Calendar, Check, CircleAlert, Clock, CreditCard, Download, Link2, MapPin, Plus, Users, X, type LucideIcon } from 'lucide-react';
 import { RESERVATIONS_EMAIL } from '@/lib/constants';
@@ -13,7 +13,7 @@ type Detail = {
   total: number; paid: number; balance: number; currency: string; voucherAvailable: boolean;
 };
 
-type DetailRow = readonly [label: string, value: string | number, icon?: LucideIcon];
+type DetailRow = readonly [label: string, value: ReactNode, icon?: LucideIcon];
 
 function DetailRows({ rows }: { rows: ReadonlyArray<DetailRow> }) {
   return rows.map(([label, value, Icon]) => (
@@ -164,7 +164,13 @@ export default function ReservationStatusDetail() {
                       ['Horario de retiro', reservation.pickupTime || 'A confirmar', BusFront],
                       ['Pasajeros', reservation.people, Users],
                       ...(reservation.seats.length ? [['Butacas', reservation.seats.join(', '), Armchair] as const] : []),
-                      ...(reservation.extras.length ? [['Adicionales', reservation.extras.join(', '), Plus] as const] : []),
+                      ...(reservation.extras.length ? [[
+                        'Adicionales',
+                        <ul key="extras" className="space-y-1">
+                          {reservation.extras.map((extra, index) => <li key={`${index}-${extra}`}>{extra}</li>)}
+                        </ul>,
+                        Plus,
+                      ] as const] : []),
                     ]} />
                   </dl>
                 </section>

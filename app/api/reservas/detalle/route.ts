@@ -4,6 +4,7 @@ import { reservationBusinessStatus, reservationStatusLabels } from '@/lib/reserv
 import { matchesReservationRecipient, readReservationStatusToken } from '@/lib/reservas/status-link';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { buildReservationVoucher } from '@/lib/vouchers/server';
+import { voucherData, type VoucherSource } from '@/lib/vouchers/model';
 
 export const runtime = 'nodejs';
 
@@ -34,24 +35,26 @@ export async function POST(request: Request) {
     const finance = computeVentaFinance(reservation as Parameters<typeof computeVentaFinance>[0], payments.docs.map((doc) => doc.data()) as Parameters<typeof computeVentaFinance>[1]);
     const status = reservationBusinessStatus({ status: reservation.status, complimentary: reservation.complimentary }, finance);
     const op = reservation.operations;
-    const pickupHotel = op?.pickupHotelName || reservation.customerHotel || '';
-    const pickupAddress = op?.pickupAddress || reservation.pickupPoint || '';
-    const pickup = [pickupHotel, pickupAddress].filter(Boolean).join(' — ');
+    const voucherSource: VoucherSource = {
+      reservationCode: reservation.reservationCode, customerName: reservation.customerName,
+      packageTitle: reservation.packageTitle, experienceTitle: reservation.experienceTitle,
+      date: reservation.date, people: reservation.people, peopleAdults: reservation.peopleAdults,
+      peopleMinors: reservation.peopleMinors, selectedSeats: reservation.selectedSeats, selectedExtras: reservation.selectedExtras,
+      serviceStartTime: reservation.serviceStartTime, departureTime: reservation.departureTime,
+      paymentMethod: reservation.paymentMethod, customerHotel: reservation.customerHotel,
+      pickupPoint: reservation.pickupPoint, pickupPointTime: reservation.pickupPointTime,
+      displayStatus: reservationStatusLabels[status],
+      operations: { pickupHotelName: op?.pickupHotelName, pickupAddress: op?.pickupAddress, pickupTime: op?.pickupTime },
+    };
     const voucherAvailable = status === 'completed';
     if (body.voucher === true) {
       if (!voucherAvailable) return unavailable(404);
-      const voucher = await buildReservationVoucher({
-        reservationCode: reservation.reservationCode, customerName: reservation.customerName,
-        packageTitle: reservation.packageTitle, experienceTitle: reservation.experienceTitle,
-        date: reservation.date, people: reservation.people, peopleAdults: reservation.peopleAdults,
-        peopleMinors: reservation.peopleMinors, selectedSeats: reservation.selectedSeats,
-        status: 'reserved', displayStatus: reservationStatusLabels[status], operations: { pickupHotelName: pickupHotel,
-          pickupAddress, pickupTime: op?.pickupTime || reservation.pickupPointTime || reservation.departureTime },
-      });
+      const voucher = await buildReservationVoucher(voucherSource);
       return new Response(new Uint8Array(voucher.bytes), { headers: {
         ...headers, 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${voucher.filename}"`,
       } });
     }
+    const display = voucherData(voucherSource);
     return NextResponse.json({
       ok: true,
       reservation: {
@@ -60,11 +63,11 @@ export async function POST(request: Request) {
         statusLabel: reservationStatusLabels[status],
         title: reservation.packageTitle || reservation.experienceTitle || 'Excursión',
         date: reservation.date ?? '',
-        departureTime: reservation.departureTime || '',
-        pickup, pickupTime: op?.pickupTime || reservation.pickupPointTime || '',
+        departureTime: display.departureTime,
+        pickup: display.pickup, pickupTime: display.pickupTime,
         people: reservation.people,
-        seats: Array.isArray(reservation.selectedSeats) ? reservation.selectedSeats.map(String) : [],
-        extras: Array.isArray(reservation.selectedExtras) ? reservation.selectedExtras.map((extra) => String(extra?.label ?? '')).filter(Boolean) : [],
+        seats: display.seats,
+        extras: display.extras,
         total: finance.billedTotal,
         paid: Math.max(0, finance.totalPaid),
         balance: finance.balance,

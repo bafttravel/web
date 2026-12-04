@@ -51,8 +51,8 @@ export function renderVoucherPdf(data: VoucherData, logo: Uint8Array): Uint8Arra
   const infoTop = bodyBottom - 17;
   line(split, infoTop, margin + width, infoTop); line(split, infoTop + 8.5, margin + width, infoTop + 8.5); line(middle, infoTop, middle, bodyBottom);
   label('Fecha:', split + 2, infoTop + 3); label('Date:', split + 2, infoTop + 6.5);
-  label('Hora:', middle + 2, infoTop + 3); label('Hour:', middle + 2, infoTop + 6.5);
-  font(8); pdf.text(data.date, middle - 2, infoTop + 6.5, { align: 'right' }); pdf.text(data.time, margin + width - 2, infoTop + 6.5, { align: 'right' });
+  label('Retiro:', middle + 2, infoTop + 3); label('Pick up:', middle + 2, infoTop + 6.5);
+  font(8); pdf.text(data.date, middle - 2, infoTop + 6.5, { align: 'right' }); pdf.text(data.pickupTime || 'A confirmar', margin + width - 2, infoTop + 6.5, { align: 'right' });
   label('Cant. mayores:', split + 2, infoTop + 11.8); label('Cant. menores:', middle + 2, infoTop + 11.8);
   font(8); pdf.text(data.adults, middle - 2, bodyBottom - 1.5, { align: 'right' }); pdf.text(data.minors, margin + width - 2, bodyBottom - 1.5, { align: 'right' });
   const footerSplit = margin + width * .435;
@@ -64,15 +64,20 @@ export function renderVoucherPdf(data: VoucherData, logo: Uint8Array): Uint8Arra
   font(9); pdf.text(confirmed, margin + 3, y + 9.5); pdf.text(booked, footerSplit + 3, y + 9.5);
   font(7.5); pdf.text('Disfrute su día / Have nice day', margin + width - 3, y + 4.5, { align: 'right' });
   y += footerHeight + 8;
-  // Preserve long instructions and legal copy with pagination, never ellipses or clipping.
+  // Keep the full list of services and conditions, even when they span several pages.
   const ensureSpace = (height: number) => { if (y + height > pageHeight - margin) { pdf.addPage(); y = 12; } };
   const paragraph = (value: string) => {
     const lines = wrap(value, width, 7.5);
     for (const text of lines) { ensureSpace(3.6); font(7.5); pdf.text(text, margin, y); y += 3.6; }
   };
-  for (const detail of data.details) {
-    ensureSpace(12); label(detail.label, margin, y); y += 4; paragraph(detail.value); y += 3;
-  }
+  const detail = (title: string, values: string[]) => {
+    ensureSpace(12); label(title, margin, y); y += 4;
+    for (const value of values) paragraph(value);
+    y += 3;
+  };
+  if (data.departureTime) detail('Horario de salida / Departure time', [data.departureTime]);
+  if (data.seats.length) detail('Butacas / Seats', [data.seats.join(', ')]);
+  if (data.extras.length) detail('Adicionales incluidos / Included extras', data.extras.map((extra) => `- ${extra}`));
   for (const condition of voucherConditions) {
     const blockHeight = 8 + (wrap(`. ${condition.es}`, width, 7.5).length + wrap(`. ${condition.en}`, width, 7.5).length) * 3.6;
     ensureSpace(blockHeight);

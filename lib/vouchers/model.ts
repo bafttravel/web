@@ -1,20 +1,25 @@
+import { formatReservationExtras } from '../reservas/customer-extras.ts';
+
 /** Customer-facing voucher data only: never include internal IDs or financial costs. */
 export type VoucherSource = {
   reservationCode?: unknown; customerName?: unknown; packageTitle?: unknown; experienceTitle?: unknown;
   date?: unknown; people?: unknown; peopleAdults?: unknown; peopleMinors?: unknown;
+  serviceStartTime?: unknown; departureTime?: unknown; paymentMethod?: unknown;
+  customerHotel?: unknown; pickupPoint?: unknown; pickupPointTime?: unknown;
   createdByName?: unknown; confirmedByName?: unknown;
   createdByAdmin?: unknown; createdByVendorId?: unknown; status?: unknown; displayStatus?: string;
   statusHistory?: Array<{ status?: unknown; actor?: unknown; event?: unknown }>;
   operations?: { pickupHotelName?: unknown; pickupAddress?: unknown; pickupTime?: unknown; notes?: unknown };
-  selectedSeats?: unknown;
+  selectedSeats?: unknown; selectedExtras?: unknown;
 };
 export type VoucherData = {
-  code: string; customer: string; service: string; date: string; time: string; pickup: string;
+  code: string; customer: string; service: string; date: string; departureTime: string; pickupTime: string; pickup: string;
   people: string; adults: string; minors: string; confirmedBy: string; bookedBy: string; status: string;
-  details: Array<{ label: string; value: string }>;
+  seats: string[]; extras: string[];
 };
-const text = (value: unknown) => typeof value === 'string' ? value.replace(/[\u0000-\u001f]/g, ' ').trim() : '';
+const text = (value: unknown) => typeof value === 'string' ? value.replace(/\p{Cc}/gu, ' ').trim() : '';
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+const clockTime = (value: unknown) => text(value).match(/^([01]\d|2[0-3]):[0-5]\d$/)?.[0] ?? '';
 
 export function voucherData(source: VoucherSource): VoucherData {
   const op = source.operations;
@@ -26,10 +31,11 @@ export function voucherData(source: VoucherSource): VoucherData {
   const iso = text(source.date);
   const parsed = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T00:00:00Z`) : null;
   const date = parsed && !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === iso ? iso.split('-').reverse().join('/') : 'A coordinar';
-  const time = text(op?.pickupTime);
-  const details: VoucherData['details'] = [];
-  if (Array.isArray(source.selectedSeats) && source.selectedSeats.length) details.push({ label: 'Butacas / Seats', value: source.selectedSeats.map(text).filter(Boolean).join(', ') });
-  if (text(op?.notes)) details.push({ label: 'Indicaciones / Instructions', value: text(op?.notes) });
+  const pickupTime = clockTime(op?.pickupTime) || clockTime(source.pickupPointTime);
+  const legacyDepartureTime = clockTime(source.departureTime);
+  // Older online sales could store the pickup time in departureTime.
+  const legacyDepartureKnown = source.paymentMethod !== 'mercadopago' && source.paymentMethod !== 'wetravel' && legacyDepartureTime !== pickupTime;
+  const departureTime = clockTime(source.serviceStartTime === undefined && legacyDepartureKnown ? legacyDepartureTime : source.serviceStartTime);
   const confirmation = Array.isArray(source.statusHistory)
     ? source.statusHistory.find((entry) => entry && entry.event !== 'service_executed' && (entry.status === 'reserved' || entry.status === 'completed'))
     : undefined;
@@ -37,13 +43,16 @@ export function voucherData(source: VoucherSource): VoucherData {
   return {
     code: text(source.reservationCode) || 'Sin código', customer: text(source.customerName) || 'Sin informar',
     service: text(source.packageTitle) || text(source.experienceTitle) || 'Servicio a confirmar', date,
-    time: /^([01]\d|2[0-3]):[0-5]\d$/.test(time) ? time : 'A confirmar',
-    pickup: [text(op?.pickupHotelName), text(op?.pickupAddress)].filter(Boolean).join(' — ') || 'A confirmar',
+    departureTime, pickupTime,
+    pickup: [text(op?.pickupHotelName) || text(source.customerHotel), text(op?.pickupAddress) || text(source.pickupPoint)]
+      .filter(Boolean).join(' — ') || 'A confirmar',
     people: people === null ? 'Sin informar' : String(people),
     adults: validBreakdown ? String(adults) : 'Sin informar', minors: validBreakdown ? String(minors) : 'Sin informar',
     confirmedBy: text(source.confirmedByName) || actor || 'Sin informar',
     bookedBy: text(source.createdByName) || (text(source.createdByVendorId) ? 'Vendedor' : source.createdByAdmin === true ? 'Administración' : source.createdByAdmin === false ? 'Web' : 'Sin informar'),
-    status: text(source.displayStatus) || ({ pending: 'Pendiente / Pending', reserved: 'Reservada / Reserved', completed: 'Completada / Completed', cancelled: 'CANCELADA / CANCELLED' } as Record<string, string>)[text(source.status)] || '', details,
+    status: text(source.displayStatus) || ({ pending: 'Pendiente / Pending', reserved: 'Reservada / Reserved', completed: 'Completada / Completed', cancelled: 'CANCELADA / CANCELLED' } as Record<string, string>)[text(source.status)] || '',
+    seats: Array.isArray(source.selectedSeats) ? source.selectedSeats.map(text).filter(Boolean) : [],
+    extras: formatReservationExtras(source.selectedExtras),
   };
 }
 

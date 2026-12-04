@@ -5,6 +5,7 @@ import { normalizeDigits, normalizeEmail } from '@/lib/reservas/code';
 import { buildVentaStatuses } from '@/lib/sales/status';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { reservationBusinessStatus, reservationStatusLabels } from '@/lib/reservas/business-status';
+import { voucherData } from '@/lib/vouchers/model';
 
 export const runtime = 'nodejs';
 
@@ -129,7 +130,7 @@ export async function POST(request: Request) {
   const packageTitle = String(reserva.packageTitle ?? reserva.experienceTitle ?? 'Paquete');
   const departureDate = String(reserva.date ?? 'sin-fecha');
   const people = Number(reserva.people ?? 0);
-  const selectedSeats = Array.isArray(reserva.selectedSeats) ? reserva.selectedSeats.map((s: any) => String(s)) : null;
+  const display = voucherData(reserva);
   const currency = String(reserva.currency ?? 'ARS').toUpperCase();
   const ventaStatuses = buildVentaStatuses(reserva as any);
   const payments = await snapshot.ref.collection('payments').get();
@@ -154,13 +155,18 @@ export async function POST(request: Request) {
         title: statusLabel, description: 'Este es el estado actual de tu reserva.' },
       packageTitle,
       departureDate,
+      departureTime: display.departureTime,
+      pickupTime: display.pickupTime,
+      pickup: display.pickup,
       people,
-      selectedSeats,
-      selectedExtras: Array.isArray((reserva as any).selectedExtras)
-        ? (reserva as any).selectedExtras.map((item: any) => ({
+      selectedSeats: Array.isArray(reserva.selectedSeats) ? display.seats : null,
+      selectedExtras: Array.isArray(reserva.selectedExtras)
+        ? reserva.selectedExtras.map((item) => ({
             code: String(item?.code ?? ''),
-            label: String(item?.label ?? ''),
+            label: typeof item?.label === 'string' ? item.label : '',
             amount: Number(item?.amount ?? 0),
+            scope: item?.scope === 'per_person' || item?.scope === 'per_booking' ? item.scope : null,
+            perPerson: typeof item?.perPerson === 'boolean' ? item.perPerson : null,
           }))
         : [],
       amountTotal: finance.billedTotal,

@@ -28,18 +28,27 @@ function streams(bytes: Uint8Array): string {
 
 test('voucher maps real counts, date, pickup and named actors without inventing missing data', () => {
   const data = voucherData(source);
-  assert.equal(data.date, '17/01/2027'); assert.equal(data.time, '07:30');
+  assert.equal(data.date, '17/01/2027'); assert.equal(data.pickupTime, '07:30');
   assert.equal(data.adults, '2'); assert.equal(data.minors, '0'); assert.equal(data.people, '2');
   assert.equal(data.customer, source.customerName); assert.equal(data.confirmedBy, source.confirmedByName);
   for (const missing of [{}, { people: 2 }, { people: 2, peopleAdults: 3, peopleMinors: 0 }]) {
     const legacy = voucherData(missing);
     assert.equal(legacy.adults, 'Sin informar'); assert.equal(legacy.minors, 'Sin informar');
     assert.equal(legacy.code, 'Sin código'); assert.equal(legacy.bookedBy, 'Sin informar');
-    assert.equal(legacy.pickup, 'A confirmar'); assert.equal(legacy.time, 'A confirmar');
+    assert.equal(legacy.pickup, 'A confirmar'); assert.equal(legacy.pickupTime, '');
   }
   for (const date of ['2027-02-30', 'sin-fecha', 'invalid']) assert.equal(voucherData({ date }).date, 'A coordinar');
-  assert.equal(voucherData({ operations: { pickupTime: '25:00' } }).time, 'A confirmar');
-  assert.equal(voucherData({ operations: { pickupTime: '00:00' } }).time, '00:00');
+  assert.equal(voucherData({ operations: { pickupTime: '25:00' } }).pickupTime, '');
+  assert.equal(voucherData({ operations: { pickupTime: '00:00' } }).pickupTime, '00:00');
+  const legacyPickup = voucherData({ pickupPoint: 'Terminal', pickupPointTime: '08:15', departureTime: '09:00' });
+  assert.equal(legacyPickup.pickup, 'Terminal');
+  assert.equal(legacyPickup.pickupTime, '08:15');
+  assert.equal(legacyPickup.departureTime, '09:00');
+  assert.equal(voucherData({ departureTime: '09:00' }).pickupTime, '');
+  const online = { paymentMethod: 'wetravel', departureTime: '07:30', operations: { pickupTime: '07:30' } };
+  assert.equal(voucherData(online).departureTime, '');
+  assert.equal(voucherData({ ...online, serviceStartTime: null }).departureTime, '');
+  assert.equal(voucherData({ ...online, serviceStartTime: '08:00' }).departureTime, '08:00');
   assert.equal(voucherData({ createdByAdmin: true, statusHistory: [{ status: 'reserved', actor: 'admin' }] }).confirmedBy, 'Administración');
   assert.equal(voucherData({ createdByAdmin: false }).bookedBy, 'Web');
   assert.equal(voucherData({ createdByAdmin: true, createdByVendorId: 'vendor1' }).bookedBy, 'Vendedor');
@@ -63,21 +72,21 @@ test('PDF is a single Letter page with the new logo, full grid and every bilingu
   assert.match(text, /24 hs antes/); assert.match(text, /100 %/); assert.match(text, /passport/);
 });
 
-test('long operational notes paginate without dropping the final conditions or exposing internal data', () => {
-  const legacy = { ...source, operations: { ...source.operations, room: 'LEGACY-ROOM-SECRET', notes: 'Indicaciones largas de retiro. '.repeat(600) }, selectedSeats: ['A1', 'A2'] };
-  const pdf = renderVoucherPdf(voucherData(legacy), logo);
+test('long lists of extras paginate without dropping services or the final conditions', () => {
+  const extras = Array.from({ length: 80 }, (_, index) => ({ label: `Servicio adicional ${index + 1}.` }));
+  const pdf = renderVoucherPdf(voucherData({ ...source, selectedExtras: extras, selectedSeats: ['A1', 'A2'] }), logo);
   const raw = Buffer.from(pdf).toString('latin1'); const text = streams(pdf);
   assert.ok((raw.match(/\/Type \/Page\b/g) ?? []).length > 1);
+  for (const extra of extras) assert.ok(text.includes(extra.label), `Missing PDF text: ${extra.label}`);
   assert.match(text, /RESTRICTIONS FOR EXCURSIONS/); assert.match(text, /A1, A2/);
-  assert.doesNotMatch(text, /LEGACY-ROOM-SECRET|Habitación|Room/);
   assert.equal(voucherFilename('../../x\r\nheader'), 'voucher-------x--header.pdf');
 });
 
-test('legacy room data is absent from both the voucher model and customer reminder', async () => {
-  const legacy = { ...source, roomType: 'LEGACY-TYPE-SECRET', operations: { ...source.operations, room: 'LEGACY-ROOM-SECRET' } };
-  assert.deepEqual(voucherData(legacy).details, []);
+test('legacy room data and team notes are absent from the voucher and customer reminder', async () => {
+  const legacy = { ...source, roomType: 'LEGACY-TYPE-SECRET', operations: { ...source.operations, room: 'LEGACY-ROOM-SECRET', notes: 'INTERNAL-NOTES' } };
+  assert.deepEqual(voucherData(legacy).extras, []);
   const reminder = await buildVoucherReminder(legacy, { name: 'BAFT', email: 'contact@example.test', whatsapp: '' });
-  assert.doesNotMatch(reminder.html + reminder.text + streams(reminder.attachments[0].content), /LEGACY-ROOM-SECRET|LEGACY-TYPE-SECRET|Habitación|Room/);
+  assert.doesNotMatch(reminder.html + reminder.text + streams(reminder.attachments[0].content), /LEGACY-ROOM-SECRET|LEGACY-TYPE-SECRET|INTERNAL-NOTES|Habitación|Room|Adicionales incluidos/);
 });
 
 test('reminder renders the voucher copy on a white card, with a safe action on a sage background', () => {
@@ -126,9 +135,29 @@ test('reminder attachment and exported voucher contain the same PDF data, refres
   assert.equal(reminder.attachments.length, 1);
   assert.equal(reminder.attachments[0].filename, direct.filename);
   assert.equal(streams(reminder.attachments[0].content), streams(direct.bytes));
-  const updated = await buildVoucherReminder({ ...source, operations: { pickupHotelName: 'Otro hotel', pickupTime: '08:45' } }, brand);
+  const updatedSource = { ...source,
+    departureTime: '09:15', operations: { pickupHotelName: 'Otro hotel', pickupTime: '08:45' },
+    selectedExtras: [
+      { label: 'Navegación', id: 'INTERNAL-ADDON', amount: 543210, scope: 'per_person' },
+      { label: 'Lunch', scope: 'per_booking' },
+      { label: 'Guía', perPerson: false },
+      { label: 'Traslado' }, null, { label: ' ' },
+    ],
+  };
+  const updated = await buildVoucherReminder(updatedSource, brand);
+  const updatedPdf = streams(updated.attachments[0].content).replace(/\\([()])/g, '$1');
   assert.match(updated.text, /Otro hotel/); assert.match(updated.text, /08:45/);
-  assert.match(streams(updated.attachments[0].content), /Otro hotel/); assert.match(streams(updated.attachments[0].content), /08:45/);
+  assert.match(updated.text, /Horario de salida: 09:15\nHorario de encuentro: 08:45/);
+  assert.match(updatedPdf, /Otro hotel/); assert.match(updatedPdf, /08:45/); assert.match(updatedPdf, /09:15/);
+  for (const output of [updated.text, updated.html, updatedPdf]) {
+    for (const extra of ['Navegación (por pasajero)', 'Lunch (por reserva)', 'Guía (por reserva)', 'Traslado']) {
+      assert.ok(output.includes(extra), `Missing extra: ${extra}`);
+    }
+    assert.doesNotMatch(output, /INTERNAL-ADDON|543210|Traslado \(/);
+  }
+  const changed = await buildVoucherReminder({ ...updatedSource, selectedExtras: [{ label: 'Almuerzo' }] }, brand);
+  assert.match(changed.text, /Almuerzo/);
+  assert.doesNotMatch(changed.text + streams(changed.attachments[0].content), /Navegación|Lunch/);
 });
 
 test('voucher reminder is calculated 24 hours before the local departure time', () => {

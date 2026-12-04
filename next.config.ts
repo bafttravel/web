@@ -18,6 +18,7 @@ const nextConfig: NextConfig = {
   ...(process.env.ADMIN_DESIGN_PREVIEW === '1' ? { devIndicators: false as const } : {}),
   outputFileTracingIncludes: {
     '/api/admin/reservas/*/voucher': ['./public/images/logo.png'],
+    '/api/reservas/detalle': ['./public/images/logo.png'],
     '/api/cron/email': ['./public/images/logo.png'],
     '/api/cron/emails': ['./public/images/logo.png'],
     '/api/admin/emails': ['./public/images/logo.png'],

@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { CONTACT_INFO, SITE_NAME } from '@/lib/constants';
+import { formatReservationExtras } from '@/lib/reservas/customer-extras';
 
 type PublicReservation = {
   code: string;
@@ -24,9 +25,12 @@ type PublicReservation = {
   publicState?: { tone: 'success' | 'pending' | 'warning' | 'error'; title: string; description: string };
   packageTitle: string;
   departureDate: string;
+  departureTime?: string;
+  pickupTime?: string;
+  pickup?: string;
   people: number;
   selectedSeats: string[] | null;
-  selectedExtras: Array<{ code: string; label: string; amount: number }>;
+  selectedExtras: Array<{ code: string; label: string; amount: number; scope?: string | null; perPerson?: boolean | null }>;
   amountTotal: number;
   currency: string;
   customerMasked: { name: string; email: string };
@@ -65,6 +69,10 @@ export default function ConsultarReservaClient({ initialCode }: { initialCode: s
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reservation, setReservation] = useState<PublicReservation | null>(null);
+  const extras = formatReservationExtras(reservation?.selectedExtras, {
+    per_person: t('extraPerPerson'),
+    per_booking: t('extraPerBooking'),
+  });
 
   const canSubmit = useMemo(() => {
     const hasIdentity = email.trim().length > 0 || document.trim().length > 0;
@@ -201,7 +209,21 @@ export default function ConsultarReservaClient({ initialCode }: { initialCode: s
                   <div className="text-xs uppercase tracking-wide text-gray-500">{t('departure')}</div>
                   <div className="mt-1 font-semibold text-gray-900">{formatDateLabel(reservation.departureDate, locale, t('dateToCoordinate'))}</div>
                   <div className="text-xs text-gray-600">{reservation.people} pasajero(s)</div>
+                  {reservation.departureTime && <div className="text-xs text-gray-600">{t('departureTime')}: {reservation.departureTime}</div>}
                 </div>
+                {reservation.pickup && (
+                  <div>
+                    <div className="text-xs uppercase tracking-wide text-gray-500">{t('pickupPoint')}</div>
+                    <div className="mt-1 break-words font-semibold text-gray-900">{reservation.pickup}</div>
+                    {reservation.pickupTime && <div className="text-xs text-gray-600">{t('pickupTime')}: {reservation.pickupTime}</div>}
+                  </div>
+                )}
+                {Boolean(reservation.selectedSeats?.length) && (
+                  <div>
+                    <div className="text-xs uppercase tracking-wide text-gray-500">{t('reservationSeats')}</div>
+                    <div className="mt-1 break-words font-semibold text-gray-900">{reservation.selectedSeats?.join(', ')}</div>
+                  </div>
+                )}
                 <div>
                   <div className="text-xs uppercase tracking-wide text-gray-500">{t('payment')}</div>
                   <div className="mt-1 font-semibold text-gray-900">{reservation.paymentStatusLabel || reservation.paymentStatus}</div>
@@ -209,11 +231,11 @@ export default function ConsultarReservaClient({ initialCode }: { initialCode: s
                 </div>
                 <div>
                   <div className="text-xs uppercase tracking-wide text-gray-500">{t('extras')}</div>
-                  <div className="mt-1 font-semibold text-gray-900">
-                    {reservation.selectedExtras.length
-                      ? reservation.selectedExtras.map((extra) => extra.label).join(', ')
-                      : t('withoutExtras')}
-                  </div>
+                  {extras.length ? (
+                    <ul className="mt-1 space-y-1 break-words font-semibold text-gray-900">
+                      {extras.map((extra, index) => <li key={`${index}-${extra}`}>{extra}</li>)}
+                    </ul>
+                  ) : <div className="mt-1 font-semibold text-gray-900">{t('withoutExtras')}</div>}
                 </div>
                 <div>
                   <div className="text-xs uppercase tracking-wide text-gray-500">{t('sale')}</div>

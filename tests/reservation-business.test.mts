@@ -87,17 +87,21 @@ test('el aviso de WhatsApp usa la plantilla aprobada y el enlace de la reserva s
     new URL(reservationWhatsAppUrl(data, 'https://example.test')).searchParams.get('text')!;
   const full = message({
     reservationCode: 'BAFT-42', customerName: 'Ana Pérez', packageTitle: 'Glaciares', date: '2027-01-09',
+    departureTime: '09:00', people: 2, selectedSeats: ['A1', 'A2'],
+    selectedExtras: [{ label: 'Navegación', scope: 'per_person', amount: 432100 }, { label: 'Lunch', scope: 'per_booking' }],
     operations: { pickupTime: '08:15', pickupAddress: 'Avenida del Lago 100', notes: 'NOTA INTERNA' },
   });
-  assert.match(full, /^¡Hola, Ana Pérez! 👋\n\nGracias por elegirnos para disfrutar de \*Glaciares\*\./);
-  assert.match(full, /📅 \*Fecha:\* 09\/01\/2027\n🕒 \*Horario de encuentro:\* 08:15\n📍 \*Punto de encuentro:\* Avenida del Lago 100/);
-  assert.match(full, /🎟️ \*Código de reserva:\* BAFT-42\n\nPodés consultar tu reserva en este enlace: https:\/\/example\.test\/consultar-reserva\?code=BAFT-42/);
+  assert.match(full, /^¡Hola, Ana Pérez!\n\nGracias por elegirnos para disfrutar de \*Glaciares\*\./);
+  assert.match(full, /\*Fecha:\* 09\/01\/2027\n\*Horario de salida:\* 09:00\n\*Horario de encuentro:\* 08:15\n\*Punto de encuentro:\* Avenida del Lago 100/);
+  assert.match(full, /\*Pasajeros:\* 2\n\*Butacas:\* A1, A2\n\*Código de reserva:\* BAFT-42/);
+  assert.match(full, /\*Adicionales incluidos:\*\n- Navegación \(por pasajero\)\n- Lunch \(por reserva\)/);
+  assert.match(full, /Podés consultar tu reserva en este enlace: https:\/\/example\.test\/consultar-reserva\?code=BAFT-42/);
   assert.match(full, /querés sumar otra excursión/);
-  assert.doesNotMatch(full, /NOTA INTERNA|confirmada/i);
+  assert.doesNotMatch(full, /NOTA INTERNA|confirmada|432100|\p{Extended_Pictographic}/iu);
   const partial = message({});
-  assert.match(partial, /^¡Hola! 👋/);
-  assert.match(partial, /Horario de encuentro:\* A confirmar\n📍 \*Punto de encuentro:\* A confirmar/);
-  assert.doesNotMatch(partial, /Código de reserva|code=/);
+  assert.match(partial, /^¡Hola!/);
+  assert.match(partial, /Horario de encuentro:\* A confirmar\n\*Punto de encuentro:\* A confirmar/);
+  assert.doesNotMatch(partial, /Código de reserva|code=|Adicionales incluidos|Horario de salida/);
 });
 
 test('WhatsApp usa el teléfono guardado más reciente y permite elegir destinatario si el número falta o es ambiguo', () => {

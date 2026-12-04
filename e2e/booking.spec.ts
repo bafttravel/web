@@ -61,6 +61,7 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   let people = 2;
   let balance = 8000;
   let seats: string[] = [];
+  let extras: string[] = [];
   let releaseInitialResponse: () => void = () => {};
   const initialResponse = new Promise<void>((resolve) => { releaseInitialResponse = resolve; });
   await page.route('**/api/reservas/detalle', async (route) => {
@@ -77,7 +78,7 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
     await route.fulfill({ json: { ok: true, reservation: {
       code: 'BAFT-001', status, statusLabel, title: 'Excursión de prueba', date: '2027-08-24',
       departureTime: '09:00', pickup: 'Hotel de prueba', pickupTime: '08:30',
-      people, seats, extras: [], total: 10000, paid: 10000 - balance, balance,
+      people, seats, extras, total: 10000, paid: 10000 - balance, balance,
       currency: 'ARS', voucherAvailable: status === 'completed',
     } } });
   });
@@ -104,15 +105,18 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   await expect(page.getByRole('button', { name: 'Descargar voucher' })).toHaveCount(0);
   await expect(page.getByRole('textbox')).toHaveCount(0);
   await expect(page.getByText('Butacas', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Adicionales', { exact: true })).toHaveCount(0);
   status = 'completed';
   statusLabel = 'Confirmada';
   people = 3;
   balance = 0;
   seats = ['A1', 'A2', 'A3'];
+  extras = ['Navegación (por pasajero)', 'Lunch (por reserva)'];
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Tu reserva está confirmada' })).toBeVisible();
   await expect(page.getByText('Pasajeros', { exact: true }).locator('..')).toContainText('3');
   await expect(page.getByText('Butacas', { exact: true }).locator('..')).toContainText('A1, A2, A3');
+  await expect(page.getByText('Adicionales', { exact: true }).locator('..').getByRole('listitem')).toHaveText(extras);
   await expect(page.getByText('Sin saldo pendiente')).toBeVisible();
   await expect(page.getByText('Sin saldo pendiente').locator('..')).toHaveCSS('background-color', 'rgb(230, 241, 233)');
   await page.setViewportSize({ width: 375, height: 812 });
@@ -124,6 +128,28 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   ]);
   expect(download.suggestedFilename()).toBe('voucher-BAFT.pdf');
   expect(await download.failure()).toBeNull();
+});
+
+test('la consulta desde WhatsApp muestra los adicionales y los horarios guardados', async ({ page }) => {
+  await page.route('**/api/reservas/lookup', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ code: 'BAFT-001', email: 'pasajero@example.test' });
+    await route.fulfill({ json: { ok: true, reservation: {
+      code: 'BAFT-001', status: 'completed', packageTitle: 'Tour Perito Moreno', departureDate: '2027-08-24',
+      departureTime: '09:00', pickup: 'Hotel de prueba', pickupTime: '08:30', people: 2, selectedSeats: ['A1', 'A2'],
+      selectedExtras: [
+        { label: 'Navegación', scope: 'per_person' }, { label: 'Lunch', scope: 'per_booking' }, { label: 'Guía' },
+      ],
+      customerMasked: { name: 'P***', email: 'p***@example.test' }, amountTotal: 10000, currency: 'ARS',
+    } } });
+  });
+  await page.goto('/es/consultar-reserva?code=BAFT-001');
+  await page.getByPlaceholder('tuemail@mail.com').fill('pasajero@example.test');
+  await page.getByRole('button', { name: 'Consultar', exact: true }).click();
+  const additionalServices = page.getByText('Adicionales', { exact: true }).locator('..').getByRole('listitem');
+  await expect(additionalServices).toHaveText(['Navegación (por pasajero)', 'Lunch (por reserva)', 'Guía']);
+  await expect(page.getByText('Horario de salida: 09:00')).toBeVisible();
+  await expect(page.getByText('Horario de encuentro: 08:30')).toBeVisible();
+  await expect(page.getByText('A1, A2', { exact: true })).toBeVisible();
 });
 
 test('el detalle privado rechaza solicitudes sin enlace', async ({ request }) => {

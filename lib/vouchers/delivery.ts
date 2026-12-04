@@ -8,7 +8,9 @@ export async function buildVoucherReminder(source: VoucherSource, brand: { name:
   const data = voucherData(source);
   const reminder = {
     customerName: data.customer, experienceTitle: data.service, dateFormatted: data.date,
-    pickupTime: data.time, pickupAddress: data.pickup,
+    departureTime: data.departureTime, pickupTime: data.pickupTime, pickupAddress: data.pickup,
+    people: data.people === 'Sin informar' ? undefined : data.people,
+    seatsLabel: data.seats.join(', '), extras: data.extras,
     reservationCode: data.code === 'Sin código' ? undefined : data.code, lookupUrl,
   };
   const pdf = await buildReservationVoucher(source);
