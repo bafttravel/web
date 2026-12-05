@@ -1,4 +1,5 @@
 import { getCountryDialCode } from '../countries.ts';
+import { paymentMethodLabel } from '../operations/labels.ts';
 import { voucherData, type VoucherSource } from '../vouchers/model.ts';
 
 type ReservationContact = {
@@ -31,13 +32,18 @@ export function reservationWhatsAppRecipient({ customerPhone, customerCountry }:
   return /^(?:11|[23]\d)\d{8}$/.test(withoutLocalMobilePrefix) ? `549${withoutLocalMobilePrefix}` : '';
 }
 
-export function reservationWhatsAppUrl(reservation: VoucherSource & ReservationContact, siteOrigin: string) {
+export function reservationWhatsAppUrl(reservation: VoucherSource & ReservationContact, siteOrigin: string, paymentMethods: readonly string[] = []) {
   const details = voucherData(reservation);
+  const hasPeople = details.people !== 'Sin informar';
+  // Some older reservations have the passenger count included in the stored name.
+  const customer = hasPeople ? details.customer.replace(/\s+[x×]\s*\d+$/i, '') : details.customer;
+  const greeting = details.customer === 'Sin informar' ? '¡Hola!' : `¡Hola, ${customer}${hasPeople ? ` x ${details.people}` : ''}!`;
+  const methods = [...new Set(paymentMethods.map(paymentMethodLabel))];
   const lookup = new URL('/consultar-reserva', siteOrigin);
   const hasCode = details.code !== 'Sin código';
   if (hasCode) lookup.searchParams.set('code', details.code);
   const message = [
-    details.customer === 'Sin informar' ? '¡Hola!' : `¡Hola, ${details.customer}!`,
+    greeting,
     '',
     `Gracias por elegirnos para disfrutar de *${details.service}*. Acá tenés los datos de tu salida:`,
     '',
@@ -45,12 +51,15 @@ export function reservationWhatsAppUrl(reservation: VoucherSource & ReservationC
     ...(details.departureTime ? [`*Horario de salida:* ${details.departureTime}`] : []),
     `*Horario de encuentro:* ${details.pickupTime || 'A confirmar'}`,
     `*Punto de encuentro:* ${details.pickup}`,
-    ...(details.people !== 'Sin informar' ? [`*Pasajeros:* ${details.people}`] : []),
+    ...(hasPeople ? [`*Pasajeros:* ${details.people}`] : []),
+    ...(methods.length ? [`*Medio de pago:* ${methods.join(', ')}`] : []),
     ...(details.seats.length ? [`*Butacas:* ${details.seats.join(', ')}`] : []),
     ...(hasCode ? [`*Código de reserva:* ${details.code}`] : []),
     ...(details.extras.length ? ['', '*Adicionales incluidos:*', ...details.extras.map((extra) => `- ${extra}`)] : []),
     '',
     `Podés consultar tu reserva en este enlace: ${lookup}`,
+    '',
+    'Seguinos en nuestras redes sociales: *@baftravel*',
     '',
     'Si tenés alguna consulta o querés sumar otra excursión a tu viaje, respondé este mensaje. Con gusto te ayudamos a elegir.',
     '',

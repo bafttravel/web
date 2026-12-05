@@ -17,11 +17,12 @@ import { reservationServiceExecuted } from '@/lib/reservas/business-status';
 
 const commissionMethodLabel = (method?: CommissionPaymentMethod | '') => method ? ({ cash: 'Pesos / efectivo', transfer: 'Transferencia / depósito', card: 'Tarjeta de crédito' } satisfies Record<CommissionPaymentMethod, string>)[method] : 'Sin definir';
 
-export default function ReservationOperationsPanel({ reservation, value, onChange, onCancel, disabled = false, downloadPdf = operationsDownload }: {
+export default function ReservationOperationsPanel({ reservation, value, onChange, onCancel, paymentMethods, disabled = false, downloadPdf = operationsDownload }: {
   reservation: Reservation;
   value: ReservationOperationsInput;
   onChange: (value: ReservationOperationsInput) => void;
   onCancel: () => void;
+  paymentMethods?: readonly string[];
   disabled?: boolean;
   downloadPdf?: (path: string) => Promise<Blob>;
 }) {
@@ -53,7 +54,7 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
       <Button type="button" size="sm" variant="outline" aria-label="Descargar voucher PDF" disabled={downloading} onClick={() => void download()}><FileDown className="h-4 w-4" />{downloading ? 'Generando PDF…' : 'Voucher PDF'}</Button>
       <Button type="button" size="sm" variant="outline" className="admin-sale-whatsapp" disabled={disabled}
         title={whatsappRecipient ? `Chat con +${whatsappRecipient}` : 'Elegí el destinatario en WhatsApp'}
-        onClick={() => window.open(reservationWhatsAppUrl(reservation, window.location.origin), '_blank', 'noopener,noreferrer')}>
+        onClick={() => window.open(reservationWhatsAppUrl(reservation, window.location.origin, paymentMethods), '_blank', 'noopener,noreferrer')}>
         <SiWhatsapp aria-hidden="true" />{whatsappLabel}
       </Button>
       <Button type="button" size="sm" variant={editing ? 'outline' : 'default'} disabled={disabled} onClick={() => editing ? cancelEditing() : setEditing(true)}>{editing ? 'Cancelar edición' : <><Pencil className="h-4 w-4" />Editar operación</>}</Button>

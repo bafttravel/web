@@ -97,17 +97,42 @@ test('el aviso de WhatsApp usa la plantilla aprobada y el enlace de la reserva s
     selectedExtras: [{ label: 'Navegación', scope: 'per_person', amount: 432100 }, { label: 'Lunch', scope: 'per_booking' }],
     operations: { pickupTime: '08:15', pickupAddress: 'Avenida del Lago 100', notes: 'NOTA INTERNA' },
   });
-  assert.match(full, /^¡Hola, Ana Pérez!\n\nGracias por elegirnos para disfrutar de \*Glaciares\*\./);
+  assert.match(full, /^¡Hola, Ana Pérez x 2!\n\nGracias por elegirnos para disfrutar de \*Glaciares\*\./);
   assert.match(full, /\*Fecha:\* 09\/01\/2027\n\*Horario de salida:\* 09:00\n\*Horario de encuentro:\* 08:15\n\*Punto de encuentro:\* Avenida del Lago 100/);
   assert.match(full, /\*Pasajeros:\* 2\n\*Butacas:\* A1, A2\n\*Código de reserva:\* BAFT-42/);
   assert.match(full, /\*Adicionales incluidos:\*\n- Navegación \(por pasajero\)\n- Lunch \(por reserva\)/);
   assert.match(full, /Podés consultar tu reserva en este enlace: https:\/\/example\.test\/consultar-reserva\?code=BAFT-42/);
+  assert.match(full, /Seguinos en nuestras redes sociales: \*@baftravel\*/);
   assert.match(full, /querés sumar otra excursión/);
   assert.doesNotMatch(full, /NOTA INTERNA|confirmada|432100|\p{Extended_Pictographic}/iu);
   const partial = message({});
   assert.match(partial, /^¡Hola!/);
   assert.match(partial, /Horario de encuentro:\* A confirmar\n\*Punto de encuentro:\* A confirmar/);
-  assert.doesNotMatch(partial, /Código de reserva|code=|Adicionales incluidos|Horario de salida/);
+  assert.doesNotMatch(partial, /Código de reserva|code=|Adicionales incluidos|Horario de salida|Medio de pago/);
+  assert.match(message({ customerName: 'Ana Pérez x 2', people: 3 }), /^¡Hola, Ana Pérez x 3!/);
+  assert.match(message({ customerName: 'Ana Pérez' }), /^¡Hola, Ana Pérez!/);
+});
+
+test('WhatsApp muestra solo los medios de cobros acreditados y no duplica sus etiquetas', () => {
+  const reservation = { customerName: 'Ana Pérez', status: 'reserved', currency: 'ARS', amountTotal: 20000, paymentMethod: 'admin' };
+  const payment = { amount: 12345, status: 'paid', method: 'transfer', movementType: 'payment', currency: 'ars' };
+  const methods = computeVentaFinance(reservation, [
+    payment,
+    { ...payment, method: 'transferencia', status: 'recorded' },
+    { ...payment, method: 'cash' },
+    { ...payment, method: 'mercadopago', status: 'pending' },
+    { ...payment, method: 'card', status: 'voided' },
+    { ...payment, method: 'card', correctedBy: 'replacement' },
+    { ...payment, method: 'card', movementType: 'refund' },
+    { ...payment, method: 'card', movementType: 'discount' },
+    { ...payment, method: 'card', currency: 'usd' },
+  ]).accreditedPaymentMethods;
+  const text = new URL(reservationWhatsAppUrl(reservation, 'https://example.test', methods)).searchParams.get('text')!;
+  assert.match(text, /\*Medio de pago:\* Transferencia, Efectivo\n/);
+  assert.doesNotMatch(text, /Tarjeta|Mercado Pago|12345/);
+  assert.deepEqual(computeVentaFinance(reservation, [{ ...payment, status: 'pending' }]).accreditedPaymentMethods, []);
+  assert.deepEqual(computeVentaFinance({ ...reservation, paidAt: {} }, []).accreditedPaymentMethods, []);
+  assert.deepEqual(computeVentaFinance({ ...reservation, mercadoPagoPaymentId: 'legacy', mercadoPagoStatus: 'approved' }, []).accreditedPaymentMethods, ['mercadopago']);
 });
 
 test('WhatsApp usa el teléfono guardado más reciente y permite elegir destinatario si el número falta o es ambiguo', () => {

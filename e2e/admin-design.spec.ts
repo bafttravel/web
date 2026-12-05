@@ -39,6 +39,10 @@ test('reservation PDF download uses the shared attachment renderer and a minimal
   expect(whatsappUrl.origin).toBe('https://wa.me');
   expect(whatsappUrl.pathname).toBe('/12025550142');
   const whatsappMessage = whatsappUrl.searchParams.get('text');
+  expect(whatsappMessage).toContain('¡Hola, María de Prueba x 2!');
+  expect(whatsappMessage).toContain('*Medio de pago:* Transferencia');
+  expect(whatsappMessage).toContain('Seguinos en nuestras redes sociales: *@baftravel*');
+  expect(whatsappMessage).not.toContain('Mercado Pago');
   expect(whatsappMessage).toContain('Gracias por elegirnos para disfrutar de *Discovery C/T*');
   expect(whatsappMessage).toContain('*Punto de encuentro:* Hostería de Prueba — Avenida del Lago 100');
   expect(whatsappMessage).toContain('*Horario de salida:* 08:00\n*Horario de encuentro:* 07:30');

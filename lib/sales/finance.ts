@@ -11,6 +11,7 @@ export type VentaFinance = {
   adjustments: number;
   billedTotal: number;
   totalPaid: number;
+  accreditedPaymentMethods: string[];
   pendingAmount: number;
   balance: number;
   status: VentaFinanceStatus;
@@ -62,6 +63,7 @@ export function computeVentaFinance(
   let adjustments = 0;
   let totalPaid = 0;
   let pendingAmount = 0;
+  const accreditedPaymentMethods = new Set<string>();
 
   for (const payment of payments) {
     const amount = Math.max(0, Number((payment as { amount?: unknown }).amount ?? 0) || 0);
@@ -75,6 +77,7 @@ export function computeVentaFinance(
     if (movementType === 'payment') {
       if (isPaidStatus(status)) {
         totalPaid += amount;
+        if (method) accreditedPaymentMethods.add(method);
       } else if (isPendingStatus(status)) {
         // MP pendiente: no suma a cobrado.
         pendingAmount += amount;
@@ -84,7 +87,10 @@ export function computeVentaFinance(
       } else if (!status || status === 'registrado' || status === 'recorded' || status === 'registered') {
         // Compatibilidad: documentos viejos sin estado explícito.
         if (method === 'mercadopago') pendingAmount += amount;
-        else totalPaid += amount;
+        else {
+          totalPaid += amount;
+          if (method) accreditedPaymentMethods.add(method);
+        }
       } else {
         // rejected / cancelled / failed / etc: no suma a cobrado ni a pendiente.
         continue;
@@ -115,6 +121,8 @@ export function computeVentaFinance(
   if (!explicitPaymentTracking && payments.length === 0 && baseTotal > 0 && hasReservaPaidSignal && knownCurrency) {
     totalPaid = baseTotal;
     paidViaReservaFallback = true;
+    if (hasGatewayProof) accreditedPaymentMethods.add('mercadopago');
+    else if (wtStatus === 'paid') accreditedPaymentMethods.add('wetravel');
   }
 
   const balance = billedTotal - totalPaid;
@@ -130,6 +138,7 @@ export function computeVentaFinance(
     adjustments,
     billedTotal,
     totalPaid,
+    accreditedPaymentMethods: [...accreditedPaymentMethods],
     pendingAmount,
     balance,
     status,

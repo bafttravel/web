@@ -1022,6 +1022,7 @@ export default function ReservaDetailPage() {
 
               <ReservationOperationsPanel
                 reservation={reserva}
+                paymentMethods={finance.accreditedPaymentMethods}
                 value={operationDraft}
                 onChange={setOperationDraft}
                 onCancel={() => setOperationDraft(operationDraftFrom(reserva))}
