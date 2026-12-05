@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import type { Firestore } from 'firebase-admin/firestore';
+import type { Reservation } from '../components/landing-reserva/types.ts';
 import { reservationBusinessStatus, reservationServiceExecuted } from '../lib/reservas/business-status.ts';
 import { repriceItinerary } from '../lib/reservas/itinerary-pricing.ts';
+import { changeReservationItinerary, itinerarySchema } from '../lib/admin/reservation-itinerary.ts';
 import { manualPassengerSchema, optionalReservationEmail, passengerAge, webPassengerSchema } from '../lib/reservas/passengers.ts';
 import { matchesReservationRecipient, readReservationStatusToken, reservationStatusUrl } from '../lib/reservas/status-link.ts';
 import { computeVentaFinance } from '../lib/sales/finance.ts';
@@ -153,13 +156,106 @@ test('editar pasajeros conserva tarifas pactadas y sólo escala adicionales por 
       { code: 'manualExtra', label: 'Traslado', amount: 1000, scope: 'per_booking' },
     ],
   } as const;
-  const increased = repriceItinerary({ ...reservation, selectedExtras: [...reservation.selectedExtras] }, undefined, 2, 1);
+  const { pricing: increased } = repriceItinerary({ ...reservation, selectedExtras: [...reservation.selectedExtras] }, undefined, 2, 1);
   assert.equal(increased.baseSubtotalAmount, 25000);
   assert.equal(increased.amountTotal, 29000);
   assert.deepEqual(increased.selectedExtras.map((extra) => extra.amount), [3000, 1000]);
-  const reduced = repriceItinerary({ ...increased, people: 3, peopleMinors: 1 }, undefined, 1, 0);
+  const { pricing: reduced } = repriceItinerary({ ...increased, people: 3, peopleMinors: 1 }, undefined, 1, 0);
   assert.equal(reduced.amountTotal, 12000);
   assert.throws(() => repriceItinerary({ ...increased, people: 3, amountTotal: 28000 }, undefined, 1, 0), /no coincide/);
+});
+
+function rescheduleFixture() {
+  const reservation = {
+    id: 'sample', packageId: 'bus', date: '2026-09-19', people: 8, peopleAdults: 8, peopleMinors: 0,
+    currency: 'ars', status: 'reserved', createdByAdmin: true, paymentMethod: 'admin', pricingMode: 'fixed',
+    baseSubtotalAmount: 40_000_000, unitAmountAdults: 5_000_000, unitAmountMinors: 5_000_000,
+    amountTotal: 104_000_000, extrasTotalAmount: 64_000_000,
+    selectedExtras: [{ code: 'packageAddon', label: 'Navegación', amount: 64_000_000, unitAmount: 8_000_000, scope: 'per_person' }],
+  } as Reservation;
+  const departure = { fecha: '2026-12-28', precio: 56000 };
+  const pkg = { precio: 60000, moneda: 'ARS', salidas: [{ fecha: reservation.date, precio: 50000 }, departure] };
+  const payment = { amount: 30_000_000, status: 'paid', method: 'transfer', movementType: 'payment', currency: 'ars' };
+  const ledger: Array<{ id: string; kind: string }> = [];
+  const updates: Record<string, unknown>[] = [];
+  const docRef = (path: string) => ({ path, collection: (name: string) => collection(`${path}/${name}`) });
+  const collection = (path: string) => ({
+    path, doc: (id: string) => docRef(`${path}/${id}`), where: () => ({ path }),
+  });
+  const db = {
+    collection,
+    runTransaction: async (update: (tx: unknown) => Promise<unknown>) => update({
+      async get(ref: { path: string }) {
+        switch (ref.path) {
+          case 'reservas/sample': return { exists: true, id: 'sample', updateTime: { seconds: 1, nanoseconds: 0 }, data: () => reservation };
+          case 'paquetes/bus': return { exists: true, data: () => pkg };
+          case 'reservas/sample/payments': return { docs: [{ data: () => payment }] };
+          case 'operationsLedger': return { docs: ledger.map((entry) => ({ id: entry.id, data: () => entry })) };
+          default: throw new Error(`Inesperado: ${ref.path}`);
+        }
+      },
+      update(ref: { path: string }, fields: Record<string, unknown>) {
+        assert.equal(ref.path, 'reservas/sample');
+        updates.push(fields);
+      },
+    }),
+  } as unknown as Firestore;
+  const change = (input: Record<string, unknown>) => changeReservationItinerary(
+    db, reservation, itinerarySchema.parse({ date: departure.fecha, ...input }), 'admin@example.test', 'Cambio solicitado',
+  );
+  return { change, departure, pkg, payment, ledger, updates, reservation };
+}
+
+test('reprogramar aplica la tarifa vigente de la salida, conserva los adicionales y calcula el saldo', async () => {
+  const { change, departure, updates, reservation } = rescheduleFixture();
+  const previous = await change({ preview: true });
+  assert.equal(previous.beforeFare?.unitAmountAdults, 5_000_000);
+  assert.equal(previous.fare?.unitAmountAdults, 5_600_000);
+  assert.equal(previous.beforeTotal, 104_000_000);
+  assert.equal(previous.total, 108_800_000);
+  assert.equal(previous.balance, 78_800_000);
+  assert.equal(updates.length, 0);
+  await assert.rejects(change({}), /vista previa/);
+  departure.precio = 57000;
+  await assert.rejects(change({ revision: previous.revision }), /tarifa cambió/);
+  departure.precio = 56000;
+  await change({ revision: previous.revision });
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].date, departure.fecha);
+  assert.equal(updates[0].baseSubtotalAmount, 44_800_000);
+  assert.equal(updates[0].pricingBaseUnitAmount, 5_600_000);
+  assert.equal(updates[0].amountTotal, 108_800_000);
+  assert.deepEqual(updates[0].selectedExtras, reservation.selectedExtras);
+  assert.equal((updates[0].pricingSnapshot as { amountTotal: number }).amountTotal, 108_800_000);
+  assert.match(JSON.stringify(updates[0].statusHistory), /400\.000,00 ARS → 448\.000,00 ARS.*Cambio solicitado/);
+});
+
+test('reprogramar respeta pagos y liquidaciones, evita cambiar moneda y conserva cortesías', async () => {
+  const { change, pkg, payment, ledger, updates, reservation } = rescheduleFixture();
+  payment.status = 'pending';
+  await assert.rejects(change({ preview: true }), /pago en curso/);
+  payment.status = 'paid';
+  ledger.push({ id: 'hotel', kind: 'hotel_payment' });
+  await assert.rejects(change({ preview: true }), /liquidación/);
+  ledger.length = 0;
+  pkg.moneda = 'USD';
+  await assert.rejects(change({ preview: true }), /otra moneda/);
+  pkg.moneda = 'ARS';
+  const simultaneous = await change({ preview: true, adults: 7, minors: 2 });
+  assert.equal(simultaneous.fare?.baseSubtotalAmount, 50_400_000);
+  assert.equal(simultaneous.extrasTotalAmount, 72_000_000);
+  pkg.salidas[0].precio = 60000;
+  const sameDeparture = await change({ preview: true, date: reservation.date, adults: 9 });
+  assert.equal(sameDeparture.fare?.unitAmountAdults, 5_000_000);
+  pkg.salidas[1].precio = 45000;
+  payment.amount = 104_000_000;
+  const lowerFare = await change({ preview: true });
+  assert.equal(lowerFare.total, 100_000_000);
+  assert.equal(lowerFare.balance, -4_000_000);
+  reservation.complimentary = true;
+  const courtesy = await change({ preview: true });
+  assert.equal(courtesy.total, courtesy.beforeTotal);
+  assert.equal(updates.length, 0);
 });
 
 test('el enlace privado cifra la reserva, se puede reintentar y rechaza alteraciones, vencimiento y cambio de contacto', (t) => {

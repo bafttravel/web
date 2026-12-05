@@ -1,15 +1,15 @@
+import { createHash } from 'node:crypto';
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import type { Reservation } from '@/components/landing-reserva/types';
-import type { SeatLayoutTemplate } from '@/types';
-import { getPaqueteById } from '@/lib/paquetes';
-import { getOperationalSalidas, resolveDepartureConfig } from '@/lib/packages/resolve-departure';
-import { computeVentaFinance } from '@/lib/sales/finance';
-import { buildBaseSeatReservationSeats, getSeatDepartureId, seatIdsFromLabels } from '@/lib/seats/server';
-import { passengerAge } from '@/lib/reservas/passengers';
-import { reservationServiceExecuted } from '@/lib/reservas/business-status';
-import { repriceItinerary } from '@/lib/reservas/itinerary-pricing';
-import { buildReservationPricingSnapshot } from '@/lib/sales/orchestrator';
+import type { Paquete, SeatLayoutTemplate } from '@/types';
+import { getOperationalSalidas, resolveDepartureConfig } from '../packages/resolve-departure.ts';
+import { computeVentaFinance } from '../sales/finance.ts';
+import { buildBaseSeatReservationSeats, getSeatDepartureId, seatIdsFromLabels } from '../seats/server.ts';
+import { passengerAge } from '../reservas/passengers.ts';
+import { reservationServiceExecuted } from '../reservas/business-status.ts';
+import { departureFareForItinerary, repriceItinerary, type ItineraryFare } from '../reservas/itinerary-pricing.ts';
+import { buildReservationPricingSnapshot } from '../sales/orchestrator.ts';
 
 export const itinerarySchema = z.object({
   date: z.string().regex(/^(?:\d{4}-\d{2}-\d{2}|sin-fecha)$/),
@@ -21,27 +21,31 @@ export const itinerarySchema = z.object({
   revision: z.string().max(128).optional(),
 });
 
+export type ItineraryPreview = {
+  revision: string;
+  total: number;
+  balance: number;
+  beforeTotal: number;
+  beforeBalance: number;
+  beforeFare: ItineraryFare | null;
+  fare: ItineraryFare | null;
+  extrasTotalAmount: number | null;
+  adjustments: number;
+  currency: string;
+  requiresSeats: boolean;
+  available: string[];
+  defaultSeats: string[];
+};
+
 export async function changeReservationItinerary(
   db: Firestore,
   reservation: Reservation,
   input: z.infer<typeof itinerarySchema>,
   actorEmail: string,
   note?: string,
-) {
-  const packageId = reservation.packageId ?? reservation.experienceId;
-  const pkg = await getPaqueteById(packageId);
-  if (!pkg) throw new Error('No se encontró la excursión.');
-  const departure = resolveDepartureConfig(pkg, input.date);
-  if (!departure.enabled || input.date === 'sin-fecha' && getOperationalSalidas(pkg).length) {
-    throw new Error('Elegí una fecha habilitada para esta excursión.');
-  }
+): Promise<ItineraryPreview> {
   const ref = db.collection('reservas').doc(reservation.id);
   const maps = db.collection('seatReservations');
-  const nextMapRef = maps.doc(getSeatDepartureId(packageId, input.date));
-  const nextLayoutId = input.date !== 'sin-fecha' && departure.seatsEnabled ? departure.seatLayoutId : null;
-  if (input.date !== 'sin-fecha' && departure.seatsEnabled && !nextLayoutId) {
-    throw new Error('La salida requiere butacas y no tiene un mapa asignado.');
-  }
 
   return db.runTransaction(async (tx) => {
     const doc = await tx.get(ref);
@@ -50,6 +54,21 @@ export async function changeReservationItinerary(
     if (current.status === 'cancelled' || reservationServiceExecuted(current)) {
       throw new Error('No se puede reprogramar una reserva cancelada o con el servicio realizado.');
     }
+    const packageId = current.packageId ?? current.experienceId;
+    const packageDoc = packageId ? await tx.get(db.collection('paquetes').doc(packageId)) : null;
+    if (!packageDoc?.exists) throw new Error('No se encontró la excursión.');
+    const pkg = { ...packageDoc.data(), id: packageId } as Paquete;
+    const departures = getOperationalSalidas(pkg);
+    const departure = resolveDepartureConfig(pkg, input.date);
+    if (!departure.enabled || input.date === 'sin-fecha' && departures.length) {
+      throw new Error('Elegí una fecha habilitada para esta excursión.');
+    }
+    const nextMapRef = maps.doc(getSeatDepartureId(packageId, input.date));
+    const nextLayoutId = input.date !== 'sin-fecha' && departure.seatsEnabled ? departure.seatLayoutId : null;
+    if (input.date !== 'sin-fecha' && departure.seatsEnabled && !nextLayoutId) {
+      throw new Error('La salida requiere butacas y no tiene un mapa asignado.');
+    }
+
     const legacyMinors = current.peopleMinors ?? 0;
     const adults = input.adults ?? current.people - legacyMinors;
     const minors = input.minors ?? legacyMinors;
@@ -57,6 +76,7 @@ export async function changeReservationItinerary(
     if (people < 1 || people > Math.min(50, departure.maxPeople)) {
       throw new Error(`La salida admite hasta ${Math.min(50, departure.maxPeople)} pasajeros por reserva.`);
     }
+    const changedDate = current.date !== input.date;
     const changedPeople = people !== current.people || minors !== legacyMinors;
     const filled = current.passengerDetails ?? [];
     const removed = new Set(input.removePassengerIndices);
@@ -68,22 +88,31 @@ export async function changeReservationItinerary(
 
     const payments = await tx.get(ref.collection('payments'));
     const finance = computeVentaFinance(current, payments.docs.map((payment) => payment.data()) as Parameters<typeof computeVentaFinance>[1]);
-    const pending = ['pending', 'in_process', 'authorized', 'in_mediation', 'pending_waiting_payment'];
-    if (changedPeople && (finance.pendingAmount > 0 || pending.includes(current.mercadoPagoStatus ?? '') ||
-        current.status === 'pending' && !current.createdByAdmin && Boolean(current.checkoutIntentId || current.orderId))) {
-      throw new Error('Hay un pago en curso. Esperá que se acredite o se cancele antes de cambiar la cantidad.');
+    const departureFare = changedDate ? departureFareForItinerary(pkg, input.date, current, adults, minors) : undefined;
+    const recalculate = changedPeople || Boolean(departureFare);
+    const intent = recalculate && current.checkoutIntentId
+      ? await tx.get(db.collection('checkoutIntents').doc(current.checkoutIntentId)) : null;
+    const quote = recalculate ? repriceItinerary(current, intent?.data(), adults, minors, departureFare) : null;
+    const pricing = quote?.pricing;
+    const changesAmount = Boolean(pricing && pricing.amountTotal !== current.amountTotal);
+    const affectsFinance = changedPeople || changesAmount;
+    const total = pricing ? Math.max(0, pricing.amountTotal + finance.adjustments) : finance.billedTotal;
+    if (current.complimentary && finance.billedTotal === 0 && total > 0) {
+      throw new Error('El cambio generaría un saldo en una reserva de cortesía. Revisá el descuento antes de guardar.');
     }
-    const ledger = changedPeople ? await tx.get(db.collection('operationsLedger').where('reservationId', '==', current.id)) : null;
+    const pending = ['pending', 'in_process', 'authorized', 'in_mediation', 'pending_waiting_payment'];
+    if (affectsFinance && (finance.pendingAmount > 0 || pending.includes(current.mercadoPagoStatus ?? '') ||
+        current.status === 'pending' && !current.createdByAdmin && Boolean(current.checkoutIntentId || current.orderId))) {
+      throw new Error('Hay un pago en curso. Esperá que se acredite o se cancele antes de cambiar el importe o la cantidad.');
+    }
+    const ledger = affectsFinance ? await tx.get(db.collection('operationsLedger').where('reservationId', '==', current.id)) : null;
     const payoutStatus = current.referredBy?.payoutStatus;
-    if (changedPeople && (payoutStatus === 'paid' || ledger?.docs.some((entry) => ['hotel_payment', 'hotel_receipt', 'provider_payment', 'offset'].includes(entry.data().kind) && !ledger.docs.some((reversal) => reversal.data().reversalOf === entry.id)))) {
+    if (affectsFinance && (payoutStatus === 'paid' || ledger?.docs.some((entry) => ['hotel_payment', 'hotel_receipt', 'provider_payment', 'offset'].includes(entry.data().kind) && !ledger.docs.some((reversal) => reversal.data().reversalOf === entry.id)))) {
       throw new Error('La reserva ya tiene una liquidación que puede verse afectada.');
     }
-    if (changedPeople && finance.paidViaReservaFallback) {
+    if (affectsFinance && finance.paidViaReservaFallback) {
       throw new Error('El cobro histórico no tiene un movimiento verificable. Conciliá el pago antes de cambiar el total.');
     }
-    const intent = changedPeople && current.checkoutIntentId
-      ? await tx.get(db.collection('checkoutIntents').doc(current.checkoutIntentId)) : null;
-    const pricing = changedPeople ? repriceItinerary(current, intent?.data(), adults, minors) : null;
     const oldMapRef = current.date !== 'sin-fecha' && current.seatLayoutId
       ? maps.doc(getSeatDepartureId(packageId, current.date)) : null;
     const oldMap = oldMapRef ? await tx.get(oldMapRef) : null;
@@ -101,14 +130,25 @@ export async function changeReservationItinerary(
     const defaultSeats = template && oldMap?.id === nextMapRef.id
       ? (current.selectedSeats ?? []).filter((seat) => available.includes(seat)).slice(0, people)
       : [];
-    const total = pricing ? Math.max(0, pricing.amountTotal + finance.adjustments) : finance.billedTotal;
-    const revision = `${doc.updateTime?.seconds}.${doc.updateTime?.nanoseconds}:${finance.billedTotal}:${finance.totalPaid}`;
-    const preview = { revision, total, balance: total - finance.totalPaid, beforeTotal: finance.billedTotal,
-      beforeBalance: finance.balance, currency: current.currency, requiresSeats: Boolean(template), available, defaultSeats };
+    const fare = pricing ? { baseSubtotalAmount: pricing.baseSubtotalAmount,
+      unitAmountAdults: pricing.unitAmountAdults, unitAmountMinors: pricing.unitAmountMinors } : null;
+    const fareConfig = departureFare ? {
+      pricingMode: departureFare.pricingMode, pricingBaseUnitAmount: departureFare.baseUnitAmount,
+      depositPercentAdults: departureFare.depositPercentAdults, depositPercentMinors: departureFare.depositPercentMinors,
+    } : null;
+    const revision = createHash('sha256').update(JSON.stringify({
+      updatedAt: doc.updateTime, date: input.date, adults, minors, removed: [...removed].sort(),
+      fare, fareConfig, total, paid: finance.totalPaid, adjustments: finance.adjustments, nextLayoutId,
+    })).digest('hex');
+    const preview: ItineraryPreview = {
+      revision, total, balance: total - finance.totalPaid, beforeTotal: finance.billedTotal, beforeBalance: finance.balance,
+      beforeFare: quote?.beforeFare ?? null, fare, extrasTotalAmount: pricing?.extrasTotalAmount ?? null,
+      adjustments: finance.adjustments, currency: current.currency, requiresSeats: Boolean(template), available, defaultSeats,
+    };
     if (input.preview) return preview;
 
-    if ((changedPeople || input.revision !== undefined) && input.revision !== revision) {
-      throw new Error('La reserva cambió. Volvé a revisar la vista previa antes de guardar.');
+    if ((changedDate || changedPeople || input.revision !== undefined) && input.revision !== revision) {
+      throw new Error('La reserva o la tarifa cambió. Volvé a revisar la vista previa antes de guardar.');
     }
     const selectedSeats = template ? [...new Set(input.seats ?? defaultSeats)] : [];
     const seatIds = template ? seatIdsFromLabels(template, selectedSeats) : [];
@@ -139,22 +179,29 @@ export async function changeReservationItinerary(
       return age === null ? passenger : { ...passenger, age, travelerType: age < 18 ? 'minor' : 'adult' };
     });
     const { amountTotal, baseSubtotalAmount, extrasTotalAmount } = pricing ?? current;
+    const currency = String(current.currency ?? '').toUpperCase();
+    const money = (cents: number) => `${(cents / 100).toLocaleString('es-AR', { minimumFractionDigits: 2 })} ${currency}`.trim();
+    const history = [
+      `Viaje actualizado: ${current.date} → ${input.date}; ${current.people} → ${people} pasajeros.`,
+      quote && `Excursión: ${money(quote.beforeFare.baseSubtotalAmount)} → ${money(quote.pricing.baseSubtotalAmount)}. Total: ${money(finance.billedTotal)} → ${money(total)}.`,
+      note?.trim(),
+    ].filter(Boolean).join(' ');
     tx.update(ref, {
-      ...(pricing ? { ...pricing, people, peopleAdults: adults, peopleMinors: minors,
+      ...(pricing ? { ...pricing, ...fareConfig, ...(changedPeople ? { people, peopleAdults: adults, peopleMinors: minors } : {}),
         pricingSnapshot: buildReservationPricingSnapshot({
           amountTotal, people, baseSubtotalAmount, extrasTotalAmount, currency: current.currency,
           paymentMethod: current.paymentMethod, unitAmount: Math.round(amountTotal / people),
-        }),
-        ...(current.referredBy?.commissionType === 'percent'
+         }),
+         ...(changesAmount && current.referredBy?.commissionType === 'percent' && Number.isFinite(current.referredBy.commissionValue)
           ? { 'referredBy.commissionAmount': Math.round(amountTotal * current.referredBy.commissionValue / 100) } : {}),
       } : {}),
       date: input.date,
       selectedSeats, seatLayoutId: nextLayoutId, passengerDetails: passengers,
-      capacitySnapshot: { date: input.date, maxPeoplePerBooking: departure.maxPeople, hasSpecificDates: Boolean(getOperationalSalidas(pkg).length), enabled: true },
+      capacitySnapshot: { date: input.date, maxPeoplePerBooking: departure.maxPeople, hasSpecificDates: Boolean(departures.length), enabled: true },
       financeVersion: FieldValue.increment(1),
       updatedAt: now,
       statusHistory: FieldValue.arrayUnion({ status: current.status, actor: 'admin', actorEmail, createdAt: now,
-        note: note?.trim() || `Viaje actualizado: ${current.date} → ${input.date}; ${current.people} → ${people} pasajeros.` }),
+        note: history }),
     });
     return preview;
   });

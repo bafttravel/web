@@ -2,21 +2,10 @@
 
 import { useState } from 'react';
 import type { Reservation } from '@/components/landing-reserva/types';
+import type { ItineraryPreview } from '@/lib/admin/reservation-itinerary';
 import AdminDatePicker from '@/components/admin/AdminDatePicker';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-
-type ItineraryPreview = {
-  revision: string;
-  total: number;
-  balance: number;
-  beforeTotal: number;
-  beforeBalance: number;
-  currency: string;
-  requiresSeats: boolean;
-  available: string[];
-  defaultSeats: string[];
-};
 
 export default function ReservationItineraryEditor({ reservation, submit, onClose }: {
   reservation: Reservation;
@@ -43,6 +32,8 @@ export default function ReservationItineraryEditor({ reservation, submit, onClos
   const money = (cents: number, currency: string) => /^[A-Z]{3}$/i.test(currency)
     ? new Intl.NumberFormat('es-AR', { style: 'currency', currency }).format(cents / 100)
     : `${(cents / 100).toFixed(2)} ${currency}`;
+  const quoteMoney = (cents: number | null) => cents === null ? 'Sin informar' : money(cents, preview?.currency ?? reservation.currency);
+  const balanceLabel = (cents: number) => `${quoteMoney(Math.abs(cents))}${cents < 0 ? ' a favor' : ''}`;
 
   async function save(commit: boolean) {
     setError('');
@@ -84,8 +75,23 @@ export default function ReservationItineraryEditor({ reservation, submit, onClos
     <label className="block text-sm">Motivo (opcional)<Input maxLength={500} value={note} disabled={busy} onChange={(event) => setNote(event.target.value)} /></label>
     {preview && <div className="space-y-2 rounded-md bg-slate-50 p-3 text-sm" aria-live="polite">
       <p>Pasajeros: {reservation.people} → <strong>{people}</strong></p>
-      <p>Total: {money(preview.beforeTotal, preview.currency)} → <strong>{money(preview.total, preview.currency)}</strong></p>
-      <p>Saldo: {money(preview.beforeBalance, preview.currency)} → <strong>{money(Math.abs(preview.balance), preview.currency)}{preview.balance < 0 && ' a favor'}</strong></p>
+      {date !== reservation.date && reservation.complimentary && <p>Se conserva la tarifa de cortesía.</p>}
+      {preview.beforeFare && preview.fare && <>
+        {(reservation.people > previousMinors || Number(adults) > 0) && <p>
+          Tarifa por adulto: {quoteMoney(preview.beforeFare.unitAmountAdults)} → <strong>{quoteMoney(preview.fare.unitAmountAdults)}</strong>
+        </p>}
+        {(previousMinors > 0 || Number(minors) > 0) && <p>
+          Tarifa por menor: {quoteMoney(preview.beforeFare.unitAmountMinors)} → <strong>{quoteMoney(preview.fare.unitAmountMinors)}</strong>
+        </p>}
+        <p>Excursión: {quoteMoney(preview.beforeFare.baseSubtotalAmount)} → <strong>{quoteMoney(preview.fare.baseSubtotalAmount)}</strong></p>
+        {Boolean(preview.extrasTotalAmount) && <p>Adicionales: <strong>{quoteMoney(preview.extrasTotalAmount)}</strong></p>}
+        {preview.adjustments !== 0 && <p>Ajustes registrados: <strong>{quoteMoney(preview.adjustments)}</strong></p>}
+      </>}
+      <p>Total: {quoteMoney(preview.beforeTotal)} → <strong>{quoteMoney(preview.total)}</strong></p>
+      {preview.total !== preview.beforeTotal && <p>
+        Diferencia: <strong>{preview.total > preview.beforeTotal ? '+' : ''}{quoteMoney(preview.total - preview.beforeTotal)}</strong>
+      </p>}
+      <p>Saldo: {balanceLabel(preview.beforeBalance)} → <strong>{balanceLabel(preview.balance)}</strong></p>
       {preview.requiresSeats && <fieldset className="flex flex-wrap gap-2">
         <legend>Butacas disponibles ({seats.length} de {people})</legend>
         {preview.available.map((seat) => <label className="rounded border px-2 py-1" key={seat}>
