@@ -9,7 +9,7 @@ import { computeVentaFinance } from '@/lib/sales/finance';
 import { reservationBusinessStatus, reservationServiceExecuted, reservationStatusLabels } from '@/lib/reservas/business-status';
 
 /** Voucher contents are rebuilt at delivery, not frozen weeks before pickup is assigned. */
-export async function currentReservationEmail(reservationId: string, type: string, queuedTo: unknown, issueAtMs: number, queuedVersion?: string | null): Promise<{
+export async function currentReservationEmail(reservationId: string, type: string, queuedTo: unknown, issueAtMs: number, queuedVersion?: string | null, jobId?: string): Promise<{
   suppressed: boolean;
   recipientChanged?: boolean;
   subject?: string;
@@ -26,6 +26,8 @@ export async function currentReservationEmail(reservationId: string, type: strin
   const snap = await adminDb.collection('reservas').doc(reservationId).get();
   if (!snap.exists) return { suppressed: true };
   const r = snap.data()!;
+  const activeVoucherJobId = r.emailDelivery?.customerVoucher?.jobId;
+  if (voucher && jobId && activeVoucherJobId && activeVoucherJobId !== jobId) return { suppressed: true };
   const customerEmail = String(r.customerEmail ?? '').trim();
   if (!customerEmail || customerEmail.toLowerCase() !== String(queuedTo ?? '').trim().toLowerCase() ||
       (r.statusLinkVersion ?? null) !== (queuedVersion ?? null)) {

@@ -21,7 +21,7 @@ import {
 } from '@/lib/reservas/code';
 import { buildDefaultEmailDelivery, buildQueuedEmailDelivery } from '@/lib/sales/status';
 import { buildReservationPricingSnapshot } from '@/lib/sales/orchestrator';
-import { calculateVoucherReminderSchedule } from '@/lib/vouchers/schedule';
+import { calculateVoucherReminderSchedule, voucherScheduleFields } from '@/lib/vouchers/schedule';
 import { resolveDepartureConfig } from '@/lib/packages/resolve-departure';
 import {
   Timestamp,
@@ -998,7 +998,7 @@ export async function POST(request: Request) {
                   mercadoPagoPaymentId: String(paymentId),
                   reservationId,
                   nextAttemptAt: nextAttemptAtVoucher!,
-                  scheduledDepartureAtMs: voucherSchedule.kind === 'scheduled' ? voucherSchedule.departureAtMs : null,
+                  ...voucherScheduleFields(voucherSchedule),
                   createdAt: now,
                   updatedAt: now,
                 });
@@ -1678,7 +1678,7 @@ export async function POST(request: Request) {
             mercadoPagoPaymentId: String(paymentId),
             reservationId,
             nextAttemptAt: nextAttemptAtVoucher!,
-            scheduledDepartureAtMs: voucherSchedule.kind === 'scheduled' ? voucherSchedule.departureAtMs : null,
+            ...voucherScheduleFields(voucherSchedule),
             createdAt: now,
             updatedAt: now,
           });

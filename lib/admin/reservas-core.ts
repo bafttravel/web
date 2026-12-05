@@ -57,6 +57,7 @@ import { reservationExtraLineAmount } from '@/lib/reservas/extra-pricing';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { argentinaDateKey, resolveAdminMovementDate } from '@/lib/admin/dates';
 import { initialReservationStatusError } from '@/lib/admin/manual-reservation';
+import { calculateVoucherReminderSchedule, voucherScheduleFields } from '@/lib/vouchers/schedule';
 
 const COLLECTION = 'reservas';
 
@@ -355,9 +356,6 @@ async function resolveReservationReferralAssignment(params: {
 async function enqueueReservationEmailJob(options: {
   reservationId: string;
   type: 'cliente_confirmacion_compra' | 'cliente_voucher_48hs' | 'admin_aviso';
-  nextAttemptAt?: Timestamp;
-  jobId?: string;
-  scheduledDepartureAtMs?: number;
 }) {
   const reservation = await getReservaById(options.reservationId);
   if (!reservation) throw new Error('Venta no encontrada');
@@ -388,7 +386,7 @@ async function enqueueReservationEmailJob(options: {
   };
 
   const now = Timestamp.now();
-  const jobId = options.jobId || `${options.reservationId}_${options.type}_${Date.now()}`;
+  const jobId = `${options.reservationId}_${options.type}_${Date.now()}`;
   const emailJobRef = doc(db, 'emailJobs', jobId);
   const reservationRef = doc(db, COLLECTION, options.reservationId);
   const voucherEmail = options.type === 'cliente_voucher_48hs' ? buildClienteVoucherEmail(emailData) : null;
@@ -401,10 +399,27 @@ async function enqueueReservationEmailJob(options: {
   const html = voucherEmail?.html ?? (isConfirmation ? buildClienteCompraConfirmadaHtml(emailData) : buildAdminNuevaReservaHtml(emailData));
   const text = voucherEmail?.text ?? (isConfirmation ? buildClienteCompraConfirmadaText(emailData) : buildAdminNuevaReservaText(emailData));
 
-  await runTransaction(db, async (tx) => {
+  return runTransaction(db, async (tx) => {
     const [existing, current] = await Promise.all([tx.get(emailJobRef), tx.get(reservationRef)]);
-    if (existing.exists()) return;
+    if (existing.exists()) return jobId;
     if (!current.exists() || current.data().status === 'cancelled') throw new Error('La reserva ya no está disponible para este envío.');
+    const record = current.data();
+    let nextAttemptAt = now;
+    let voucherFields;
+    if (voucherEmail) {
+      const activeId = record.emailDelivery?.customerVoucher?.jobId;
+      if (typeof activeId === 'string' && !activeId.includes('/')) {
+        const active = await tx.get(doc(db, 'emailJobs', activeId));
+        if (active.exists() && active.data().status !== 'cancelled') return activeId;
+      }
+      const schedule = calculateVoucherReminderSchedule({
+        date: record.date, departureTime: record.operations?.pickupTime || record.departureTime,
+        timeZone: record.timeZone ?? record.timezone, nowMs: now.toMillis(),
+      });
+      if (schedule.kind !== 'scheduled') throw new Error('La reserva necesita una salida futura para programar el voucher.');
+      nextAttemptAt = Timestamp.fromMillis(schedule.nextAttemptAtMs);
+      voucherFields = voucherScheduleFields(schedule);
+    }
     tx.set(emailJobRef, buildEmailJobDocument({
       type: options.type,
       to,
@@ -414,19 +429,19 @@ async function enqueueReservationEmailJob(options: {
       text,
       reservationId: options.reservationId,
       now,
-      nextAttemptAt: options.nextAttemptAt || now,
+      nextAttemptAt,
       extra: {
-        ...(typeof options.scheduledDepartureAtMs === 'number' ? { scheduledDepartureAtMs: options.scheduledDepartureAtMs } : {}),
+        ...voucherFields,
         ...(options.type.startsWith('cliente_') ? { statusLinkVersion: reservation.statusLinkVersion ?? null } : {}),
       },
     }));
     tx.update(reservationRef, {
       [emailDeliveryPathForJobType(options.type)]: buildEmailDeliveryState({ status: 'queued', now, jobId }),
+      ...(voucherFields ? { voucherScheduledAt: nextAttemptAt, voucherSent: false, voucherSentAt: null } : {}),
       updatedAt: now,
     });
+    return jobId;
   });
-
-  return jobId;
 }
 
 export async function createReservaCore(request: Request, ctx: ReservaActorContext) {
@@ -611,7 +626,14 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
 
     const packageOperationsDoc = await adminDb?.collection('packageOperations').doc(paquete.id).get();
     const operationInput = { ...(payload.operations ?? { ...EMPTY_RESERVATION_OPERATIONS }), serviceExecuted: false, automaticEmails: true };
-    const operations = await snapshotOperations(operationInput, packageOperationsDoc?.data() as PackageOperations | undefined);
+    let operations;
+    try {
+      operations = await snapshotOperations(operationInput, packageOperationsDoc?.data() as PackageOperations | undefined, {
+        selectProvider: !isVendor,
+      });
+    } catch (error) {
+      return NextResponse.json({ error: getErrorMessage(error, 'No se pudo validar la operación de la reserva') }, { status: 400 });
+    }
     const reservaRef = payload.requestId ? doc(db, COLLECTION, payload.requestId) : doc(collection(db, COLLECTION));
     const seatsNeeded = Boolean(status !== 'cancelled' && seatsEnabled && seatLayoutId && payload.date !== 'sin-fecha');
     const departureId = getSeatDepartureId(paquete.id, payload.date);

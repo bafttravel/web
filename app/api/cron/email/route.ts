@@ -4,6 +4,7 @@ import { adminDb } from '@/lib/firebaseAdmin';
 import { adminCreationTime } from '@/lib/admin/dates';
 import { isResendConfigured } from '@/lib/resend';
 import { sendEmailJobNow } from '@/lib/sales/send-email-job';
+import { migrateVoucherSchedule } from '@/lib/sales/migrate-voucher-schedule';
 
 export const runtime = 'nodejs';
 
@@ -38,6 +39,7 @@ export async function GET(request: Request) {
   const counts = { sent: 0, failed: 0, deferred: 0, cancelled: 0 };
   const processed: string[] = [];
   try {
+    await migrateVoucherSchedule(adminDb).catch((error) => console.error('[emails] No se pudo actualizar el horario de los vouchers pendientes', error));
     for (const id of await fetchPendingJobIds()) {
       try {
         const result = await sendEmailJobNow(id, { scheduled: true });

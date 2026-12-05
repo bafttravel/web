@@ -23,7 +23,7 @@ import { getPayment, isPaymentApproved, mapPaymentStatusToReservationStatus, sea
 import { normalizeDigits, normalizeEmail, reserveNextReservationCode } from '@/lib/reservas/code';
 import { buildQueuedEmailDelivery } from '@/lib/sales/status';
 import { buildReservationPricingSnapshot } from '@/lib/sales/orchestrator';
-import { calculateVoucherReminderSchedule } from '@/lib/vouchers/schedule';
+import { calculateVoucherReminderSchedule, voucherScheduleFields } from '@/lib/vouchers/schedule';
 import { buildReferredByFromCode } from '@/lib/referrals';
 import { resolveDepartureConfig } from '@/lib/packages/resolve-departure';
 
@@ -559,7 +559,7 @@ export async function POST(request: Request) {
           mercadoPagoPaymentId: String(directPaymentId),
           reservationId,
           nextAttemptAt: nextAttemptAtVoucher!,
-          scheduledDepartureAtMs: voucherSchedule.kind === 'scheduled' ? voucherSchedule.departureAtMs : null,
+          ...voucherScheduleFields(voucherSchedule),
           createdAt: now,
           updatedAt: now,
         });

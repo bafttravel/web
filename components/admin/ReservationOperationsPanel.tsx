@@ -11,6 +11,9 @@ import { reservationWhatsAppRecipient, reservationWhatsAppUrl } from '@/lib/rese
 import { salesChannelLabel } from '@/lib/admin/sales-channels';
 import { FileDown, Pencil } from 'lucide-react';
 import { SiWhatsapp } from 'react-icons/si';
+import ReservationProviderField, { useReservationProviders } from './ReservationProviderField';
+import { reservationOperationLabels } from '@/lib/admin/reservation-operation-labels';
+import { reservationServiceExecuted } from '@/lib/reservas/business-status';
 
 const commissionMethodLabel = (method?: CommissionPaymentMethod | '') => method ? ({ cash: 'Pesos / efectivo', transfer: 'Transferencia / depósito', card: 'Tarjeta de crédito' } satisfies Record<CommissionPaymentMethod, string>)[method] : 'Sin definir';
 
@@ -24,6 +27,9 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
 }) {
   const [editing, setEditing] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const providerCatalog = useReservationProviders(editing ? reservation.packageId ?? reservation.experienceId : '');
+  const operation = reservationOperationLabels(reservation);
+  const providerLocked = reservation.status === 'cancelled' || reservationServiceExecuted(reservation);
   const whatsappRecipient = reservationWhatsAppRecipient(reservation);
   const whatsappLabel = whatsappRecipient ? 'Abrir chat de WhatsApp' : 'Compartir por WhatsApp';
   const cancelEditing = () => {
@@ -43,7 +49,7 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
     finally { setDownloading(false); }
   };
   return <section className="admin-sale-card admin-sale-operations">
-    <header className="admin-sale-section-heading"><div><h2>Operación y retiro</h2><p>Quién vendió, cómo se coordina el retiro y las indicaciones para el equipo.</p></div><div className="admin-sale-section-actions">
+    <header className="admin-sale-section-heading"><div><h2>Operación y retiro</h2><p>Quién vendió, qué proveedor presta el servicio y cómo se coordina el retiro.</p></div><div className="admin-sale-section-actions">
       <Button type="button" size="sm" variant="outline" aria-label="Descargar voucher PDF" disabled={downloading} onClick={() => void download()}><FileDown className="h-4 w-4" />{downloading ? 'Generando PDF…' : 'Voucher PDF'}</Button>
       <Button type="button" size="sm" variant="outline" className="admin-sale-whatsapp" disabled={disabled}
         title={whatsappRecipient ? `Chat con +${whatsappRecipient}` : 'Elegí el destinatario en WhatsApp'}
@@ -53,13 +59,17 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
       <Button type="button" size="sm" variant={editing ? 'outline' : 'default'} disabled={disabled} onClick={() => editing ? cancelEditing() : setEditing(true)}>{editing ? 'Cancelar edición' : <><Pencil className="h-4 w-4" />Editar operación</>}</Button>
     </div></header>
     <div className="grid gap-3 rounded-xl bg-slate-50 p-3 text-sm sm:grid-cols-2">
-      <p>Venta realizada por: <strong>{reservation.operations?.sellerHotelId ? reservation.operations.sellerHotelName || 'Hotel vendedor' : 'BAFT · venta directa'}</strong></p>
+      <p>Venta realizada por: <strong>{operation.sellerHotel}</strong></p>
       <p>Canal: <strong>{salesChannelLabel(reservation.operations?.channel ?? '')}</strong></p>
       {reservation.operations?.sellerHotelId && <p>Medio de pago: <strong>{commissionMethodLabel(reservation.operations.commissionMethod)}</strong></p>}
-      <p>Retiro: <strong>{[reservation.operations?.pickupHotelName, reservation.operations?.pickupAddress].filter(Boolean).join(' — ') || 'A confirmar'}</strong></p>
-      <p>Horario: <strong>{reservation.operations?.pickupTime || 'A confirmar'}</strong></p>
+      <p>{operation.pickupLabel}: <strong>{operation.pickup}</strong></p>
+      <p>Horario: <strong>{operation.pickupTime || 'A confirmar'}</strong></p>
+      <p>Proveedor: <strong>{operation.providers}</strong></p>
     </div>
-    {editing && <form className="admin-sale-operations-form" onSubmit={(event) => event.preventDefault()}><fieldset disabled={disabled} className="admin-sale-operations-fieldset"><ReservationOperationsFields value={value} onChange={onChange} /></fieldset>
+     {editing && <form className="admin-sale-operations-form" onSubmit={(event) => event.preventDefault()}><fieldset disabled={disabled} className="admin-sale-operations-fieldset"><ReservationOperationsFields value={value} onChange={onChange} />
+        <ReservationProviderField catalog={providerCatalog} value={value.providerId} existing={reservation.operations?.providers ?? []}
+          onChange={(providerId) => onChange({ ...value, providerId })} disabled={disabled || providerLocked} />
+      </fieldset>
       <div className="admin-sale-inline-hint">Los cambios de esta sección se aplicarán con el botón flotante de guardar.</div>
     </form>}
   </section>;

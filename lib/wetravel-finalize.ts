@@ -23,7 +23,7 @@ import { buildReservationPricingSnapshot } from '@/lib/sales/orchestrator';
 import { buildReferredByFromCode } from '@/lib/referrals';
 import { resolveDepartureConfig } from '@/lib/packages/resolve-departure';
 import type { WeTravelNormalizedEvent } from '@/lib/wetravel-events';
-import { calculateVoucherReminderSchedule } from '@/lib/vouchers/schedule';
+import { calculateVoucherReminderSchedule, voucherScheduleFields } from '@/lib/vouchers/schedule';
 
 function formatAmount(amountTotal: number, currency: string) {
   const value = amountTotal / 100;
@@ -192,7 +192,7 @@ export async function finalizeWeTravelPaidCheckout(input: {
     if (!voucherSnap.exists() && shouldQueueVoucher) tx.set(voucherJobRef, { type: 'cliente_voucher_48hs', status: 'pending', to: customerEmail, from, replyTo,
       ...voucherEmail, attempts: 0, lastError: null,
       providerMessageId: null, sentAt: null, wetravelPaymentId: paymentId, reservationId, nextAttemptAt: nextVoucherAt!,
-      scheduledDepartureAtMs: voucherSchedule.kind === 'scheduled' ? voucherSchedule.departureAtMs : null, createdAt: now, updatedAt: now });
+      ...voucherScheduleFields(voucherSchedule), createdAt: now, updatedAt: now });
     if (!adminSnap.exists() && INTERNAL_NOTIFICATIONS_EMAIL) tx.set(adminJobRef, { type: 'admin_aviso', status: 'pending', to: INTERNAL_NOTIFICATIONS_EMAIL, from, replyTo,
       subject: `Nueva reserva: ${finalTitle} — ${customerName || customerEmail}`, html: htmlAdmin, text: textAdmin, attempts: 0, lastError: null,
       providerMessageId: null, sentAt: null, wetravelPaymentId: paymentId, reservationId, nextAttemptAt: now, createdAt: now, updatedAt: now });

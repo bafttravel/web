@@ -1,5 +1,6 @@
 'use client';
 import ManualReservationFlow, { loadReservationHotels } from './ManualReservationFlow';
+import ReservationProviderField, { useReservationProviders } from './ReservationProviderField';
 import AddonDisclosureButton from './AddonDisclosureButton';
 import { initialReservationStatusError, type InitialPayment } from '@/lib/admin/manual-reservation';
 import AdminDatePicker from './AdminDatePicker';
@@ -221,6 +222,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
       document: traveler.document ?? '',
     }))
   );
+  const providerCatalog = useReservationProviders(hideVendorSelect ? '' : selectedPackageId, getReservationToken);
 
   const selectedPaquete = useMemo(
     () => paquetes.find((item) => item.id === selectedPackageId) ?? null,
@@ -553,6 +555,14 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
       return;
     }
     if (!hideVendorSelect && dateOptions.length && !dateOptions.includes(date)) { toast.error('Seleccioná una salida de la excursión elegida'); return; }
+    if (!hideVendorSelect && providerCatalog.status !== 'ready') {
+      toast.error('Esperá a que se carguen los proveedores de la excursión.');
+      return;
+    }
+    if (!hideVendorSelect && providerCatalog.providers.length > 1 && !operations.providerId) {
+      toast.error('Seleccioná un proveedor para esta excursión.');
+      return;
+    }
     if (!user && !getReservationToken) {
       toast.error('Debes iniciar sesión para crear la reserva');
       return;
@@ -712,16 +722,19 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                        placeholder="Buscá una excursión…"
                        value={selectedPackageId}
                        onValueChange={(value) => {
-                         setSelectedPackageId(value);
-                         setManualExtras((items) => items.filter((item) => item.key.startsWith('catalog:')));
-                         if (!hideVendorSelect) {
+                          setSelectedPackageId(value);
+                          setManualExtras((items) => items.filter((item) => item.key.startsWith('catalog:')));
+                          if (!hideVendorSelect) {
+                            setOperations((current) => ({ ...current, providerId: undefined }));
                            setInitialAmount('');
                            setCourtesyChecked(false);
                          }
                        }}
                      />
                 </div>
-                  {!hideStatus && <div className="space-y-1">
+                {!hideVendorSelect && selectedPaquete && <ReservationProviderField catalog={providerCatalog}
+                  value={operations.providerId} onChange={(providerId) => setOperations((current) => ({ ...current, providerId }))} disabled={submitting} />}
+                   {!hideStatus && <div className="space-y-1">
                     <Label htmlFor="reservation-status">Estado inicial</Label>
                     <select
                       id="reservation-status"
@@ -1355,7 +1368,9 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
               </div>
               {!hideVendorSelect && <>
                 <div className="px-4 py-2.5"><p className="admin-eyebrow">Venta</p><p>{operations.sellerHotelId ? selectedSellerHotel?.name || 'Hotel por seleccionar' : 'BAFT'} · {salesChannelLabel(operations.channel)}</p></div>
-                <div className="px-4 py-2.5"><p className="admin-eyebrow">Retiro</p><p>{selectedPickupHotel?.name || operations.pickupAddress || 'Punto a confirmar'}</p><p className="admin-caption">{operations.pickupTime || 'Horario a confirmar'}</p></div>
+                 <div className="px-4 py-2.5"><p className="admin-eyebrow">Retiro</p><p>{selectedPickupHotel?.name || operations.pickupAddress || 'Punto a confirmar'}</p><p className="admin-caption">{operations.pickupTime || 'Horario a confirmar'}</p></div>
+                 <div className="px-4 py-2.5"><p className="admin-eyebrow">Proveedor</p><p>{providerCatalog.providers.find(({ id }) => id === operations.providerId)?.name ||
+                   (providerCatalog.providers.length === 1 ? providerCatalog.providers[0].name : providerCatalog.providers.length > 1 ? 'Por seleccionar' : 'Sin asignar')}</p></div>
               </>}
             </div>
 

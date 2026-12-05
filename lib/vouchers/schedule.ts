@@ -1,12 +1,9 @@
-export const VOUCHER_REMINDER_HOURS = 24;
+export const VOUCHER_REMINDER_TIME = '08:00';
 export const DEFAULT_VOUCHER_TIME_ZONE = 'America/Argentina/Buenos_Aires';
-export const DEFAULT_VOUCHER_DEPARTURE_TIME = '09:00';
 
 export type VoucherScheduleSkipReason =
   | 'missing_departure_date'
   | 'invalid_departure_date'
-  | 'invalid_departure_time'
-  | 'invalid_time_zone'
   | 'departure_already_passed';
 
 export type VoucherReminderSchedule =
@@ -16,7 +13,7 @@ export type VoucherReminderSchedule =
       reminderAtMs: number;
       nextAttemptAtMs: number;
       timeZone: string;
-      departureTime: string;
+      departureTime: string | null;
     }
   | { kind: 'skipped'; reason: VoucherScheduleSkipReason };
 
@@ -96,23 +93,25 @@ export function calculateVoucherReminderSchedule(input: {
   if (!date || date === 'sin-fecha') return { kind: 'skipped', reason: 'missing_departure_date' };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { kind: 'skipped', reason: 'invalid_departure_date' };
 
-  const rawTime = typeof input.departureTime === 'string' ? input.departureTime.trim() : '';
-  const departureTime = rawTime || DEFAULT_VOUCHER_DEPARTURE_TIME;
-  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(departureTime)) return { kind: 'skipped', reason: 'invalid_departure_time' };
+  const calendarDate = wallClockToEpoch(date, '00:00', 'UTC');
+  if (calendarDate === null) return { kind: 'skipped', reason: 'invalid_departure_date' };
+  const previousDate = new Date(calendarDate - 86_400_000).toISOString().slice(0, 10);
+  const reminderAtMs = wallClockToEpoch(previousDate, VOUCHER_REMINDER_TIME, DEFAULT_VOUCHER_TIME_ZONE);
+  if (reminderAtMs === null) return { kind: 'skipped', reason: 'invalid_departure_date' };
 
-  const timeZone = typeof input.timeZone === 'string' && input.timeZone.trim()
-    ? input.timeZone.trim()
-    : DEFAULT_VOUCHER_TIME_ZONE;
-  const departureAtMs = wallClockToEpoch(date, departureTime, timeZone);
-  if (departureAtMs === null) {
-    // Distinguish a malformed local date from an invalid IANA timezone.
-    if (!readWallClockParts(Date.now(), timeZone)) return { kind: 'skipped', reason: 'invalid_time_zone' };
-    return { kind: 'skipped', reason: 'invalid_departure_date' };
-  }
+  // The actual departure is only a cutoff for late bookings, never an input to the reminder time.
+  const rawTime = typeof input.departureTime === 'string' ? input.departureTime.trim() : '';
+  const departureTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(rawTime) ? rawTime : null;
+  const requestedZone = typeof input.timeZone === 'string' ? input.timeZone.trim() : '';
+  const timeZone = requestedZone && readWallClockParts(calendarDate, requestedZone) ? requestedZone : DEFAULT_VOUCHER_TIME_ZONE;
+  const nextDate = new Date(calendarDate + 86_400_000).toISOString().slice(0, 10);
+  const departureAtMs = (departureTime ? wallClockToEpoch(date, departureTime, timeZone) : null)
+    ?? wallClockToEpoch(nextDate, '00:00', timeZone)
+    ?? wallClockToEpoch(nextDate, '00:00', DEFAULT_VOUCHER_TIME_ZONE);
+  if (departureAtMs === null) return { kind: 'skipped', reason: 'invalid_departure_date' };
 
   const nowMs = input.nowMs ?? Date.now();
   if (!Number.isFinite(nowMs) || departureAtMs <= nowMs) return { kind: 'skipped', reason: 'departure_already_passed' };
-  const reminderAtMs = departureAtMs - VOUCHER_REMINDER_HOURS * 60 * 60 * 1000;
   return {
     kind: 'scheduled',
     departureAtMs,
@@ -121,6 +120,26 @@ export function calculateVoucherReminderSchedule(input: {
     timeZone,
     departureTime,
   };
+}
+
+export function voucherScheduleFields(schedule: VoucherReminderSchedule) {
+  return {
+    scheduledDepartureAtMs: schedule.kind === 'scheduled' ? schedule.departureAtMs : null,
+    scheduledReminderAtMs: schedule.kind === 'scheduled' ? schedule.reminderAtMs : null,
+  };
+}
+
+export function sentVoucherMatchesDate(
+  job: { scheduledReminderAtMs?: unknown; scheduledDepartureAtMs?: unknown },
+  date: string,
+  schedule: Extract<VoucherReminderSchedule, { kind: 'scheduled' }>,
+) {
+  if (typeof job.scheduledReminderAtMs === 'number') return job.scheduledReminderAtMs === schedule.reminderAtMs;
+  if (typeof job.scheduledDepartureAtMs !== 'number') return true;
+  const parts = readWallClockParts(job.scheduledDepartureAtMs, schedule.timeZone);
+  if (!parts) return true;
+  const [year, month, day] = date.split('-').map(Number);
+  return parts.year === year && parts.month === month && parts.day === day;
 }
 
 export function decideVoucherDelivery(input: {
@@ -138,9 +157,7 @@ export function decideVoucherDelivery(input: {
   if (schedule.kind === 'skipped') {
     const messages: Record<VoucherScheduleSkipReason, string> = {
       missing_departure_date: 'La reserva no tiene una fecha de salida.',
-      invalid_departure_date: 'La fecha u hora de salida no es válida.',
-      invalid_departure_time: 'La hora de salida no es válida.',
-      invalid_time_zone: 'La zona horaria de la salida no es válida.',
+      invalid_departure_date: 'La fecha de salida no es válida.',
       departure_already_passed: 'La salida ya ocurrió; no se envía un recordatorio vencido.',
     };
     return { action: 'cancel', reason: messages[schedule.reason], schedule };

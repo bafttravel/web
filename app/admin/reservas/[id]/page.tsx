@@ -547,11 +547,12 @@ export default function ReservaDetailPage() {
     setSavingChanges(true);
     try {
       if (operationDirty) {
-        await operationsFetch('/api/admin/reservation-operations', {
+        const result = await operationsFetch<{ operations: NonNullable<Reservation['operations']> }>('/api/admin/reservation-operations', {
           method: 'PATCH',
           body: JSON.stringify({ reservationId: reserva.id, operations: operationDraft }),
         });
-        setReserva((current) => current ? { ...current, operations: { ...current.operations, ...operationDraft } as NonNullable<Reservation['operations']> } : current);
+        setReserva((current) => current ? { ...current, operations: result.operations } : current);
+        setOperationDraft(operationDraftFrom({ ...reserva, operations: result.operations }));
         await load(false, false, true);
       }
 

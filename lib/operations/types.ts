@@ -45,11 +45,12 @@ export type ReservationOperationsInput = {
   pickupHotelId: string;
   pickupAddress: string;
   pickupTime: string;
+  providerId?: string;
   notes: string;
   diet: string;
   automaticEmails: boolean;
 };
-export type ReservationOperations = ReservationOperationsInput & {
+export type ReservationOperations = Omit<ReservationOperationsInput, 'providerId'> & {
   /** Legacy storage only. Never collect, display or export this retired field. */
   room?: string;
   sellerHotelName: string;
@@ -59,6 +60,7 @@ export type ReservationOperations = ReservationOperationsInput & {
   costsComplete: boolean;
   version: 1;
 };
+export type ReservationProviderOption = { id: string; name: string };
 export type PaymentRecord = {
   id: string;
   reservationId: string;

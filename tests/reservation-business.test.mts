@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import type { Firestore } from 'firebase-admin/firestore';
 import type { Reservation } from '../components/landing-reserva/types.ts';
+import { reservationOperationLabels } from '../lib/admin/reservation-operation-labels.ts';
+import { listReservationProviders, snapshotOperations } from '../lib/operations/server.ts';
+import { EMPTY_PACKAGE_OPERATIONS, EMPTY_RESERVATION_OPERATIONS } from '../lib/operations/types.ts';
 import { reservationBusinessStatus, reservationServiceExecuted } from '../lib/reservas/business-status.ts';
 import { repriceItinerary } from '../lib/reservas/itinerary-pricing.ts';
 import { changeReservationItinerary, itinerarySchema } from '../lib/admin/reservation-itinerary.ts';
@@ -256,6 +259,48 @@ test('reprogramar respeta pagos y liquidaciones, evita cambiar moneda y conserva
   const courtesy = await change({ preview: true });
   assert.equal(courtesy.total, courtesy.beforeTotal);
   assert.equal(updates.length, 0);
+});
+
+test('la operación usa únicamente proveedores activos de la excursión y conserva las asignaciones históricas', async () => {
+  const rule = { type: 'per_person', value: 3500, currency: 'ARS' } as const;
+  const rules = ['sur', 'norte', 'inactivo'].map((providerId) => ({ providerId, rule }));
+  const packageOps = { ...EMPTY_PACKAGE_OPERATIONS, providers: rules, costsComplete: true };
+  const counterparties = {
+    sur: { kind: 'provider', name: 'Operador Sur', active: true },
+    norte: { kind: 'provider', name: 'Operador Norte', active: true },
+    inactivo: { kind: 'provider', name: 'Proveedor anterior', active: false },
+  };
+  const db = {
+    collection: () => ({ doc: (id: string) => ({ id, get: async () => ({ data: () => packageOps }) }) }),
+    getAll: async (...refs: Array<{ id: keyof typeof counterparties }>) =>
+      refs.map(({ id }) => ({ id, exists: id in counterparties, data: () => counterparties[id] })),
+  } as unknown as Firestore;
+  const options = { selectProvider: true, db };
+  assert.deepEqual(await listReservationProviders(db, 'excursion'), [
+    { id: 'norte', name: 'Operador Norte' }, { id: 'sur', name: 'Operador Sur' },
+  ]);
+  await assert.rejects(snapshotOperations(EMPTY_RESERVATION_OPERATIONS, packageOps, options), /Seleccioná un proveedor/);
+  for (const providerId of ['inactivo', 'otro']) {
+    await assert.rejects(snapshotOperations({ ...EMPTY_RESERVATION_OPERATIONS, providerId }, packageOps, options), /no está disponible/);
+  }
+  const operations = await snapshotOperations({ ...EMPTY_RESERVATION_OPERATIONS, providerId: 'sur' }, packageOps, options);
+  assert.deepEqual(operations.providers, [{ providerId: 'sur', name: 'Operador Sur', rule }]);
+  assert.equal('providerId' in operations, false);
+  const single = await snapshotOperations(EMPTY_RESERVATION_OPERATIONS, { ...packageOps, providers: rules.slice(1) }, options);
+  assert.equal(single.providers[0].providerId, 'norte');
+  const empty = await snapshotOperations(EMPTY_RESERVATION_OPERATIONS, { ...packageOps, providers: rules.slice(2) }, options);
+  assert.deepEqual(empty.providers, []);
+  assert.equal(empty.costsComplete, false);
+  const history = [{ providerId: 'removed', name: 'Operador histórico', rule }];
+  const preserved = await snapshotOperations(EMPTY_RESERVATION_OPERATIONS, packageOps, {
+    db, preserveProviders: { providers: history, costsComplete: true },
+  });
+  assert.deepEqual(preserved.providers, history);
+  assert.deepEqual(reservationOperationLabels({
+    operations: { ...operations, sellerHotelId: 'venta', sellerHotelName: 'Hotel Lago', pickupType: 'hotel',
+      pickupHotelId: 'retiro', pickupHotelName: 'Hotel Centro', pickupAddress: 'Av. Roca 100', pickupTime: '07:30' },
+  }), { sellerHotel: 'Hotel Lago', pickupLabel: 'Hotel de retiro', pickup: 'Hotel Centro — Av. Roca 100', pickupTime: '07:30', providers: 'Operador Sur' });
+  assert.equal(reservationOperationLabels({ customerHotel: 'Hostería histórica' }).pickup, 'Hostería histórica');
 });
 
 test('el enlace privado cifra la reserva, se puede reintentar y rechaza alteraciones, vencimiento y cambio de contacto', (t) => {

@@ -46,7 +46,7 @@ async function completeService(db: Firestore, ref: DocumentReference, activeSinc
     const operations = current.operations ?? await snapshotOperations({
       ...EMPTY_RESERVATION_OPERATIONS,
       channel: current.createdByAdmin ? 'front' : 'web',
-    }, packageOps, packageOps?.providers?.map(({ providerId }) => providerId));
+    }, packageOps, { allowInactive: packageOps?.providers?.map(({ providerId }) => providerId), db, tx });
 
     const now = Timestamp.fromMillis(nowMs);
     const note = 'Servicio realizado automáticamente';

@@ -6,6 +6,7 @@ import { prepareReservationOperations } from '@/lib/operations/lifecycle';
 import { getFromEmail, normalizeEmailSender, resend } from '@/lib/resend';
 import { canCancelEmailJob } from './email-jobs';
 import { finishEmailJob, type QueuedEmailJob } from './email-queue-server';
+import { voucherScheduleFields } from '@/lib/vouchers/schedule';
 
 export type SendEmailJobResult =
   | { ok: true; jobId: string; providerMessageId: string | null }
@@ -39,6 +40,7 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
 
   const { job } = claim;
   let providerMessageId: string | null;
+  let voucherTiming: ReturnType<typeof voucherScheduleFields> | undefined;
   try {
     let attachments: Array<{ filename: string; content: Buffer }> | undefined;
     if (!job.reservationId && job.type.startsWith('cliente_')) {
@@ -47,7 +49,7 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
     if (job.reservationId) {
       if (scheduled) await prepareReservationOperations(job.reservationId).catch((error) => console.error('[emails] operaciones:', error));
       const issueAt = Math.max(adminCreationTime(job.createdAt) ?? 0, job.scheduledDepartureAtMs ?? 0) || Date.now();
-      const content = await currentReservationEmail(job.reservationId, job.type, job.to, issueAt, job.statusLinkVersion);
+      const content = await currentReservationEmail(job.reservationId, job.type, job.to, issueAt, job.statusLinkVersion, jobId);
       const decision = content.voucherDecision;
       const reason = content.suppressed ? 'La reserva no está activa o cambió el destinatario.'
         : decision?.action === 'cancel' ? decision.reason : null;
@@ -60,10 +62,11 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
       if (decision?.action === 'defer') {
         const nextAttemptAt = Timestamp.fromMillis(decision.schedule.nextAttemptAtMs);
         await finishEmailJob(db, jobId, job, {
-          status: 'pending', nextAttemptAt, scheduledDepartureAtMs: decision.schedule.departureAtMs, lastError: null,
+          status: 'pending', nextAttemptAt, ...voucherScheduleFields(decision.schedule), lastError: null,
         }, { status: 'queued', now: Timestamp.now(), nextAttemptAt });
         return { ok: true, jobId, deferred: true, nextAttemptAt: nextAttemptAt.toMillis() };
       }
+      if (decision?.action === 'send') voucherTiming = voucherScheduleFields(decision.schedule);
       job.subject = content.subject ?? job.subject;
       job.replyTo = content.replyTo ?? job.replyTo;
       job.html = content.html ?? job.html;
@@ -97,7 +100,7 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
     const now = Timestamp.now();
     await finishEmailJob(db, jobId, job, {
       status: 'sent', attempts: (Number(job.attempts) || 0) + 1, sentAt: now, providerMessageId,
-      nextAttemptAt: null, lastError: null,
+      nextAttemptAt: null, lastError: null, ...voucherTiming,
     }, { status: 'sent', now, providerMessageId });
   } catch (error) {
     // The provider already accepted the message. Keep the job claimed instead of retrying delivery.

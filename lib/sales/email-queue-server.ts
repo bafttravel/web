@@ -1,5 +1,5 @@
 import { Timestamp, type DocumentData, type DocumentSnapshot, type Firestore, type Transaction } from 'firebase-admin/firestore';
-import { buildEmailDeliveryState, canCancelEmailJob, emailDeliveryPathForJobType, type VentaEmailJobStatus, type VentaEmailJobType } from './email-jobs';
+import { buildEmailDeliveryState, canCancelEmailJob, emailDeliveryPathForJobType, type VentaEmailJobStatus, type VentaEmailJobType } from './email-jobs.ts';
 
 export type QueuedEmailJob = {
   status: VentaEmailJobStatus;
@@ -14,6 +14,7 @@ export type QueuedEmailJob = {
   reservationId?: string;
   statusLinkVersion?: string | null;
   scheduledDepartureAtMs?: number | null;
+  scheduledReminderAtMs?: number | null;
   nextAttemptAt?: unknown;
   createdAt?: Timestamp;
   providerMessageId?: string | null;

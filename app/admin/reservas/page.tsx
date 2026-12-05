@@ -1,4 +1,7 @@
 'use client';
+
+import { reservationOperationLabels } from '@/lib/admin/reservation-operation-labels';
+import { salesChannelLabel } from '@/lib/admin/sales-channels';
 import AdminDatePicker from '@/components/admin/AdminDatePicker';
 import { adminDateLabel, adminDateTimeLabel } from '@/lib/admin/dates';
 
@@ -671,7 +674,7 @@ export default function ReservasPage() {
                 <TableHeader className="[&_tr]:border-black/5">
                   <TableRow className="border-black/5 hover:bg-transparent">
                     <TableHead className="w-12 px-3" />
-                    <TableHead className="px-4">Paquete</TableHead>
+                   <TableHead className="px-4">Excursión y operación</TableHead>
                     <TableHead>Cliente</TableHead>
                     <TableHead>Fecha</TableHead>
                     <TableHead>Monto</TableHead>
@@ -1009,6 +1012,7 @@ export default function ReservasPage() {
                     }
 
                     const r = sale.reservation;
+                    const operation = reservationOperationLabels(r);
                     const isBusy = actionLoadingId === r.id;
                     const ventaStatuses = buildVentaStatuses(r);
                     const paymentLabel = paymentMethodLabel(r.pricingSnapshot?.paymentMethod ?? r.paymentMethod);
@@ -1031,7 +1035,7 @@ export default function ReservasPage() {
                         <TableCell className="px-4">
                           <div className="min-w-0">
                             <div className="font-semibold text-gray-900 truncate max-w-[320px]">
-                              {r.experienceTitle}
+                              {r.packageTitle || r.experienceTitle}
                             </div>
                             <div className="mt-1 flex flex-wrap items-center gap-2">
                               <Badge variant={paymentVariant} className="text-[11px]">
@@ -1039,13 +1043,19 @@ export default function ReservasPage() {
                               </Badge>
                                <ReservationStatusBadge status={r.businessStatus ?? r.status} />
                                {reservationServiceExecuted(r) && <ReservationStatusBadge status="realized" />}
-                               <Badge variant="outline" className="text-[11px]">{r.referredBy?.vendorName || 'BAFT'}</Badge>
+                               {r.referredBy?.vendorName && <Badge variant="outline" className="text-[11px]">Referido: {r.referredBy.vendorName}</Badge>}
                               <span className="text-[11px] text-gray-400 font-mono">
-                                {(r as any).reservationCode ? String((r as any).reservationCode) : r.id}
+                                {r.reservationCode || 'Sin código'}
                               </span>
                             </div>
+                            <dl className="mt-2 max-w-[320px] space-y-0.5 whitespace-normal break-words text-xs text-slate-600">
+                              <div><dt className="inline font-medium">Hotel vendedor: </dt><dd className="inline">{operation.sellerHotel}</dd></div>
+                              <div><dt className="inline font-medium">{operation.pickupLabel}: </dt><dd className="inline">{operation.pickup}{operation.pickupTime ? ` · ${operation.pickupTime}` : ''}</dd></div>
+                              <div><dt className="inline font-medium">Proveedor: </dt><dd className="inline">{operation.providers}</dd></div>
+                              {r.operations?.channel && <div><dt className="inline font-medium">Canal: </dt><dd className="inline">{salesChannelLabel(r.operations.channel)}</dd></div>}
+                            </dl>
                           </div>
-                        </TableCell>
+                         </TableCell>
 
                         <TableCell>
                           <div className="min-w-0">

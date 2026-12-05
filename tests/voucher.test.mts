@@ -2,13 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
+import { Timestamp, type Firestore } from 'firebase-admin/firestore';
 import { voucherData, voucherFilename } from '../lib/vouchers/model.ts';
 import { voucherConditions, voucherIssuer } from '../lib/vouchers/conditions.ts';
 import { renderVoucherPdf } from '../lib/vouchers/pdf.ts';
 import { buildReservationVoucher } from '../lib/vouchers/server.ts';
 import { buildVoucherReminder } from '../lib/vouchers/delivery.ts';
 import { buildVoucherEmail } from '../lib/emails/voucher-reminder.ts';
-import { calculateVoucherReminderSchedule, decideVoucherDelivery } from '../lib/vouchers/schedule.ts';
+import { calculateVoucherReminderSchedule, decideVoucherDelivery, sentVoucherMatchesDate, voucherScheduleFields } from '../lib/vouchers/schedule.ts';
+import { migrateVoucherSchedule } from '../lib/sales/migrate-voucher-schedule.ts';
 
 const source = {
   reservationCode: 'BAFT-5806', customerName: 'Ana María Righetti', packageTitle: 'Discovery C/T',
@@ -160,22 +162,28 @@ test('reminder attachment and exported voucher contain the same PDF data, refres
   assert.doesNotMatch(changed.text + streams(changed.attachments[0].content), /Navegación|Lunch/);
 });
 
-test('voucher reminder is calculated 24 hours before the local departure time', () => {
+test('voucher reminder is set for 08:00 Argentine time the previous day', () => {
   const nowMs = Date.parse('2027-01-14T10:30:00.000Z');
   const result = calculateVoucherReminderSchedule({ date: '2027-01-17', departureTime: '07:30', nowMs });
   assert.equal(result.kind, 'scheduled');
   if (result.kind !== 'scheduled') return;
   assert.equal(result.departureAtMs, Date.parse('2027-01-17T10:30:00.000Z'));
-  assert.equal(result.reminderAtMs, Date.parse('2027-01-16T10:30:00.000Z'));
+  assert.equal(result.reminderAtMs, Date.parse('2027-01-16T11:00:00.000Z'));
   assert.equal(result.nextAttemptAtMs, result.reminderAtMs);
   assert.equal(result.timeZone, 'America/Argentina/Buenos_Aires');
 
   const defaultTime = calculateVoucherReminderSchedule({ date: '2027-01-17', nowMs });
   assert.equal(defaultTime.kind, 'scheduled');
   if (defaultTime.kind === 'scheduled') {
-    assert.equal(defaultTime.departureTime, '09:00');
-    assert.equal(defaultTime.departureAtMs, Date.parse('2027-01-17T12:00:00.000Z'));
+    assert.equal(defaultTime.departureTime, null);
+    assert.equal(defaultTime.departureAtMs, Date.parse('2027-01-18T03:00:00.000Z'));
+    assert.equal(defaultTime.reminderAtMs, result.reminderAtMs);
   }
+  const yearBoundary = calculateVoucherReminderSchedule({ date: '2028-01-01', departureTime: '20:30', timeZone: 'America/New_York', nowMs });
+  assert.equal(voucherScheduleFields(yearBoundary).scheduledReminderAtMs, Date.parse('2027-12-31T11:00:00.000Z'));
+  assert.equal(sentVoucherMatchesDate({ scheduledDepartureAtMs: Date.parse('2027-01-17T23:00:00Z') }, '2027-01-17', result), true);
+  assert.equal(sentVoucherMatchesDate({ scheduledDepartureAtMs: Date.parse('2027-01-16T23:00:00Z') }, '2027-01-17', result), false);
+  assert.equal(sentVoucherMatchesDate(voucherScheduleFields(result), '2027-01-17', result), true);
 });
 
 test('last-minute departures send at once only while the excursion is still in the future', () => {
@@ -186,12 +194,12 @@ test('last-minute departures send at once only while the excursion is still in t
   assert.equal(calculateVoucherReminderSchedule({ date: '2027-01-17', departureTime: '07:30', nowMs: Date.parse('2027-01-17T10:30:00.000Z') }).kind, 'skipped');
 });
 
-test('invalid, missing and past departures are never scheduled', () => {
+test('missing or invalid dates cannot be scheduled and invalid times do not block the reminder', () => {
   const nowMs = Date.parse('2027-01-14T10:30:00.000Z');
   assert.deepEqual(calculateVoucherReminderSchedule({ date: 'sin-fecha', nowMs }), { kind: 'skipped', reason: 'missing_departure_date' });
   assert.equal(calculateVoucherReminderSchedule({ date: '2027-02-30', nowMs }).kind, 'skipped');
-  assert.deepEqual(calculateVoucherReminderSchedule({ date: '2027-01-17', departureTime: '99:00', nowMs }), { kind: 'skipped', reason: 'invalid_departure_time' });
-  assert.deepEqual(calculateVoucherReminderSchedule({ date: '2027-01-17', timeZone: 'Mars/Olympus', nowMs }), { kind: 'skipped', reason: 'invalid_time_zone' });
+  const invalidTime = calculateVoucherReminderSchedule({ date: '2027-01-17', departureTime: '99:00', timeZone: 'Mars/Olympus', nowMs });
+  assert.equal(voucherScheduleFields(invalidTime).scheduledReminderAtMs, Date.parse('2027-01-16T11:00:00.000Z'));
 });
 
 test('delivery revalidates reservation status and defers early jobs to the recalculated due time', () => {
@@ -200,8 +208,56 @@ test('delivery revalidates reservation status and defers early jobs to the recal
   assert.equal(decideVoucherDelivery({ reservationStatus: 'cancelled', date: '2027-01-17', nowMs }).action, 'cancel');
   const deferred = decideVoucherDelivery({ reservationStatus: 'reserved', date: '2027-01-17', departureTime: '07:30', nowMs });
   assert.equal(deferred.action, 'defer');
-  const dueAt = Date.parse('2027-01-16T10:30:00.000Z');
+  const dueAt = Date.parse('2027-01-16T11:00:00.000Z');
   if (deferred.action === 'defer') assert.equal(deferred.schedule.nextAttemptAtMs, dueAt);
   assert.equal(decideVoucherDelivery({ reservationStatus: 'reserved', date: '2027-01-17', departureTime: '07:30', nowMs: dueAt }).action, 'send');
-  assert.equal(decideVoucherDelivery({ reservationStatus: 'reserved', date: '2027-01-17', nowMs }).action, 'defer');
+  assert.equal(decideVoucherDelivery({ reservationStatus: 'reserved', date: '2027-01-17', nowMs: dueAt }).action, 'send');
+});
+
+test('migration brings a pending voucher forward to 08:00 and leaves completed and cancelled jobs untouched', async (t) => {
+  t.mock.method(Date, 'now', () => Date.parse('2027-01-16T09:00:00Z'));
+  const future = Timestamp.fromMillis(Date.parse('2027-01-16T18:00:00Z'));
+  const jobs = {
+    pending: { status: 'pending', type: 'cliente_voucher_48hs', reservationId: 'sample', nextAttemptAt: future },
+    sent: { status: 'sent', type: 'cliente_voucher_48hs', reservationId: 'sample', nextAttemptAt: future },
+    cancelled: { status: 'cancelled', type: 'cliente_voucher_48hs', reservationId: 'sample', nextAttemptAt: future },
+  };
+  const written = new Map<string, Record<string, unknown>>();
+  let done = false;
+  const ref = (path: string) => ({ path });
+  const db = {
+    collection(name: string) {
+      const query = { where: () => query, orderBy: () => query, limit: () => ref(name), doc: (id: string) => ref(`${name}/${id}`) };
+      return query;
+    },
+    async runTransaction(run: (tx: unknown) => Promise<unknown>) {
+      return run({
+        get(target: { path: string }) {
+          if (target.path.startsWith('systemJobs/')) return { get: (key: string) => key === 'done' ? done : undefined };
+          assert.equal(target.path, 'emailJobs');
+          const docs = Object.entries(jobs).filter(([, job]) => ['pending', 'failed'].includes(job.status))
+            .map(([id, job]) => ({ id, ref: ref(`emailJobs/${id}`), data: () => job }));
+          return { docs, size: docs.length };
+        },
+        getAll(...refs: Array<{ path: string }>) {
+          return refs.map((ref) => ({ ref, get: () => ({ jobId: 'pending' }),
+            data: () => ({ date: '2027-01-17', status: 'reserved', operations: { pickupTime: '15:00' } }),
+          }));
+        },
+        update(ref: { path: string }, values: Record<string, unknown>) {
+          written.set(ref.path, values);
+        },
+        set(_ref: unknown, state: { done: boolean }) { done = state.done; },
+      });
+    },
+  } as unknown as Firestore;
+  await migrateVoucherSchedule(db);
+  assert.deepEqual([...written.keys()], ['emailJobs/pending', 'reservas/sample']);
+  const expected = Date.parse('2027-01-16T11:00:00Z');
+  assert.equal((written.get('emailJobs/pending')?.nextAttemptAt as Timestamp).toMillis(), expected);
+  assert.equal(written.get('emailJobs/pending')?.scheduledReminderAtMs, expected);
+  assert.equal((written.get('reservas/sample')?.voucherScheduledAt as Timestamp).toMillis(), expected);
+  written.clear();
+  await migrateVoucherSchedule(db);
+  assert.equal(written.size, 0);
 });

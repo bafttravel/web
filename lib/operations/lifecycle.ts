@@ -5,7 +5,7 @@ import { EMPTY_RESERVATION_OPERATIONS, type PackageOperations } from './types';
 import { buildAdminNuevaReservaHtml, buildAdminNuevaReservaText, buildClienteCompraConfirmadaHtml, buildClienteCompraConfirmadaText, buildClienteVoucherEmail } from '@/lib/emails/reserva-confirmada';
 import { getFromEmail } from '@/lib/resend';
 import { INTERNAL_NOTIFICATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
-import { calculateVoucherReminderSchedule } from '@/lib/vouchers/schedule';
+import { calculateVoucherReminderSchedule, sentVoucherMatchesDate, voucherScheduleFields } from '@/lib/vouchers/schedule';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { reservationBusinessStatus, reservationServiceExecuted } from '@/lib/reservas/business-status';
 
@@ -53,8 +53,8 @@ export async function prepareReservationOperations(reservationId: string, queueC
       if (schedule.kind === 'scheduled') {
         const previousId = data.emailDelivery?.customerVoucher?.jobId;
         const previous = previousId ? (await db.collection('emailJobs').doc(previousId).get()).data() : null;
-        const replacement = previous?.status === 'sent' && previous.scheduledDepartureAtMs !== schedule.departureAtMs;
-        const jobId = replacement ? `${reservationId}_cliente_voucher_48hs${emailVersion}_${schedule.departureAtMs}`
+        const replacement = previous?.status === 'sent' && !sentVoucherMatchesDate(previous, data.date, schedule);
+        const jobId = replacement ? `${reservationId}_cliente_voucher_48hs${emailVersion}_${schedule.reminderAtMs}`
           : previousId || `${reservationId}_cliente_voucher_48hs${emailVersion}`;
         jobs.push({
           id: jobId, type: 'cliente_voucher_48hs', to: data.customerEmail,
@@ -74,6 +74,8 @@ export async function prepareReservationOperations(reservationId: string, queueC
       const currentData = current.data()!;
       if (j.type.startsWith('cliente_') && (currentData.customerEmail !== j.to ||
           currentData.statusLinkVersion !== data.statusLinkVersion || currentData.financeVersion !== data.financeVersion)) return;
+      if (j.type === 'cliente_voucher_48hs' && (currentData.date !== data.date ||
+          currentData.emailDelivery?.customerVoucher?.jobId !== data.emailDelivery?.customerVoucher?.jobId)) return;
       if (j.type === 'cliente_voucher_48hs' && reservationServiceExecuted({ status: currentData.status,
         createdByAdmin: currentData.createdByAdmin, serviceExecutedAt: currentData.serviceExecutedAt, operations: currentData.operations, statusHistory: currentData.statusHistory })) return;
       const voucherSchedule = j.type === 'cliente_voucher_48hs'
@@ -90,7 +92,7 @@ export async function prepareReservationOperations(reservationId: string, queueC
         : j.nextAttemptAt;
       const prior = existing[i].data();
       if (prior && (prior.cancelledBy || voucherSchedule?.kind !== 'scheduled' || prior.status === 'sent' || prior.status === 'sending' ||
-          prior.status !== 'cancelled' && prior.scheduledDepartureAtMs === voucherSchedule.departureAtMs)) return;
+          prior.status !== 'cancelled' && prior.scheduledReminderAtMs === voucherSchedule.reminderAtMs)) return;
       tx.set(db.collection('emailJobs').doc(j.id), {
         type: j.type,
         status: 'pending',
@@ -104,7 +106,7 @@ export async function prepareReservationOperations(reservationId: string, queueC
         attempts: 0,
         lastError: null,
         nextAttemptAt,
-        ...(voucherSchedule?.kind === 'scheduled' ? { scheduledDepartureAtMs: voucherSchedule.departureAtMs } : {}),
+        ...(voucherSchedule ? voucherScheduleFields(voucherSchedule) : {}),
         createdAt: now,
         updatedAt: now,
       });

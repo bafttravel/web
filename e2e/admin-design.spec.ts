@@ -67,7 +67,7 @@ test('reservation PDF download uses the shared attachment renderer and a minimal
 });
 
 test('manual creation opens and closes its single addon catalog with the right icon and no room field', async ({ page }, testInfo) => {
-  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [] } }));
+  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [] } }));
   await page.goto('/e2e/admin-design?screen=reservation-form');
   const open = page.getByRole('button', { name: 'Buscar adicionales', exact: true });
   await expect(open).toHaveCount(1);
@@ -91,8 +91,42 @@ test('manual creation opens and closes its single addon catalog with the right i
   await expect(open).toHaveAttribute('aria-expanded', 'false');
 });
 
-test('complete reservation form has semantic typography on desktop and mobile', async ({ page }) => {
+test('manual reservation only offers providers of the selected excursion', async ({ page }) => {
   await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [] } }));
+  await page.route('**/api/admin/reservation-operations?*', (route) => {
+    expect(route.request().headers().authorization).toBe('Bearer preview-test-token');
+    const id = new URL(route.request().url()).searchParams.get('packageId');
+    const providers = id === 'fixture-trekking'
+      ? [{ id: 'ice', name: 'Navegación Sur' }, { id: 'snow', name: 'Patagonia Trek' }]
+      : id === 'fixture-glaciers' ? [{ id: 'boat', name: 'Glaciares Aventura' }] : [];
+    return route.fulfill({ json: { providers } });
+  });
+  await page.route('**/api/admin/reservas', (route) => {
+    expect(route.request().postDataJSON()).toMatchObject({ packageId: 'fixture-trekking', operations: { providerId: 'snow' } });
+    return route.fulfill({ json: { id: 'demo-proveedor' } });
+  });
+  await page.goto('/e2e/admin-design?screen=reservation-form');
+  const excursion = page.getByRole('combobox', { name: 'Excursión', exact: true });
+  const provider = page.getByRole('combobox', { name: 'Proveedor de la excursión', exact: true });
+  const summary = page.getByRole('complementary', { name: 'Resumen de la reserva' });
+  await chooseCatalog(provider, 'Navegación Sur');
+  await expect(summary).toContainText('Navegación Sur');
+  await chooseCatalog(excursion, 'Todo Glaciares');
+  await expect(provider).toHaveCount(0);
+  await expect(page.getByText(/Se asigna automáticamente/)).toContainText('Glaciares Aventura');
+  await chooseCatalog(excursion, 'Servicio a coordinar');
+  await expect(page.getByText('No hay proveedores activos configurados para esta excursión.')).toBeVisible();
+  await chooseCatalog(excursion, 'Minitrekking');
+  await expect(summary).toContainText('Por seleccionar');
+  await chooseCatalog(provider, 'Patagonia Trek');
+  await page.getByRole('textbox', { name: 'Nombre', exact: true }).fill('Nombre de prueba');
+  await page.getByRole('textbox', { name: 'Apellido', exact: true }).fill('Ejemplo');
+  await page.getByRole('button', { name: 'Crear reserva', exact: true }).click();
+  await expect(page).toHaveURL(/created=demo-proveedor$/);
+});
+
+test('complete reservation form has semantic typography on desktop and mobile', async ({ page }) => {
+  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [] } }));
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto('/e2e/admin-design?screen=reservation-form');
@@ -118,7 +152,7 @@ test('manual reservations attach files after saving and retry only the failed fi
   let creations = 0;
   const attempts: string[] = [];
   const genericUploads: string[] = [];
-  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [] } }));
+  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [] } }));
   await page.route('**/api/upload', async (route) => {
     genericUploads.push(route.request().method());
     await route.abort();
@@ -166,7 +200,7 @@ test('manual reservations attach files after saving and retry only the failed fi
 });
 
 test('manual reservation offers all initial states and requires a matching real collection', async ({ page }) => {
-  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [] } }));
+  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [] } }));
   const creations: Record<string, unknown>[] = [];
   await page.route('**/api/admin/reservas', async (route) => {
     creations.push(route.request().postDataJSON());
@@ -223,7 +257,7 @@ test('manual reservation offers all initial states and requires a matching real 
 });
 
 test('complete manual editor keeps excursion dates, pickup time and one live summary together', async ({ page }, testInfo) => {
-  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [] } }));
+  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [] } }));
   await page.setViewportSize({ width: 1440, height: 1100 });
   await page.goto('/e2e/admin-design?screen=reservation-form');
   const summary = page.getByRole('complementary', { name: 'Resumen de la reserva', exact: true });

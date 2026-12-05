@@ -53,6 +53,7 @@ export const reservationOperationsSchema = z.object({
   channel: z.enum(salesChannelValues).default('front'),
   sellerHotelId: z.string().max(128), commissionMethod: z.enum(['cash', 'transfer', 'card']).or(z.literal('')).default(''), pickupType: z.enum(['hotel', 'other']), pickupHotelId: z.string().max(128),
   pickupAddress: z.string().trim().max(400), pickupTime: z.union([z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), z.literal('')]),
+  providerId: z.string().min(1).max(128).refine((id) => !id.includes('/')).optional(),
   notes: z.string().trim().max(2000), diet: z.string().trim().max(1000), automaticEmails: z.boolean().default(true),
 }).superRefine((v, ctx) => {
   if (v.pickupType === 'hotel' && !v.pickupHotelId) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['pickupHotelId'], message: 'Seleccioná un hotel de retiro' });
