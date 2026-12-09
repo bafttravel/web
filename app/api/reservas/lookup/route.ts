@@ -172,7 +172,7 @@ export async function POST(request: Request) {
           }))
         : [],
       amountTotal: finance.billedTotal,
-      moneyDetails: reservationMoneyDetails(reservationBreakdown(reserva, finance)),
+      moneyDetails: reservationMoneyDetails(reservationBreakdown(reserva, finance), 'symbol'),
       currency,
       customerMasked: {
         name: maskName(String(reserva.customerName ?? '')),

@@ -179,6 +179,12 @@ test('the web, WhatsApp, email and voucher use the same verified reservation bre
   assert.ok(lines.includes('Saldo pendiente: ARS 70.000'));
   assert.ok(lines.includes('Pago en proceso: ARS 10.000,50'));
   assert.ok(lines.every((line) => !/,00(?:\D|$)/.test(line)));
+  const webDetails = reservationMoneyDetails(breakdown, 'symbol');
+  assert.ok(webDetails);
+  const webLines = reservationMoneyTextLines(webDetails);
+  assert.ok(webLines.includes('Navegación (por pasajero) · 2 × $ 10.000: $ 20.000'));
+  assert.ok(webLines.includes('Saldo pendiente: $ 70.000'));
+  assert.ok(webLines.includes('Pago en proceso: $ 10.000,50'));
   const whatsapp = new URL(reservationWhatsAppUrl(reservation, 'https://example.test', [], null, details)).searchParams.get('text');
   const reminder = await buildVoucherReminder(reservation, { name: 'BAFT', email: '', whatsapp: '' }, undefined, undefined, details);
   const pdf = streams(reminder.attachments[0].content).replace(/\\([()])/g, '$1');
@@ -196,6 +202,7 @@ test('the web, WhatsApp, email and voucher use the same verified reservation bre
   assert.ok(legacyBreakdown?.incomplete);
   assert.deepEqual(legacyBreakdown.priceLines, [{ label: 'Importe registrado', amount: 50_000 }]);
   assert.equal(legacyBreakdown.paid, 50_000);
+  assert.equal(reservationMoneyDetails(legacyBreakdown, 'symbol')?.rows[0].value, 'US$ 500');
 
   const deposit = {
     status: 'reserved', currency: 'USD', amountTotal: 20_000, baseSubtotalAmount: 20_000,

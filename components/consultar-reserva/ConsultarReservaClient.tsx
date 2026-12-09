@@ -10,8 +10,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { CONTACT_INFO, SITE_NAME } from '@/lib/constants';
 import { formatReservationExtras } from '@/lib/reservas/customer-extras';
-import type { ReservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
-import { fractionDigitsForCents } from '@/lib/utils/currency';
+import { formatReservationAmount, type ReservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
+import { ReservationDepartureFacts, ReservationMoneyTable } from './ReservationDetails';
 
 type PublicReservation = {
   code: string;
@@ -40,15 +40,6 @@ type PublicReservation = {
   orderId: string | null;
   createdAt: any;
 };
-
-function formatCurrency(amount: number, currency: string) {
-  const value = (amount || 0) / 100;
-  const digits = fractionDigitsForCents(amount || 0);
-  const c = String(currency || 'ARS').toUpperCase();
-  if (c === 'ARS') return `$${value.toLocaleString('es-AR', digits)}`;
-  if (c === 'BRL') return `R$ ${value.toLocaleString('pt-BR', digits)}`;
-  return `${value.toLocaleString('es-AR', digits)} ${c}`;
-}
 
 function formatDateLabel(date: string, locale: string, fallback: string) {
   if (!date || date === 'sin-fecha') return fallback;
@@ -208,43 +199,44 @@ export default function ConsultarReservaClient({ initialCode }: { initialCode: s
                 <div>
                   <div className="text-xs uppercase tracking-wide text-gray-500">{t('excursion')}</div>
                   <div className="mt-1 font-semibold text-gray-900">{reservation.packageTitle}</div>
-                </div>
-                <div>
-                  <div className="text-xs uppercase tracking-wide text-gray-500">{t('departure')}</div>
-                  <div className="mt-1 font-semibold text-gray-900">{formatDateLabel(reservation.departureDate, locale, t('dateToCoordinate'))}</div>
                   <div className="text-xs text-gray-600">{reservation.people} pasajero(s)</div>
-                  {reservation.departureTime && <div className="text-xs text-gray-600">{t('departureTime')}: {reservation.departureTime}</div>}
                 </div>
-                {reservation.pickup && (
-                  <div>
-                    <div className="text-xs uppercase tracking-wide text-gray-500">{t('pickupPoint')}</div>
-                    <div className="mt-1 break-words font-semibold text-gray-900">{reservation.pickup}</div>
-                    {reservation.pickupTime && <div className="text-xs text-gray-600">{t('pickupTime')}: {reservation.pickupTime}</div>}
-                  </div>
-                )}
+                <section aria-labelledby="lookup-departure" className="space-y-2 md:col-span-2">
+                  <h2 id="lookup-departure" className="text-sm font-semibold text-gray-900">{t('yourDeparture')}</h2>
+                  <ReservationDepartureFacts
+                    date={formatDateLabel(reservation.departureDate, locale, t('dateToCoordinate'))}
+                    departureTime={reservation.departureTime}
+                    pickupTime={reservation.pickupTime}
+                    pickup={reservation.pickup}
+                    labels={{
+                      date: t('departureDate'),
+                      departureTime: t('departureTime'),
+                      pickupTime: t('pickupTime'),
+                      pickupPoint: t('pickupPoint'),
+                      toConfirm: t('toConfirm'),
+                    }}
+                  />
+                </section>
                 {Boolean(reservation.selectedSeats?.length) && (
                   <div>
                     <div className="text-xs uppercase tracking-wide text-gray-500">{t('reservationSeats')}</div>
                     <div className="mt-1 break-words font-semibold text-gray-900">{reservation.selectedSeats?.join(', ')}</div>
                   </div>
                 )}
-                <div className={reservation.moneyDetails ? 'md:col-span-2' : undefined}>
-                  <div className="text-xs uppercase tracking-wide text-gray-500">{t('payment')}</div>
+                <section aria-labelledby="lookup-payment" className="md:col-span-2">
+                  <h2 id="lookup-payment" className="text-xs uppercase tracking-wide text-gray-500">{t('payment')}</h2>
                   <div className="mt-1 font-semibold text-gray-900">{reservation.paymentStatusLabel || reservation.paymentStatus}</div>
-                  {reservation.moneyDetails ? (
-                    <dl className="mt-2 divide-y divide-gray-200">
-                      {reservation.moneyDetails.rows.map(({ label, value, emphasis }, index) => (
-                        <div key={`${label}-${index}`} className={`flex flex-wrap justify-between gap-x-3 gap-y-0.5 py-1.5 ${emphasis ? 'font-semibold text-gray-900' : ''}`}>
-                          <dt>{label}</dt><dd className="tabular-nums">{value}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  ) : (
-                    <div className="text-xs text-gray-600">
-                      {reservation.moneyDetails === null ? t('amountToConfirm') : formatCurrency(reservation.amountTotal, reservation.currency)}
-                    </div>
-                  )}
-                </div>
+                  <ReservationMoneyTable
+                    label={t('paymentBreakdown')}
+                    rows={reservation.moneyDetails?.rows ?? [{
+                      label: t('paymentTotal'),
+                      value: reservation.moneyDetails === null || !/^[A-Z]{3}$/i.test(reservation.currency)
+                        ? t('amountToConfirm')
+                        : formatReservationAmount(reservation.amountTotal, reservation.currency, 'symbol'),
+                      emphasis: 'total',
+                    }]}
+                  />
+                </section>
                 {(!reservation.moneyDetails || reservation.moneyDetails.incomplete) && (
                   <div>
                     <div className="text-xs uppercase tracking-wide text-gray-500">{t('extras')}</div>

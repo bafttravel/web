@@ -105,14 +105,17 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   await expect(card.locator('..')).toHaveCSS('background-image', 'none');
   await expect(page.getByText('Código de reserva').locator('..')).toContainText('#BAFT-001');
   const departure = page.getByRole('region', { name: 'Tu salida' });
-  await expect(departure.getByText('Fecha', { exact: true }).locator('..')).toContainText('24/08/2027');
-  await expect(departure.getByText('Horario de salida').locator('..')).toContainText('09:00');
-  await expect(departure.getByText('Horario de encuentro').locator('..')).toContainText('08:30');
-  await expect(departure.getByText('Punto de encuentro').locator('..')).toContainText('Hotel de prueba');
+  const departureFacts = departure.locator('dl');
+  await expect(departureFacts).toHaveCount(1);
+  await expect(departureFacts.getByText('Fecha', { exact: true }).locator('..')).toContainText('24/08/2027');
+  await expect(departureFacts.getByText('Horario de salida').locator('..')).toContainText('09:00');
+  await expect(departureFacts.getByText('Horario de encuentro').locator('..')).toContainText('08:30');
+  await expect(departureFacts.getByText('Punto de encuentro').locator('..')).toContainText('Hotel de prueba');
   await expect(departure.locator('svg')).toHaveCount(3);
   const payment = page.getByRole('region', { name: 'Pago', exact: true });
   await expect(payment.getByText('Medio de pago').locator('..').getByRole('listitem')).toHaveText('Transferencia');
-  await expect(payment.getByText('Saldo pendiente', { exact: true })).toBeVisible();
+  const moneyTable = payment.getByRole('table', { name: 'Desglose de pago' });
+  await expect(moneyTable.getByRole('row', { name: 'Saldo pendiente $ 80' })).toBeVisible();
   await expect(page.getByText('Con seña', { exact: true })).toBeVisible();
   await expect(page.getByText('A nombre de').locator('..')).toContainText('Ana de Prueba');
   await expect(page.getByText('Ver pasajeros', { exact: true })).toHaveCount(0);
@@ -128,12 +131,12 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   passengers = [{ name: 'Julia de Prueba', category: 'adult' }, { name: 'Tomás de Prueba', category: 'minor' }];
   moneyDetails = {
     incomplete: false, rows: [
-      { label: 'Importe base de la reserva', value: 'ARS 80' },
-      { label: 'Navegación (por pasajero) · 3 × ARS 10', value: 'ARS 30' },
-      { label: 'Lunch (por reserva)', value: 'ARS 10' },
-      { label: 'Descuento', value: '-ARS 20' },
-      { label: 'Total', value: 'ARS 100', emphasis: 'total' },
-      { label: 'Abonado neto', value: 'ARS 100' },
+      { label: 'Importe base de la reserva', value: '$ 80' },
+      { label: 'Navegación (por pasajero) · 3 × $ 10', value: '$ 30' },
+      { label: 'Lunch (por reserva)', value: '$ 10' },
+      { label: 'Descuento', value: '-$ 20' },
+      { label: 'Total', value: '$ 100', emphasis: 'total' },
+      { label: 'Abonado neto', value: '$ 100' },
     ],
   };
   seats = ['A1', 'A2', 'A3'];
@@ -146,9 +149,11 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   await expect(departure.getByText('Horario de encuentro').locator('..')).toContainText('08:30');
   await expect(page.getByText('Pasajeros', { exact: true }).locator('..')).toContainText('3');
   await expect(page.getByText('Butacas', { exact: true }).locator('..').getByRole('listitem')).toHaveText(seats);
-  await expect(payment.getByText('Navegación (por pasajero) · 3 × ARS 10').locator('..')).toContainText('ARS 30');
-  await expect(payment.getByText('Descuento', { exact: true }).locator('..')).toContainText('-ARS 20');
-  await expect(payment.getByText('ARS 100', { exact: true })).toHaveCount(2);
+  const extraRow = moneyTable.getByRole('row', { name: /Navegación/ });
+  await expect(extraRow.getByRole('rowheader')).toHaveText('Navegación (por pasajero) · 3 × $ 10');
+  await expect(extraRow.getByRole('cell')).toHaveText('$ 30');
+  await expect(moneyTable.getByRole('row', { name: 'Descuento -$ 20' })).toBeVisible();
+  await expect(moneyTable.getByRole('cell', { name: '$ 100', exact: true })).toHaveCount(2);
   await expect(payment.getByText('Pago completado', { exact: true })).toBeVisible();
   const passengerToggle = page.getByText('Ver pasajeros', { exact: true });
   await expect(passengerToggle).toBeVisible();
@@ -158,6 +163,11 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   await expect(page.getByText('Tomás de Prueba', { exact: true }).locator('..')).toContainText('Menor');
   await page.setViewportSize({ width: 320, height: 790 });
   await expect(payment).toHaveCSS('grid-column-start', 'auto');
+  await expect(extraRow.getByRole('rowheader')).toHaveCSS('text-align', 'left');
+  await expect(extraRow.getByRole('cell')).toHaveCSS('text-align', 'right');
+  await expect(extraRow.getByRole('cell')).toHaveCSS('white-space', 'nowrap');
+  const amountColumn = await moneyTable.getByRole('cell').evaluateAll((cells) => cells.map((cell) => cell.getBoundingClientRect().right));
+  expect(new Set(amountColumn).size).toBe(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   const [download] = await Promise.all([
     page.waitForEvent('download'),
@@ -187,7 +197,7 @@ test('la consulta desde WhatsApp muestra los adicionales y los horarios guardado
         { label: 'Navegación', scope: 'per_person' }, { label: 'Lunch', scope: 'per_booking' }, { label: 'Guía' },
       ],
       customerMasked: { name: 'P***', email: 'p***@example.test' }, amountTotal: 10000, currency: 'ARS',
-      moneyDetails: { incomplete: true, rows: [{ label: 'Importe registrado', value: 'ARS 100' }, { label: 'Saldo pendiente', value: 'ARS 40' }] },
+      moneyDetails: { incomplete: true, rows: [{ label: 'Importe registrado', value: '$ 100' }, { label: 'Saldo pendiente', value: '$ 40,50', emphasis: 'due' }] },
     } } });
   });
   await page.goto('/es/consultar-reserva?code=BAFT-001');
@@ -195,10 +205,14 @@ test('la consulta desde WhatsApp muestra los adicionales y los horarios guardado
   await page.getByRole('button', { name: 'Consultar', exact: true }).click();
   const additionalServices = page.getByText('Adicionales', { exact: true }).locator('..').getByRole('listitem');
   await expect(additionalServices).toHaveText(['Navegación (por pasajero)', 'Lunch (por reserva)', 'Guía']);
-  await expect(page.getByText('Horario de salida: 09:00')).toBeVisible();
-  await expect(page.getByText('Horario de encuentro: 08:30')).toBeVisible();
+  const departureFacts = page.getByRole('region', { name: 'Tu salida' }).locator('dl');
+  await expect(departureFacts).toHaveCount(1);
+  await expect(departureFacts.getByText('Fecha', { exact: true }).locator('..')).toContainText('24 de agosto de 2027');
+  await expect(departureFacts.getByText('Horario de salida', { exact: true }).locator('..')).toContainText('09:00');
+  await expect(departureFacts.getByText('Horario de encuentro', { exact: true }).locator('..')).toContainText('08:30');
+  await expect(departureFacts.getByText('Punto de encuentro', { exact: true }).locator('..')).toContainText('Hotel de prueba');
   await expect(page.getByText('A1, A2', { exact: true })).toBeVisible();
-  await expect(page.getByText('Saldo pendiente', { exact: true }).locator('..')).toContainText('ARS 40');
+  await expect(page.getByRole('table', { name: 'Desglose de pago' }).getByRole('row', { name: 'Saldo pendiente $ 40,50' })).toBeVisible();
 });
 
 test('el detalle privado rechaza solicitudes sin enlace', async ({ request }) => {

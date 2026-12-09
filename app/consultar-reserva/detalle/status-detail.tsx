@@ -3,13 +3,13 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import Image from 'next/image';
 import { useLocale } from 'next-intl';
-import { ArrowUpRight, CalendarDays, Check, ChevronDown, CircleAlert, CircleDot, Clock3, CreditCard, Download, Instagram, Mail, MapPin, UserRound, X, type LucideIcon } from 'lucide-react';
+import { ArrowUpRight, CalendarDays, Check, ChevronDown, CircleAlert, CircleDot, CreditCard, Download, Instagram, Mail, UserRound, X, type LucideIcon } from 'lucide-react';
 import { SiWhatsapp } from 'react-icons/si';
+import { ReservationDepartureFacts, ReservationMoneyTable } from '@/components/consultar-reserva/ReservationDetails';
 import { RESERVATIONS_EMAIL, SOCIAL_MEDIA } from '@/lib/constants';
 import type { ReservationBusinessStatus } from '@/lib/reservas/business-status';
 import type { ReservationPassengerSummary } from '@/lib/reservas/passengers';
-import type { ReservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
-import { fractionDigitsForCents } from '@/lib/utils/currency';
+import { formatReservationAmount, type ReservationMoneyDetails, type ReservationMoneyRow } from '@/lib/sales/reservation-breakdown';
 import styles from './status-detail.module.css';
 
 type Detail = {
@@ -27,13 +27,31 @@ const statusBadges = {
   cancelled: { label: 'Cancelada', icon: X },
 } satisfies Record<ReservationBusinessStatus, { label: string; icon: LucideIcon }>;
 
-function DetailItem({ label, children, icon: Icon }: { label: string; children: ReactNode; icon?: LucideIcon }) {
+function DetailItem({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className={styles.detail}>
-      <dt>{Icon && <Icon aria-hidden="true" size={15} />}{label}</dt>
+      <dt>{label}</dt>
       <dd>{children}</dd>
     </div>
   );
+}
+
+function paymentRows(reservation: Detail): ReservationMoneyRow[] {
+  if (reservation.moneyDetails) return reservation.moneyDetails.rows.filter((row) => row.emphasis !== 'paymentState');
+  if (reservation.moneyDetails === null) return [{ label: 'Importe', value: 'A confirmar' }];
+
+  const money = (amount: number) => /^[A-Z]{3}$/i.test(reservation.currency)
+    ? formatReservationAmount(amount, reservation.currency, 'symbol') : 'A confirmar';
+  const rows: ReservationMoneyRow[] = [
+    { label: 'Total', value: money(reservation.total), emphasis: 'total' },
+    { label: 'Abonado', value: money(reservation.paid) },
+  ];
+  if (reservation.balance !== 0) rows.push({
+    label: reservation.balance < 0 ? 'Saldo a favor' : 'Saldo pendiente',
+    value: money(Math.abs(reservation.balance)),
+    emphasis: reservation.balance < 0 ? 'credit' : 'due',
+  });
+  return rows;
 }
 
 function Skeleton({ width, height }: { width: string; height?: string }) {
@@ -52,16 +70,14 @@ function ReservationSkeleton() {
       </div>
       <div className={styles.sections}>
         <div className={styles.section}>
-          <Skeleton width="94px" height="22px" />
-          <div className={styles.departureFacts}>
-            <Skeleton width="90%" height="43px" />
-            <Skeleton width="80%" height="43px" />
+          <div className={styles.skeletonLines}>
+            <Skeleton width="94px" height="22px" />
+            <Skeleton width="100%" height="106px" />
           </div>
-          <Skeleton width="100%" height="106px" />
         </div>
         <div className={styles.section}>
           <Skeleton width="100px" height="22px" />
-          <div className={styles.departureFacts}><Skeleton width="65%" /><Skeleton width="50%" /></div>
+          <div className={styles.skeletonFacts}><Skeleton width="65%" /><Skeleton width="50%" /></div>
         </div>
         <div className={`${styles.section} ${styles.payment}`}>
           <div className={styles.skeletonLines}>
@@ -126,9 +142,6 @@ export default function ReservationStatusDetail() {
     }
   }
 
-  const money = (amount: number) => reservation && /^[A-Z]{3}$/i.test(reservation.currency)
-    ? (amount / 100).toLocaleString('es-AR', { style: 'currency', currency: reservation.currency, ...fractionDigitsForCents(amount) })
-    : 'A confirmar';
   const loading = !reservation && !error;
   const badge = reservation && statusBadges[reservation.status];
   const StatusIcon = badge?.icon;
@@ -171,18 +184,12 @@ export default function ReservationStatusDetail() {
             <div className={styles.sections}>
               <section aria-labelledby="reservation-departure" className={styles.section}>
                 <h2 id="reservation-departure" className={styles.sectionTitle}><CalendarDays aria-hidden="true" size={19} />Tu salida</h2>
-                <dl className={styles.departureFacts}>
-                  <DetailItem label="Fecha">{reservation.dateFormatted || 'A coordinar'}</DetailItem>
-                  {reservation.departureTime && (
-                    <DetailItem label="Horario de salida"><time dateTime={reservation.departureTime}>{reservation.departureTime}</time></DetailItem>
-                  )}
-                </dl>
-                <dl className={styles.meeting}>
-                  <DetailItem label="Horario de encuentro" icon={Clock3}>
-                    {reservation.pickupTime ? <time dateTime={reservation.pickupTime}>{reservation.pickupTime}</time> : 'A confirmar'}
-                  </DetailItem>
-                  <DetailItem label="Punto de encuentro" icon={MapPin}>{reservation.pickup || 'A confirmar'}</DetailItem>
-                </dl>
+                <ReservationDepartureFacts
+                  date={reservation.dateFormatted || 'A coordinar'}
+                  departureTime={reservation.departureTime}
+                  pickupTime={reservation.pickupTime}
+                  pickup={reservation.pickup}
+                />
               </section>
               <section aria-labelledby="reservation-travellers" className={styles.section}>
                 <h2 id="reservation-travellers" className={styles.sectionTitle}><UserRound aria-hidden="true" size={19} />Tu reserva</h2>
@@ -218,31 +225,14 @@ export default function ReservationStatusDetail() {
               </section>
               <section aria-labelledby="reservation-payment" className={`${styles.section} ${styles.payment}`}>
                 <h2 id="reservation-payment" className={styles.sectionTitle}><CreditCard aria-hidden="true" size={19} />Pago</h2>
-                <dl className={styles.amounts}>
-                  {reservation.paymentMethods?.length ? (
+                {reservation.paymentMethods?.length ? (
+                  <dl className={styles.paymentMethods}>
                     <DetailItem label="Medio de pago">
                       <ul role="list" className={styles.tags}>{reservation.paymentMethods.map((method) => <li key={method}>{method}</li>)}</ul>
                     </DetailItem>
-                  ) : null}
-                  {reservation.moneyDetails === null ? <DetailItem label="Importe">A confirmar</DetailItem> : reservation.moneyDetails ? reservation.moneyDetails.rows.map(({ label, value, emphasis }, index) => {
-                    if (emphasis === 'paymentState') return null;
-                    if (emphasis === 'due' || emphasis === 'credit') return (
-                      <div key={`${label}-${index}`} className={styles.balance} data-pending={emphasis === 'due'}><dt>{label}</dt><dd>{value}</dd></div>
-                    );
-                    return <DetailItem key={`${label}-${index}`} label={label}>{emphasis === 'total' ? <strong>{value}</strong> : value}</DetailItem>;
-                  }) : (
-                    <>
-                      <DetailItem label="Total">{money(reservation.total)}</DetailItem>
-                      <DetailItem label="Abonado">{money(reservation.paid)}</DetailItem>
-                      {reservation.balance !== 0 && (
-                        <div className={styles.balance} data-pending={reservation.balance > 0}>
-                          <dt>{reservation.balance < 0 ? 'Saldo a favor' : 'Saldo pendiente'}</dt>
-                          <dd>{money(Math.abs(reservation.balance))}</dd>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </dl>
+                  </dl>
+                ) : null}
+                <ReservationMoneyTable rows={paymentRows(reservation)} label="Desglose de pago" />
                 {reservation.balance === 0 && reservation.moneyDetails !== null && (
                   <p className={styles.paymentState} data-confirmed={paymentConfirmed}>{paymentState}</p>
                 )}

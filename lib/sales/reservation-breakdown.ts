@@ -104,12 +104,19 @@ export function reservationBreakdown(source: PriceSource, finance: VentaFinance)
   };
 }
 
-export function reservationMoneyDetails(breakdown: ReservationBreakdown | null): ReservationMoneyDetails | null {
+export function formatReservationAmount(amount: number, currency: string, currencyDisplay: 'code' | 'symbol') {
+  return (amount / 100).toLocaleString('es-AR', {
+    style: 'currency', currency, currencyDisplay, ...fractionDigitsForCents(amount),
+  }).replace(/\u00a0/g, ' ');
+}
+
+export function reservationMoneyDetails(
+  breakdown: ReservationBreakdown | null,
+  currencyDisplay: 'code' | 'symbol' = 'code',
+): ReservationMoneyDetails | null {
   if (!breakdown) return null;
   const { currency, priceLines, total, grossPaid, refunded, paid, pending, balance, incomplete, complimentary } = breakdown;
-  const money = (amount: number) => (amount / 100).toLocaleString('es-AR', {
-    style: 'currency', currency, currencyDisplay: 'code', ...fractionDigitsForCents(amount),
-  }).replace(/\u00a0/g, ' ');
+  const money = (amount: number) => formatReservationAmount(amount, currency, currencyDisplay);
   const rows: ReservationMoneyRow[] = priceLines.map(({ label, amount, quantity, unitAmount }) => ({
     label: quantity !== undefined && unitAmount !== undefined ? `${label} · ${quantity} × ${money(unitAmount)}` : label,
     value: money(amount),

@@ -1,0 +1,83 @@
+.departureFacts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  padding: 15px;
+  border: 1px solid #dae5d5;
+  border-radius: 13px;
+  background: #eef3ea;
+  color: #234631;
+}
+
+.departureFacts > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+.departureFacts dt {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: #536258;
+  font-size: 0.83rem;
+  font-weight: 550;
+  line-height: 1.35;
+}
+
+.departureFacts dt svg { flex: none; color: #214b33; }
+
+.departureFacts dd {
+  margin: 3px 0 0;
+  font-size: 1rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.departureFacts time { font-variant-numeric: tabular-nums; }
+.pickupTime { font-size: 1.3rem; line-height: 1.2; }
+
+.moneyTable {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.moneyTable th,
+.moneyTable td {
+  padding: 9px 0;
+  border-bottom: 1px solid #e4e9e3;
+  vertical-align: top;
+  line-height: 1.35;
+}
+
+.moneyTable th {
+  padding-inline: 10px 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  color: #536258;
+  font-size: 0.83rem;
+  font-weight: 550;
+}
+
+.moneyTable td {
+  width: 1%;
+  padding-inline-end: 10px;
+  text-align: right;
+  white-space: nowrap;
+  font-size: 0.94rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.moneyTable tr:last-child > * { border-bottom: 0; }
+.moneyTable tr[data-emphasis='total'] > * { color: inherit; font-weight: 750; }
+.moneyTable tr[data-emphasis='paymentState'] td { white-space: normal; }
+
+.moneyTable tr:is([data-emphasis='due'], [data-emphasis='credit']) > * {
+  border-top: 6px solid transparent;
+  background: #eaf2e8;
+  background-clip: padding-box;
+  color: #254e35;
+  font-weight: 700;
+}
+
+.moneyTable tr[data-emphasis='due'] > * { background-color: #faf0d9; color: #6f4a0f; }
+.moneyTable tr:is([data-emphasis='due'], [data-emphasis='credit']) th { border-radius: 10px 0 0 10px; }
+.moneyTable tr:is([data-emphasis='due'], [data-emphasis='credit']) td { border-radius: 0 10px 10px 0; }

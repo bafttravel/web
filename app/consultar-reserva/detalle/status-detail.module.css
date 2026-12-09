@@ -120,31 +120,24 @@
 }
 
 .sectionTitle svg,
-.detail dt svg,
 .supportLink svg {
   flex: none;
   color: var(--pass-green);
 }
 
-.departureFacts,
-.travellers,
-.meeting {
+.skeletonFacts,
+.travellers {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px 18px;
 }
 
-.departureFacts { margin-block: 16px; }
-.departureFacts > :only-child { grid-column: 1 / -1; }
+.skeletonFacts { margin-block-start: 16px; }
 
 .detail,
 .detail dd { min-width: 0; }
 
-.detail dt,
-.balance dt {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.detail dt {
   color: var(--pass-muted);
   font-size: 0.83rem;
   font-weight: 550;
@@ -157,23 +150,6 @@
   font-weight: 630;
   line-height: 1.4;
   overflow-wrap: anywhere;
-}
-
-.meeting {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
-  align-items: center;
-  padding: 15px;
-  border: 1px solid #dae5d5;
-  border-radius: 13px;
-  background: #eef3ea;
-  color: #234631;
-}
-
-.meeting time {
-  font-size: 1.8rem;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
 }
 
 .travellers { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
@@ -239,8 +215,7 @@
   overflow-wrap: anywhere;
 }
 
-.amounts { display: grid; gap: 4px; }
-.amounts .detail {
+.paymentMethods .detail {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -250,31 +225,14 @@
   border-bottom: 1px solid #edf0ec;
 }
 
-.amounts .detail dd,
-.balance dd { margin: 0; font-variant-numeric: tabular-nums; }
+.paymentMethods .detail dd { margin: 0; }
 
-.balance,
 .paymentState {
   margin-block-start: 9px;
   padding: 12px;
-  border-radius: 10px;
+  border-radius: 999px;
   background: #eaf2e8;
   color: #254e35;
-}
-
-.balance {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px 12px;
-}
-
-.balance[data-pending='true'] { background: #faf0d9; color: #6f4a0f; }
-.balance dt { color: inherit; }
-.balance dd { font-size: 0.92rem; font-weight: 680; overflow-wrap: anywhere; }
-.payment .paymentState {
-  border-radius: 999px;
   font-size: 0.91rem;
   font-weight: 700;
   line-height: 1.35;
@@ -365,7 +323,6 @@
 
 @media (max-width: 470px) {
   .hero { align-items: start; flex-direction: column; gap: 11px; }
-  .meeting { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
