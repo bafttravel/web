@@ -36,3 +36,14 @@ export function fractionDigitsForCents(amount: number): Intl.NumberFormatOptions
   return { minimumFractionDigits: amount % 100 === 0 ? 0 : 2, maximumFractionDigits: 2 };
 }
 
+export function formatSaleAmount(cents: number, currency: string): string {
+  const amount = Number(cents) || 0;
+  const value = amount / 100;
+  const code = String(currency || 'ARS').toUpperCase();
+  const digits = fractionDigitsForCents(amount);
+  if (code === 'ARS') return `$${value.toLocaleString('es-AR', digits)}`;
+  if (code === 'BRL') return `R$ ${value.toLocaleString('pt-BR', digits)}`;
+  if (code === 'USD') return `USD ${value.toLocaleString('en-US', digits)}`;
+  return `${value.toLocaleString('es-AR', digits)} ${code}`;
+}
+

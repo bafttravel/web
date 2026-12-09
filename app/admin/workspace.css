@@ -130,7 +130,8 @@ body[data-admin-ui='true'] [role='dialog'] input:not([type='checkbox']):not([typ
 .admin-content [data-slot='badge'][data-variant='default'], .admin-content [data-slot='badge'][data-variant='secondary'] { background: var(--admin-accent-soft); color: var(--admin-primary); }
 .admin-content [data-slot='badge'][data-variant='outline'] { background: var(--admin-field); color: var(--admin-muted); }
 .admin-content [data-slot='badge'][data-variant='destructive'] { background: #fff0f2; color: #a33242; }
-.admin-content [data-slot='badge'].admin-reservation-status:is([data-reservation-status='pending'], [data-reservation-status='reserved']) { background: #ffedd5; color: #9a3412; }
+.admin-content [data-slot='badge'].admin-reservation-status[data-reservation-status='pending'] { background: #ffedd5; color: #9a3412; }
+.admin-content [data-slot='badge'].admin-reservation-status[data-reservation-status='reserved'] { background: #fef3c7; color: #854d0e; }
 .admin-content [data-slot='badge'].admin-reservation-status[data-reservation-status='completed'] { background: #dcfce7; color: #166534; }
 .admin-content [data-slot='badge'].admin-reservation-status[data-reservation-status='cancelled'] { background: #fee2e2; color: #991b1b; }
 .admin-content [data-slot='badge'].admin-reservation-status[data-reservation-status='realized'] { background: #047857; color: #fff; }
@@ -429,8 +430,8 @@ body[data-admin-ui='true'] .admin-finance-dialog form select { width: 100%; min-
   --sale-line: #e3e8f0;
   --sale-surface: #ffffff;
   width: 100%;
-  max-width: 1280px;
-  margin: 0 auto;
+  /* max-width: 1280px;
+  margin: 0 auto; */
   padding: 2px 0 120px;
   display: flex;
   flex-direction: column;
@@ -438,18 +439,37 @@ body[data-admin-ui='true'] .admin-finance-dialog form select { width: 100%; min-
   color: var(--sale-ink);
 }
 .admin-content .admin-sale-detail .admin-sale-header {
+  --sale-header-accent: var(--admin-primary);
+  --sale-header-tint: #f6f8fc;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 20px;
+  gap: 20px 28px;
   min-width: 0;
-  padding: 17px 22px;
-  border: 1px solid #d9dee5 !important;
-  border-radius: 14px !important;
-  background: #f1f3f5;
-  box-shadow: 0 2px 8px #1822300a !important;
-  color: #202833;
+  padding: 20px 22px;
+  border: 1px solid var(--sale-line);
+  border-inline-start: 4px solid var(--sale-header-accent);
+  border-radius: 14px;
+  background: linear-gradient(105deg, var(--sale-header-tint), var(--sale-surface) 85%);
+  box-shadow: 0 2px 8px #1822300a;
 }
+.admin-content .admin-sale-detail .admin-sale-header[data-reservation-status='pending'] {
+  --sale-header-accent: #c2410c;
+  --sale-header-tint: #fff7ed;
+}
+.admin-content .admin-sale-detail .admin-sale-header[data-reservation-status='reserved'] {
+  --sale-header-accent: #a16207;
+  --sale-header-tint: #fffbeb;
+}
+.admin-content .admin-sale-detail .admin-sale-header[data-reservation-status='completed'] {
+  --sale-header-accent: #15803d;
+  --sale-header-tint: #f0fdf4;
+}
+.admin-content .admin-sale-detail .admin-sale-header[data-reservation-status='cancelled'] {
+  --sale-header-accent: #b91c1c;
+  --sale-header-tint: #fef2f2;
+}
+.admin-content .admin-sale-detail .admin-sale-heading { flex: 1 1 320px; min-width: 0; }
 .admin-content .admin-sale-detail .admin-sale-back[data-slot='button'] {
   width: fit-content;
   min-height: 28px;
@@ -457,94 +477,100 @@ body[data-admin-ui='true'] .admin-finance-dialog form select { width: 100%; min-
   padding: 4px 8px;
   border-radius: 7px;
   background: transparent;
-  color: #586271;
+  color: var(--sale-muted);
 }
-.admin-content .admin-sale-detail .admin-sale-back:hover { background: #e2e6eb; color: #202833; }
+.admin-content .admin-sale-detail .admin-sale-back:hover { background: var(--sale-line); color: var(--sale-ink); }
 .admin-content .admin-sale-detail .admin-sale-kicker {
   margin: 0 0 3px;
-  color: #737d89;
-  font-size: 10px;
+  color: var(--sale-header-accent);
+  font-size: var(--admin-text-caption);
   font-weight: 700;
   letter-spacing: .13em;
   line-height: 1.4;
   text-transform: uppercase;
 }
-.admin-content .admin-sale-detail .admin-sale-header .admin-sale-kicker { display: none; }
 .admin-content .admin-sale-detail .admin-sale-header h1 {
-  max-width: 780px;
   margin: 0;
-  overflow: hidden;
-  color: #202833;
+  color: var(--sale-ink);
   font-size: clamp(23px, 2.5vw, 30px);
   font-weight: 700;
   line-height: 1.15;
   letter-spacing: -.035em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .admin-content .admin-sale-detail .admin-sale-header-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-top: 7px;
-  color: #68727e;
-  font-size: 13px;
+  gap: 7px 12px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--sale-muted);
+  font-size: var(--admin-text-body);
   line-height: 1.45;
 }
-.admin-content .admin-sale-detail .admin-sale-header-meta > span + span::before {
-  content: '·';
-  margin-right: 8px;
-  color: #a0a7b0;
-}
+.admin-content .admin-sale-detail .admin-sale-header-meta li { display: inline-flex; align-items: center; gap: 5px; }
+.admin-content .admin-sale-detail .admin-sale-header-meta svg { width: 15px; height: 15px; flex: none; }
 .admin-content .admin-sale-detail .admin-sale-header-meta .admin-sale-code {
-  padding: 3px 7px;
-  border: 1px solid #d9dee5;
-  border-radius: 5px;
-  background: #fff;
-  color: #46515e;
+  padding: 4px 8px;
+  border: 1px solid var(--sale-line);
+  border-radius: 6px;
+  background: var(--sale-surface);
+  color: var(--sale-ink);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: var(--admin-text-body);
   font-weight: 600;
-  letter-spacing: .02em;
+  overflow-wrap: anywhere;
 }
-.admin-content .admin-sale-detail .admin-sale-header-summary {
+.admin-content .admin-sale-detail .admin-sale-statuses {
   display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
-  min-width: 165px;
-  text-align: right;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 12px;
 }
-.admin-content .admin-sale-detail .admin-sale-statuses { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; }
 .admin-content .admin-sale-detail .admin-sale-header .admin-sale-statuses [data-slot='badge'] {
-  border: 1px solid #d6dbe2 !important;
-  border-radius: 999px !important;
-  background: #e7eaee !important;
-  color: #485361 !important;
-  font-size: 11px;
+  border-radius: 999px;
+  max-width: 100%;
+  white-space: normal;
   font-weight: 600;
   padding: 5px 10px;
 }
-.admin-content .admin-sale-detail .admin-sale-overline {
-  margin: 0 0 3px;
-  color: #737d89;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: .08em;
-  line-height: 1.4;
-  text-transform: uppercase;
-}
-.admin-content .admin-sale-detail .admin-sale-total {
+.admin-content .admin-sale-payment-status[data-finance-status='settled'] { background: #dcfce7; color: #166534; }
+.admin-content .admin-sale-payment-status[data-finance-status='partial'] { background: #fef3c7; color: #854d0e; }
+.admin-content .admin-sale-payment-status[data-finance-status='pending'] { background: #ffedd5; color: #9a3412; }
+.admin-content .admin-sale-payment-status[data-finance-status='overpaid'] { background: #dbeafe; color: #1e40af; }
+.admin-content .admin-sale-detail .admin-sale-header-summary {
+  display: grid;
+  flex: 1 1 345px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1.2fr) repeat(2, minmax(0, 1fr));
   margin: 0;
-  color: #202833;
-  font-size: 26px;
+  padding: 0;
+  border: 1px solid var(--sale-line);
+  border-radius: 12px;
+  background: var(--sale-surface);
+}
+.admin-content .admin-sale-header-summary > div { min-width: 0; padding: 14px 12px; }
+.admin-content .admin-sale-header-summary > div + div { border-inline-start: 1px solid var(--sale-line); }
+.admin-content .admin-sale-header-summary dt {
+  color: var(--sale-muted);
+  font-size: var(--admin-text-caption);
+  font-weight: 600;
+}
+.admin-content .admin-sale-header-summary dd {
+  margin: 4px 0 0;
+  color: var(--sale-ink);
+  font-size: clamp(1rem, 1.5vw, 1.35rem);
   font-weight: 700;
   line-height: 1.15;
-  letter-spacing: -.035em;
+  letter-spacing: -.025em;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
+.admin-content .admin-sale-header-total dd { font-size: clamp(1.25rem, 2vw, 1.7rem); }
+.admin-content .admin-sale-header-summary [data-balance='due'] dd { color: #9a3412; }
+.admin-content .admin-sale-header-summary [data-balance='credit'] dd { color: #1e40af; }
 .admin-content .admin-sale-detail .admin-sale-columns {
   display: grid;
   grid-template-columns: minmax(0, 1.55fr) minmax(300px, .83fr);
@@ -691,20 +717,17 @@ body[data-admin-ui='true'] .admin-finance-dialog form select { width: 100%; min-
 }
 @media (max-width: 800px) {
   .admin-content .admin-sale-detail { gap: 16px; padding-bottom: 112px; }
-  .admin-content .admin-sale-detail .admin-sale-header { align-items: flex-start; flex-direction: column; gap: 12px; padding: 17px 19px; }
-  .admin-content .admin-sale-detail .admin-sale-header-summary { width: 100%; min-width: 0; flex-direction: row; align-items: center; justify-content: space-between; text-align: left; }
-  .admin-content .admin-sale-detail .admin-sale-statuses { justify-content: flex-start; }
+  .admin-content .admin-sale-detail .admin-sale-header { gap: 14px; padding: 17px 19px; }
   .admin-content .admin-sale-detail .admin-sale-columns { grid-template-columns: minmax(0, 1fr); }
   .admin-content .admin-sale-detail .admin-sale-main, .admin-content .admin-sale-detail .admin-sale-side { gap: 16px; }
   .admin-content .admin-sale-detail .admin-sale-side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
   .admin-content .admin-sale-detail .admin-sale-side > :first-child { grid-column: 1 / -1; }
 }
 @media (max-width: 560px) {
-  .admin-content .admin-sale-detail .admin-sale-header { gap: 10px; padding: 15px; border-radius: 12px !important; }
-  .admin-content .admin-sale-detail .admin-sale-header h1 { max-width: 100%; font-size: 23px; white-space: normal; }
-  .admin-content .admin-sale-detail .admin-sale-header-summary { align-items: center; flex-direction: row; }
-  .admin-content .admin-sale-detail .admin-sale-statuses { justify-content: flex-start; }
-  .admin-content .admin-sale-detail .admin-sale-total { font-size: 24px; }
+  .admin-content .admin-sale-detail .admin-sale-header { padding: 15px; }
+  .admin-content .admin-sale-detail .admin-sale-header-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-content .admin-sale-header-summary .admin-sale-header-total { grid-column: 1 / -1; border-bottom: 1px solid var(--sale-line); }
+  .admin-content .admin-sale-header-summary .admin-sale-header-total + div { border-inline-start: 0; }
   .admin-content .admin-sale-detail .admin-sale-card { padding: 18px !important; border-radius: 13px !important; }
   .admin-content .admin-sale-detail .admin-sale-side { display: flex; }
   .admin-content .admin-sale-detail .admin-sale-savebar { right: 10px; bottom: max(10px, env(safe-area-inset-bottom)); left: 10px; width: calc(100vw - 20px); gap: 10px; padding: 10px; border-radius: 13px; }

@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { toast } from 'sonner';
 import type { Reservation } from '@/components/landing-reserva/types';
 import type { CommissionPaymentMethod, ReservationOperationsInput } from '@/lib/operations/types';
@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { voucherFilename } from '@/lib/vouchers/model';
 import { reservationWhatsAppRecipient, reservationWhatsAppUrl } from '@/lib/reservas/whatsapp-message';
 import { salesChannelLabel } from '@/lib/admin/sales-channels';
-import { FileDown, Pencil } from 'lucide-react';
+import { ExternalLink, FileDown, Pencil } from 'lucide-react';
 import { SiWhatsapp } from 'react-icons/si';
 import ReservationProviderField, { useReservationProviders } from './ReservationProviderField';
 import { reservationOperationLabels } from '@/lib/admin/reservation-operation-labels';
@@ -31,11 +31,18 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
 }) {
   const [editing, setEditing] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const summaryHintId = useId();
   const providerCatalog = useReservationProviders(editing ? reservation.packageId ?? reservation.experienceId : '');
   const operation = reservationOperationLabels(reservation);
   const providerLocked = reservation.status === 'cancelled' || reservationServiceExecuted(reservation);
   const whatsappRecipient = reservationWhatsAppRecipient(reservation);
   const whatsappLabel = whatsappRecipient ? 'Abrir chat de WhatsApp' : 'Compartir por WhatsApp';
+  const summaryLink = reservation.status === 'cancelled' ? null : statusLink;
+  const summaryUnavailable = reservation.status === 'cancelled'
+    ? 'El enlace privado no está disponible para una reserva cancelada.'
+    : String(reservation.customerEmail ?? '').trim()
+      ? 'El enlace privado no está disponible ahora. Actualizá la venta para volver a intentarlo.'
+      : 'Cargá el email del titular para generar el enlace privado.';
   const cancelEditing = () => {
     onCancel();
     setEditing(false);
@@ -54,6 +61,15 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
   };
   return <section className="admin-sale-card admin-sale-operations">
     <header className="admin-sale-section-heading"><div><h2>Operación y retiro</h2><p>Quién vendió, qué proveedor presta el servicio y cómo se coordina el retiro.</p></div><div className="admin-sale-section-actions">
+      {summaryLink ? (
+        <Button asChild size="sm" variant="outline">
+          <a href={summaryLink} target="_blank" rel="noopener noreferrer"><ExternalLink aria-hidden="true" />Ver resumen de la reserva</a>
+        </Button>
+      ) : (
+        <Button type="button" size="sm" variant="outline" aria-describedby={summaryHintId} disabled>
+          <ExternalLink aria-hidden="true" />Ver resumen de la reserva
+        </Button>
+      )}
       <Button type="button" size="sm" variant="outline" aria-label="Descargar voucher PDF" disabled={downloading} onClick={() => void download()}><FileDown className="h-4 w-4" />{downloading ? 'Generando PDF…' : 'Voucher PDF'}</Button>
       <Button type="button" size="sm" variant="outline" className="admin-sale-whatsapp" disabled={disabled}
         title={whatsappRecipient ? `Chat con +${whatsappRecipient}` : 'Elegí el destinatario en WhatsApp'}
@@ -62,6 +78,7 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
       </Button>
       <Button type="button" size="sm" variant={editing ? 'outline' : 'default'} disabled={disabled} onClick={() => editing ? cancelEditing() : setEditing(true)}>{editing ? 'Cancelar edición' : <><Pencil className="h-4 w-4" />Editar operación</>}</Button>
     </div></header>
+    {!summaryLink && <p id={summaryHintId} className="mb-3 text-sm text-slate-600">{summaryUnavailable}</p>}
     <div className="grid gap-3 rounded-xl bg-slate-50 p-3 text-sm sm:grid-cols-2">
       <p>Venta realizada por: <strong>{operation.sellerHotel}</strong></p>
       <p>Canal: <strong>{salesChannelLabel(reservation.operations?.channel ?? '')}</strong></p>

@@ -39,6 +39,10 @@ test('reservation PDF download uses the shared attachment renderer and a minimal
   expect(whatsappUrl.origin).toBe('https://wa.me');
   expect(whatsappUrl.pathname).toBe('/12025550142');
   const whatsappMessage = whatsappUrl.searchParams.get('text');
+  const summary = page.getByRole('link', { name: 'Ver resumen de la reserva' });
+  await expect(summary).toHaveAttribute('href', '/r#DEMO5806LINKDEPRUEBAAA');
+  await expect(summary).toHaveAttribute('target', '_blank');
+  expect(whatsappMessage).toContain(await summary.evaluate((link: HTMLAnchorElement) => link.href));
   expect(whatsappMessage).toContain('¡Hola, María de Prueba x 2!');
   expect(whatsappMessage).toContain('*Medio de pago:* Transferencia');
   expect(whatsappMessage).toContain('Seguinos en nuestras redes sociales: *@baftravel*');
@@ -70,6 +74,38 @@ test('reservation PDF download uses the shared attachment renderer and a minimal
   await page.getByRole('button', { name: 'Descargar voucher PDF', exact: true }).click();
   await expect(page.getByText('No se pudo generar el voucher de prueba', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Descargar voucher PDF', exact: true })).toBeEnabled();
+});
+
+test('el encabezado de ventas distingue los estados y muestra importes sin desbordar en celular', async ({ page }) => {
+  await page.goto('/e2e/admin-design?screen=voucher');
+  const header = page.locator('.admin-sale-header');
+  const scenario = page.getByLabel('Estado de prueba');
+  await expect(header.getByRole('heading', { name: 'Discovery C/T' })).toBeVisible();
+  await expect(header.getByText('DEMO-5806')).toBeVisible();
+  await expect(header.getByText('Total de la venta').locator('..')).toContainText('$200.000');
+  await expect(header.getByText('Cobrado neto').locator('..')).toContainText('$1.000');
+  await expect(header.getByText('Saldo pendiente', { exact: true }).locator('..')).toContainText('$199.000');
+  await expect(header.getByText('Reservado pendiente con seña')).toHaveCSS('background-color', 'rgb(254, 243, 199)');
+  await expect(header.getByText('Pago parcial')).toHaveCSS('background-color', 'rgb(254, 243, 199)');
+
+  await scenario.selectOption({ label: 'Sin pago' });
+  await expect(header.getByText('Reservado sin pago')).toHaveCSS('background-color', 'rgb(255, 237, 213)');
+  await scenario.selectOption({ label: 'Confirmada' });
+  await expect(header.getByText('Pagada')).toHaveCSS('background-color', 'rgb(220, 252, 231)');
+  await scenario.selectOption({ label: 'Realizada' });
+  await expect(header.getByText('Realizada')).toHaveCSS('background-color', 'rgb(4, 120, 87)');
+  await scenario.selectOption({ label: 'Cancelada' });
+  await expect(header.getByText('Cancelada')).toHaveCSS('background-color', 'rgb(254, 226, 226)');
+  await expect(page.getByRole('button', { name: 'Ver resumen de la reserva' })).toBeDisabled();
+  await expect(page.getByText('El enlace privado no está disponible para una reserva cancelada.')).toBeVisible();
+
+  await scenario.selectOption({ label: 'Saldo a favor' });
+  await expect(header.locator('[data-finance-status="overpaid"]')).toHaveCSS('background-color', 'rgb(219, 234, 254)');
+  await expect(header.locator('[data-balance="credit"]')).toContainText('$500');
+  await page.setViewportSize({ width: 320, height: 800 });
+  await expect(header.locator('[data-balance="credit"]')).toBeVisible();
+  await expect.poll(() => header.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await expect(page.getByRole('link', { name: 'Ver resumen de la reserva' })).toBeVisible();
 });
 
 test('manual creation opens and closes its single addon catalog with the right icon and no room field', async ({ page }, testInfo) => {

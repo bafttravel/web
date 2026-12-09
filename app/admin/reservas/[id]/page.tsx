@@ -8,6 +8,7 @@ import { attachReservationFile } from '@/lib/reservas/attachment-client';
 import { MAX_MULTIPART_FILE_BYTES } from '@/lib/utils/imageValidation';
 import { adminDateLabel, adminDateTimeLabel, argentinaDateKey, resolveAdminMovementDate } from '@/lib/admin/dates';
 import ReservationOperationsPanel from '@/components/admin/ReservationOperationsPanel';
+import ReservationSaleHeader from '@/components/admin/ReservationSaleHeader';
 import { collectorForPayment } from '@/lib/operations/calculations';
 import AddonDisclosureButton from '@/components/admin/AddonDisclosureButton';
 
@@ -40,7 +41,6 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import {
-  ArrowLeft,
   CalendarDays,
   CreditCard,
   Loader2,
@@ -67,9 +67,9 @@ import { buildVentaStatuses } from '@/lib/sales/status';
 import { reservationBusinessStatus, reservationServiceExecuted } from '@/lib/reservas/business-status';
 import ReservationStatusBadge from '@/components/admin/ReservationStatusBadge';
 import { reservationExtraLineAmount, reservationExtraUnitAmount } from '@/lib/reservas/extra-pricing';
-import { computeVentaFinance, financeStatusLabel, type VentaFinance } from '@/lib/sales/finance';
+import { computeVentaFinance } from '@/lib/sales/finance';
 import { reservationBreakdown, reservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
-import { fractionDigitsForCents } from '@/lib/utils/currency';
+import { formatSaleAmount as formatAmount } from '@/lib/utils/currency';
 import { EMPTY_RESERVATION_OPERATIONS, type ReservationOperationsInput } from '@/lib/operations/types';
 import { operationsFetch } from '@/lib/operations/client';
 
@@ -132,19 +132,6 @@ const movementDateInput = (value: unknown) => {
   const ms = toMs(value);
   return ms ? argentinaDateKey(new Date(ms)) : argentinaToday();
 };
-
-const formatAmount = (cents: number, currency: string): string => {
-  const value = (Number(cents) || 0) / 100;
-  const cur = String(currency || 'ARS').toUpperCase();
-  const digits = fractionDigitsForCents(Number(cents) || 0);
-  if (cur === 'ARS') return `$${value.toLocaleString('es-AR', digits)}`;
-  if (cur === 'BRL') return `R$ ${value.toLocaleString('pt-BR', digits)}`;
-  if (cur === 'USD') return `USD ${value.toLocaleString('en-US', digits)}`;
-  return `${value.toLocaleString('es-AR', digits)} ${cur}`;
-};
-
-const financeBadge = (f: VentaFinance): 'default' | 'outline' | 'destructive' | 'secondary' =>
-  f.status === 'settled' ? 'default' : f.status === 'overpaid' ? 'secondary' : f.status === 'partial' ? 'outline' : 'outline';
 
 const emailLabel = (s: string) =>
   s === 'sent' ? 'Enviado' : s === 'queued' ? 'En cola' : s === 'sending' ? 'Enviando' : s === 'failed' ? 'Fallido' : s === 'cancelled' ? 'Cancelado' : 'Sin enviar';
@@ -456,8 +443,6 @@ export default function ReservaDetailPage() {
   const manual = reserva.createdByAdmin === true || reserva.paymentMethod === 'admin';
 
   const r = reserva as Reservation & Record<string, unknown>;
-  const title = reserva.packageTitle || reserva.experienceTitle || 'Venta';
-  const code = String(r.reservationCode ?? '').trim();
   const seats: string[] = Array.isArray(r.selectedSeats) ? r.selectedSeats.map(String) : [];
   const extras = (Array.isArray(r.selectedExtras) ? r.selectedExtras as Array<Record<string, unknown>> : [])
     .map((extra, index) => ({ extra, index }))
@@ -721,23 +706,7 @@ export default function ReservaDetailPage() {
     <ProtectedRoute>
       <AdminLayout>
         <div className="admin-sale-detail">
-          {/* Header */}
-          <header className="admin-sale-header">
-            <div className="min-w-0">
-              <Button variant="ghost" size="sm" asChild className="admin-sale-back"><Link href="/admin/ventas"><ArrowLeft className="h-4 w-4" />Todas las ventas</Link></Button>
-              <p className="admin-sale-kicker">Detalle de venta</p>
-              <h1>{title}</h1>
-              <div className="admin-sale-header-meta"><span className="admin-sale-code">{code ? code : 'Código pendiente'}</span><span>{reserva.date === 'sin-fecha' ? 'Fecha a coordinar' : formatDate(reserva.date)}</span><span>{reserva.people} {reserva.people === 1 ? 'pasajero' : 'pasajeros'}</span></div>
-            </div>
-            <div className="admin-sale-header-summary">
-              <div className="admin-sale-statuses">
-                 <ReservationStatusBadge status={currentBusinessStatus} />
-                 {serviceExecuted && <ReservationStatusBadge status="realized" />}
-                <Badge variant={financeBadge(finance)}>{financeStatusLabel(finance)}</Badge>
-              </div>
-              <div><p className="admin-sale-overline">Total de la venta</p><p className="admin-sale-total">{formatAmount(finance.billedTotal, finance.currency)}</p></div>
-            </div>
-          </header>
+          <ReservationSaleHeader reservation={reserva} businessStatus={currentBusinessStatus} serviceExecuted={serviceExecuted} finance={finance} />
 
           <div className="admin-sale-columns">
             <main className="admin-sale-main">

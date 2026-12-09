@@ -1,6 +1,9 @@
 'use client';
+import { useState } from 'react';
 import ReservationOperationsPanel from '@/components/admin/ReservationOperationsPanel';
+import ReservationSaleHeader from '@/components/admin/ReservationSaleHeader';
 import { EMPTY_RESERVATION_OPERATIONS } from '@/lib/operations/types';
+import { reservationBusinessStatus, reservationServiceExecuted } from '@/lib/reservas/business-status';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { voucherFixture } from './voucher-fixture';
 
@@ -9,11 +12,45 @@ const downloadPdf = async () => {
   if (!response.ok) throw new Error('No se pudo generar el voucher de prueba');
   return response.blob();
 };
-const { accreditedPaymentMethods } = computeVentaFinance(voucherFixture, [
-  { method: 'transfer', status: 'paid', amount: 100000, currency: 'ARS' },
-  { method: 'mercadopago', status: 'pending', amount: 50000, currency: 'ARS' },
-]);
+const scenarios = [
+  { label: 'Con seña', status: 'reserved', paid: 100000 },
+  { label: 'Sin pago', status: 'pending', paid: 0 },
+  { label: 'Confirmada', status: 'reserved', paid: voucherFixture.amountTotal },
+  { label: 'Realizada', status: 'completed', paid: voucherFixture.amountTotal },
+  { label: 'Cancelada', status: 'cancelled', paid: 0 },
+  { label: 'Saldo a favor', status: 'reserved', paid: voucherFixture.amountTotal + 50000 },
+] as const;
 
 export default function VoucherPreview() {
-  return <div className="space-y-6"><header className="admin-page-heading"><h1>Voucher y recordatorio</h1><p>Componentes reales con datos de prueba. No se envían emails ni se guardan reservas.</p></header><ReservationOperationsPanel reservation={voucherFixture} paymentMethods={accreditedPaymentMethods} statusLink="/r#DEMO5806LINKDEPRUEBAAA" value={voucherFixture.operations ?? EMPTY_RESERVATION_OPERATIONS} onChange={() => {}} onCancel={() => {}} downloadPdf={downloadPdf} /><section><h2>Email de recordatorio</h2><iframe title="Email de recordatorio con datos de prueba" src="/e2e/admin-design/voucher?format=email" className="mt-4 h-[440px] w-full bg-white" /></section></div>;
+  const [selected, setSelected] = useState(0);
+  const scenario = scenarios[selected];
+  const reservation = { ...voucherFixture, status: scenario.status };
+  const finance = computeVentaFinance(reservation, [
+    { method: 'transfer', status: 'paid', amount: scenario.paid, currency: 'ARS' },
+    { method: 'mercadopago', status: 'pending', amount: 50000, currency: 'ARS' },
+  ]);
+  const statusLink = reservation.status === 'cancelled' ? null : '/r#DEMO5806LINKDEPRUEBAAA';
+
+  return (
+    <div className="admin-sale-detail">
+      <label className="flex flex-wrap items-center gap-2">
+        Estado de prueba
+        <select value={selected} onChange={(event) => setSelected(Number(event.target.value))}>
+          {scenarios.map(({ label }, index) => <option key={label} value={index}>{label}</option>)}
+        </select>
+      </label>
+      <ReservationSaleHeader
+        reservation={reservation}
+        businessStatus={reservationBusinessStatus(reservation, finance)}
+        serviceExecuted={reservationServiceExecuted(reservation)}
+        finance={finance}
+      />
+      <ReservationOperationsPanel reservation={reservation} paymentMethods={finance.accreditedPaymentMethods} statusLink={statusLink}
+        value={voucherFixture.operations ?? EMPTY_RESERVATION_OPERATIONS} onChange={() => {}} onCancel={() => {}} downloadPdf={downloadPdf} />
+      <section>
+        <h2>Email de recordatorio</h2>
+        <iframe title="Email de recordatorio con datos de prueba" src="/e2e/admin-design/voucher?format=email" className="mt-4 h-[440px] w-full bg-white" />
+      </section>
+    </div>
+  );
 }
