@@ -1,6 +1,7 @@
 'use client';
 import AdminReservaForm from '@/components/admin/AdminReservaForm';
 import type { Paquete } from '@/types';
+import { isManualBookingEnabled } from '@/lib/packages/resolve-departure';
 import { loadManualReservationFixtureHotels } from './manual-reservation';
 
 const excursion: Paquete = {
@@ -16,12 +17,16 @@ const packages: Paquete[] = [excursion, {
 }, { ...excursion, id: 'fixture-no-date', titulo: 'Servicio a coordinar', slug: 'fixture-no-date', salidas: [], addons: [] }, {
   ...excursion, id: 'fixture-courtesy', titulo: 'Excursión de cortesía', slug: 'fixture-courtesy', addons: [],
   reservationPricing: { mode: 'percent', single: { adultPercent: 0 } },
+}, {
+  ...excursion, id: 'fixture-internal', titulo: 'Excursión interna', slug: 'fixture-internal', visible: false, manualBookingEnabled: true,
+}, {
+  ...excursion, id: 'fixture-draft', titulo: 'Borrador de excursión', slug: 'fixture-draft', visible: false, manualBookingEnabled: false,
 }];
 const loadAddonPackages = async () => packages;
 const getReservationToken = async () => 'preview-test-token';
 
 /** Real form and pricing engine, synthetic catalog. No real catalog reads or writes. */
 export default function ReservationFormPreview() {
-  return <AdminReservaForm paquetes={packages} loadAddonPackages={loadAddonPackages} loadManualHotels={loadManualReservationFixtureHotels}
+  return <AdminReservaForm paquetes={packages.filter(isManualBookingEnabled)} loadAddonPackages={loadAddonPackages} loadManualHotels={loadManualReservationFixtureHotels}
     getReservationToken={getReservationToken} successRedirect="/e2e/admin-design?screen=reservation-form&created=:id" />;
 }

@@ -19,6 +19,7 @@ import ManualReservationPreview from './manual-reservation';
 import ReservationFormPreview from './reservation-form';
 import VoucherPreview from './voucher';
 import EmailQueuePreview from './email-queue';
+import ReservationCommunicationPreview from './reservation-communication';
 
 function fixtureData(): ReportData {
   const now = new Date();
@@ -50,7 +51,7 @@ function fixtureData(): ReportData {
   return { reservations, payments, ledger, counterparties, packages };
 }
 
-export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashboard' | 'hotels' | 'providers' | 'finance' | 'commissions' | 'datepickers' | 'uploads' | 'manual-reservation' | 'reservation-form' | 'voucher' | 'emails'; legacy?: 'referral' | 'currencies' }) {
+export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashboard' | 'hotels' | 'providers' | 'finance' | 'commissions' | 'datepickers' | 'uploads' | 'manual-reservation' | 'reservation-form' | 'voucher' | 'emails' | 'communication'; legacy?: 'referral' | 'currencies' }) {
   const [selected, setSelected] = useState<string[]>([]);
   const data = useMemo(() => {
     const fixture = fixtureData();
@@ -94,6 +95,7 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
   if (screen === 'manual-reservation') return <div className="admin-scope"><AdminWorkspace pathname="/admin/ventas/nueva" email="demo@example.test" preview><ManualReservationPreview /></AdminWorkspace></div>;
   if (screen === 'reservation-form') return <div className="admin-scope"><AdminWorkspace pathname="/admin/ventas/nueva" email="demo@example.test" preview><ReservationFormPreview /></AdminWorkspace></div>;
   if (screen === 'voucher') return <div className="admin-scope"><AdminWorkspace pathname="/admin/ventas/fixture-voucher" email="demo@example.test" preview><VoucherPreview /></AdminWorkspace></div>;
+  if (screen === 'communication') return <div className="admin-scope"><AdminWorkspace pathname="/admin/ventas/fixture-voucher" email="demo@example.test" preview><ReservationCommunicationPreview /></AdminWorkspace></div>;
   if (screen === 'emails') return <div className="admin-scope"><AdminWorkspace pathname="/admin/emails" email="demo@example.test" preview><EmailQueuePreview /></AdminWorkspace></div>;
   if (screen === 'commissions') {
     const dates = [{ seconds: Date.parse('2026-10-15T12:00:00Z') / 1000 }, '2026-10-15T12:00:00Z', { _seconds: Date.parse('2026-10-07T12:00:00Z') / 1000 }, new Date('2026-09-19T12:00:00Z'), undefined, 'invalid'];

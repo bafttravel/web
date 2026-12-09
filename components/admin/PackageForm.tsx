@@ -139,6 +139,7 @@ export default function PackageForm(props: Props) {
   const tipos = watch('tipos');
   const tarifaEspecialHabilitada = watch('tarifaEspecialHabilitada');
   const reservasHabilitadas = watch('reservasHabilitadas');
+  const manualBookingEnabled = watch('manualBookingEnabled');
   const titulo = watch('titulo');
   const isBusy = loading || submitState === 'validating' || submitState === 'saving';
   const excursionTypeOptions = [
@@ -721,8 +722,8 @@ export default function PackageForm(props: Props) {
           <CardContent className="space-y-4">
             <div className="flex items-start justify-between py-3 border-b">
               <div className="space-y-0.5">
-                  <Label htmlFor="visible" className="text-sm font-medium cursor-pointer">Excursion visible</Label>
-                <p className="text-sm text-gray-500 pr-4">Activar para que sea visible en el sitio web</p>
+                <Label htmlFor="visible" className="text-sm font-medium cursor-pointer">Visible en la web</Label>
+                <p className="text-sm text-gray-500 pr-4">Publica la excursión en el sitio web.</p>
               </div>
               <Switch id="visible" checked={visible} onCheckedChange={(checked) => setValue('visible', checked)} className="mt-0.5" />
             </div>
@@ -737,13 +738,26 @@ export default function PackageForm(props: Props) {
 
             <div className="flex items-start justify-between py-3 border-t">
               <div className="space-y-0.5">
-                  <Label htmlFor="reservasHabilitadas" className="text-sm font-medium cursor-pointer">Reservas habilitadas</Label>
+                  <Label htmlFor="reservasHabilitadas" className="text-sm font-medium cursor-pointer">Reservas en la web</Label>
                 <p className="text-sm text-gray-500 pr-4">Activa el calendario público y permite avanzar al checkout.</p>
               </div>
               <Switch
                 id="reservasHabilitadas"
                 checked={Boolean(reservasHabilitadas)}
                 onCheckedChange={(checked) => setValue('reservasHabilitadas', checked, { shouldValidate: true })}
+                className="mt-0.5"
+              />
+            </div>
+
+            <div className="flex items-start justify-between py-3 border-t">
+              <div className="space-y-0.5">
+                <Label htmlFor="manualBookingEnabled" className="text-sm font-medium cursor-pointer">Disponible para reservas manuales</Label>
+                <p className="text-sm text-gray-500 pr-4">Permite cargar reservas desde el panel, incluso si la excursión no está publicada.</p>
+              </div>
+              <Switch
+                id="manualBookingEnabled"
+                checked={manualBookingEnabled}
+                onCheckedChange={(checked) => setValue('manualBookingEnabled', checked, { shouldDirty: true })}
                 className="mt-0.5"
               />
             </div>

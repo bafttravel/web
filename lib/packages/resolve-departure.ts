@@ -396,6 +396,10 @@ export function getOperationalDepartureDates(paquete: Paquete): string[] {
   return getOperationalSalidas(paquete).map((salida) => salida.fecha);
 }
 
+export function isManualBookingEnabled(paquete: Pick<Paquete, 'manualBookingEnabled' | 'visible' | 'bookingConfig'>): boolean {
+  return paquete.manualBookingEnabled ?? (paquete.visible === true && paquete.bookingConfig?.enabled !== false);
+}
+
 export function resolveDepartureConfig(paquete: Paquete, rawDate: string): ResolvedDepartureConfig {
   const date = normalizeDate(rawDate);
   const isNoDate = date === 'sin-fecha';

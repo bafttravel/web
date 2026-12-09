@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mercadoPagoCheckoutItems, mercadoPagoItemsAmount } from '../lib/mercadopago-items.ts';
 import { extractGoogleMapsEmbedUrl, isGoogleMapsEmbedUrl } from '../lib/packages/google-maps.ts';
+import { isManualBookingEnabled, resolveDepartureConfig } from '../lib/packages/resolve-departure.ts';
+import type { Paquete } from '../types/index.ts';
 import {
   buildBookingCalendarMonth,
   buildBookingWindowMonths,
@@ -113,6 +115,23 @@ test('solo bloquea fechas que no están cargadas o no cumplen la anticipación',
   assert.equal(tooSoon?.isSelectable, false);
   assert.ok(noDeparture);
   assert.equal(noDeparture?.isSelectable, false);
+});
+
+test('las reservas manuales y web se habilitan por separado y respetan la disponibilidad anterior', () => {
+  const legacy = { visible: true };
+  assert.equal(isManualBookingEnabled(legacy), true);
+  assert.equal(isManualBookingEnabled({ ...legacy, visible: false }), false);
+  assert.equal(isManualBookingEnabled({ ...legacy, manualBookingEnabled: false }), false);
+  const internal = {
+    visible: false, manualBookingEnabled: true, bookingConfig: { enabled: false },
+    salidas: [{ fecha: '2027-03-12', precio: 140000 }],
+  } as Paquete;
+  assert.equal(isManualBookingEnabled(internal), true);
+  assert.equal(isManualBookingEnabled({ ...internal, visible: true, manualBookingEnabled: undefined }), false);
+  const departure = resolveDepartureConfig(internal, '2027-03-12');
+  assert.equal(departure.exists, true);
+  assert.equal(departure.enabled, false);
+  assert.equal(resolveDepartureConfig(internal, '2027-03-13').exists, false);
 });
 
 test('normaliza categorías de pasajeros y evita duplicados', () => {

@@ -10,6 +10,12 @@ import { canCancelEmailJob } from '@/lib/sales/email-jobs';
 import { EMAIL_DISPATCH_ALERT_MS, emailDispatchHealthJob } from '@/lib/sales/email-batch';
 import { cancelQueuedEmails, retryFailedEmail } from '@/lib/sales/email-queue-server';
 import { sendEmailJobNow } from '@/lib/sales/send-email-job';
+import { reservationEmailKinds, selectReservationEmail, type ReservationCommunication } from '@/lib/admin/reservation-communication';
+import { emailReceiptCollection, isProviderEmailId, type EmailReceipt } from '@/lib/sales/email-receipts';
+import { INTERNAL_NOTIFICATIONS_EMAIL } from '@/lib/constants';
+import { reservationBusinessStatus, reservationServiceExecuted } from '@/lib/reservas/business-status';
+import { computeVentaFinance } from '@/lib/sales/finance';
+import { calculateVoucherReminderSchedule } from '@/lib/vouchers/schedule';
 
 export const runtime = 'nodejs';
 
@@ -77,6 +83,78 @@ function readJob(doc: DocumentSnapshot, reservationCodes: ReadonlyMap<string, st
   };
 }
 
+async function readEmailReceipts(db: Firestore, jobs: (EmailQueueJob | null)[]) {
+  const ids = [...new Set(jobs.flatMap((job) => job?.status === 'sent' && isProviderEmailId(job.providerMessageId) ? [job.providerMessageId] : []))];
+  if (!ids.length) return;
+  const receipts = await db.getAll(...ids.map((id) => db.collection(emailReceiptCollection).doc(id)));
+  const byId = new Map(receipts.map((doc) => [doc.id, doc.data() as EmailReceipt | undefined]));
+  for (const job of jobs) {
+    const receipt = job?.providerMessageId ? byId.get(job.providerMessageId) : undefined;
+    if (job && receipt) job.receipt = receipt;
+  }
+}
+
+async function readReservationCommunication(db: Firestore, reservation: DocumentSnapshot, sendingAvailable: boolean): Promise<ReservationCommunication> {
+  const data = reservation.data()!;
+  const now = Date.now();
+  const cancelled = data.status === 'cancelled';
+  const customerEmail = typeof data.customerEmail === 'string' ? data.customerEmail.trim() : '';
+  const query = db.collection('emailJobs').where('reservationId', '==', reservation.id)
+    .select(...jobFields.filter((field) => field !== 'sentMoneyLines'), 'statusLinkVersion');
+  const [jobs, payments] = await db.runTransaction((tx) => Promise.all([
+    tx.get(query), !cancelled && customerEmail ? tx.get(reservation.ref.collection('payments')) : null,
+  ]), { readOnly: true, readTime: reservation.readTime });
+  const byId = new Map(jobs.docs.map((doc) => [doc.id, doc]));
+  const codes = new Map([[reservation.id, String(data.reservationCode ?? '')]]);
+  const history = jobs.docs.map((doc) => readJob(doc, codes));
+  const finance = computeVentaFinance(data as Parameters<typeof computeVentaFinance>[0],
+    (payments?.docs.map((doc) => doc.data()) ?? []) as Parameters<typeof computeVentaFinance>[1]);
+  const voucherSchedule = calculateVoucherReminderSchedule({
+    date: data.date, departureTime: data.operations?.pickupTime || data.departureTime, timeZone: data.timeZone ?? data.timezone, nowMs: now,
+  });
+  const voucherBlock = reservationServiceExecuted({ ...data, status: data.status })
+    ? 'El servicio ya se realizó.'
+    : !['reserved', 'completed'].includes(data.status) ||
+      reservationBusinessStatus({ status: data.status, complimentary: data.complimentary }, finance) !== 'completed'
+      ? 'Falta confirmar el pago de la reserva.'
+      : voucherSchedule.kind === 'scheduled' ? null : ({
+        missing_departure_date: 'La reserva todavía no tiene fecha de salida.',
+        invalid_departure_date: 'La fecha de salida no es válida.',
+        departure_already_passed: 'La salida ya ocurrió.',
+      })[voucherSchedule.reason];
+
+  const rows: ReservationCommunication['rows'] = reservationEmailKinds.map(({ id: kind, types, deliveryKey }) => {
+    const delivery = data.emailDelivery?.[deliveryKey];
+    const { job, previousSentAt } = selectReservationEmail(history.filter((entry) => types.some((type) => entry.type === type)), delivery?.jobId);
+    const expectedRecipient = (kind === 'internal' ? INTERNAL_NOTIFICATIONS_EMAIL : customerEmail) || null;
+    const recipientChanged = !!job && kind !== 'internal' && (
+      job.to.trim().toLowerCase() !== customerEmail.toLowerCase() ||
+      (byId.get(job.id)?.get('statusLinkVersion') ?? null) !== (data.statusLinkVersion ?? null)
+    );
+    const historicalSend = !job && (delivery?.status === 'sent' || kind === 'voucher' && data.voucherSent === true)
+      ? { sentAt: isoDate(delivery?.sentAt ?? (kind === 'voucher' ? data.voucherSentAt : null)) }
+      : null;
+    const blocked = cancelled ? 'La reserva está cancelada.'
+      : !expectedRecipient ? (kind === 'internal' ? 'No hay destinatario para el aviso interno.' : 'Falta el email del titular.')
+      : kind === 'voucher' ? voucherBlock : null;
+
+    return {
+      kind, job, previousSentAt, historicalSend, expectedRecipient, recipientChanged, blocked,
+      ...(kind === 'voucher' && !blocked && !historicalSend && voucherSchedule.kind === 'scheduled' && (!job || job.status === 'cancelled' || recipientChanged)
+        ? { voucherScheduledFor: new Date(voucherSchedule.reminderAtMs).toISOString() } : {}),
+    };
+  });
+  await readEmailReceipts(db, rows.map(({ job }) => job));
+  const tracksDelivery = Boolean(process.env.RESEND_WEBHOOK_SECRET?.trim());
+  return {
+    checkedAt: new Date(now).toISOString(), sendingAvailable, rows,
+    refreshWhileVisible: rows.some(({ job, recipientChanged }) => job && !recipientChanged && (
+      job.status === 'pending' || job.status === 'sending' || job.status === 'failed' && job.nextAttemptAt ||
+      tracksDelivery && job.status === 'sent' && !job.receipt && job.sentAt && now - Date.parse(job.sentAt) < 3_600_000
+    )),
+  };
+}
+
 async function reservationCodes(db: Firestore, docs: DocumentSnapshot[], reservation: DocumentSnapshot | null) {
   const ids = [...new Set(docs.map((doc) => doc.get('reservationId')).filter((id): id is string => docId.safeParse(id).success))];
   const refs = ids.filter((id) => id !== reservation?.id).map((id) => db.collection('reservas').doc(id));
@@ -102,10 +180,11 @@ export async function GET(request: Request) {
   const view = emailQueueTabs.find((tab) => tab.id === params.get('view'))?.id ?? 'queue';
   const search = (params.get('q') ?? params.get('email') ?? '').trim().replace(/^#\s*/, '');
   const reservationId = params.get('reservationId');
+  const communication = params.get('summary') === '1';
   const cursorParam = params.get('cursor');
   const cursorMatch = cursorParam?.match(/^(date|id):(.+)$/);
   if (search.length > 254 || reservationId && !docId.safeParse(reservationId).success ||
-      cursorParam && (!cursorMatch || !docId.safeParse(cursorMatch[2]).success)) {
+      cursorParam && (!cursorMatch || !docId.safeParse(cursorMatch[2]).success) || communication && !reservationId) {
     return NextResponse.json({ error: 'La búsqueda o la página no son válidas.' }, { status: 400 });
   }
 
@@ -116,6 +195,12 @@ export async function GET(request: Request) {
     const reservation = reservationId ? await reservations.doc(reservationId).get()
       : search && !emailAddress ? (await reservations.where('reservationCode', '==', search).limit(1).get()).docs[0] ?? null
       : null;
+    if (communication) {
+      if (!reservation?.exists) return NextResponse.json({ error: 'No encontramos la reserva.' }, { status: 404 });
+      return NextResponse.json(await readReservationCommunication(db, reservation, sendingAvailable), {
+        headers: { 'Cache-Control': 'private, no-store' },
+      });
+    }
     if (reservation && !reservation.exists || search && !emailAddress && !reservation) {
       return privateJson({ jobs: [], nextCursor: null, reservation: null, sendingAvailable });
     }
@@ -135,9 +220,11 @@ export async function GET(request: Request) {
       !reservationId && !search ? db.collection('systemJobs').doc(emailDispatchHealthJob).get() : null,
     ]);
     const codes = await reservationCodes(db, docs, reservation);
+    const pageJobs = docs.map((doc) => readJob(doc, codes));
+    await readEmailReceipts(db, pageJobs);
     const info: DocumentData | undefined = reservation?.data();
     return privateJson({
-      jobs: docs.map((doc) => readJob(doc, codes)), nextCursor, sendingAvailable,
+      jobs: pageJobs, nextCursor, sendingAvailable,
       ...(health && { dispatch: {
         checkedAt: isoDate(health.get('checkedAt')),
         delayed: Date.now() - (adminCreationTime(health.get('checkedAt')) ?? 0) >= EMAIL_DISPATCH_ALERT_MS || health.get('overdue') === true,

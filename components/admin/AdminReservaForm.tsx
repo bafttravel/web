@@ -151,7 +151,9 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
   const router = useRouter();
   const { user } = useAuth();
   const [selectedPackageId, setSelectedPackageId] = useState<string>(
-    initialData?.packageId ?? paquetes[0]?.id ?? ''
+    () => initialData?.packageId
+      ? paquetes.find((pkg) => pkg.id === initialData.packageId)?.id ?? ''
+      : paquetes[0]?.id ?? ''
   );
   const [date, setDate] = useState<string>(initialData?.date ?? 'sin-fecha');
   const [adults, setAdults] = useState<number>(() => {
@@ -230,10 +232,10 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
   );
 
   useEffect(() => {
-    if (paquetes.length > 0 && !selectedPackageId) {
+    if (paquetes.length > 0 && !selectedPackageId && !initialData?.packageId) {
       setSelectedPackageId(paquetes[0].id);
     }
-  }, [paquetes, selectedPackageId]);
+  }, [paquetes, selectedPackageId, initialData?.packageId]);
 
   useEffect(() => {
     if (hideReferral || hideVendorSelect) return;
@@ -718,7 +720,11 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                      <AdminCatalogSelect
                        id="reservation-package"
                        label={hideVendorSelect ? 'Paquete' : 'Excursión'}
-                       options={paquetes.map((pkg) => ({ value: pkg.id, label: pkg.titulo, detail: pkg.destino, keywords: pkg.slug }))}
+                        options={paquetes.map((pkg) => ({
+                          value: pkg.id, label: pkg.titulo,
+                          detail: !hideVendorSelect && !pkg.visible ? [pkg.destino, 'Solo uso interno'].filter(Boolean).join(' · ') : pkg.destino,
+                          keywords: pkg.slug,
+                        }))}
                        placeholder="Buscá una excursión…"
                        value={selectedPackageId}
                        onValueChange={(value) => {
@@ -770,6 +776,9 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                         value={adults}
                         onChange={(e) => setAdults(parseInt(e.target.value || '0', 10))}
                       />
+                      {!selectedPackageId && initialData?.packageId && <p className="text-sm text-slate-600">
+                        La excursión original no está disponible para reservas manuales. Seleccioná otra para continuar.
+                      </p>}
                     </div>
                     <div className="space-y-1">
                       <Label htmlFor="reservation-minors" className="text-xs text-gray-500">Menores</Label>

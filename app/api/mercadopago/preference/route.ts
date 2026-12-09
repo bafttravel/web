@@ -396,7 +396,7 @@ export async function POST(request: Request) {
       const itemExpiresMs = toMillis(it.expiresAt);
       if (itemExpiresMs > 0 && itemExpiresMs < minExpiresMs) minExpiresMs = itemExpiresMs;
       const pkg = await getPaqueteById(String(it.packageId));
-      if (!pkg) {
+      if (!pkg || pkg.visible !== true) {
         return NextResponse.json({ error: 'Hay paquetes que ya no están disponibles. Volvé al carrito para actualizar.' }, { status: 400 });
       }
       if (pkg.bookingConfig?.enabled === false) {
@@ -741,7 +741,7 @@ export async function POST(request: Request) {
     paquete = await getPaqueteById(packageId);
   }
 
-  if (!paquete) {
+  if (!paquete || paquete.visible !== true) {
     return NextResponse.json({ error: 'Paquete no encontrado.' }, { status: 404 });
   }
 

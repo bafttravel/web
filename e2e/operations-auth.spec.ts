@@ -24,7 +24,7 @@ test('administrative writes reject unauthenticated requests before executing mut
 });
 
 test('Ventas, conciliación y despacho requieren autenticación', async ({ request }) => {
-  for (const path of ['/api/admin/ventas?limit=10', '/api/admin/ventas?summary=1', '/api/admin/ventas/conciliacion']) {
+  for (const path of ['/api/admin/ventas?limit=10', '/api/admin/ventas?summary=1', '/api/admin/ventas/conciliacion', '/api/admin/emails?reservationId=test&summary=1']) {
     expect((await request.get(path)).status()).toBe(401);
   }
   expect((await request.patch('/api/admin/ventas/conciliacion', { data: {} })).status()).toBe(401);
@@ -32,6 +32,8 @@ test('Ventas, conciliación y despacho requieren autenticación', async ({ reque
     expect((await request.post(`/api/cron/${gateway}-reconcile`, { data: {} })).status()).toBe(401);
   }
   expect((await request.get('/api/cron/email')).status()).toBe(401);
+  const receipt = await request.post('/api/resend/webhook', { data: { type: 'email.delivered' } });
+  expect([401, 503]).toContain(receipt.status());
 });
 
 test('reservation attachments reject unauthenticated multipart uploads', async ({ request }) => {

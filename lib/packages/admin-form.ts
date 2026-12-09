@@ -100,6 +100,7 @@ export const packageAdminFormSchema = z.object({
   mostrarDesde: z.boolean().transform((val) => Boolean(val)),
   duracion: z.string().min(1, 'La duracion es requerida').max(50, 'La duracion no puede exceder 50 caracteres').transform((val) => val.trim()),
   reservasHabilitadas: z.boolean().transform((val) => Boolean(val)),
+  manualBookingEnabled: z.boolean(),
   maxPersonasPorReserva: z.number().int('Debes ingresar un numero entero').min(1, 'Minimo 1 persona').max(50, 'Maximo 50 personas'),
   minLeadHours: z
     .number()
@@ -212,6 +213,7 @@ export const packageAdminDefaultValues: PackageAdminFormData = {
   tarifaEspecialPrecio: 0,
   tarifaEspecialFechaLimite: '',
   reservasHabilitadas: true,
+  manualBookingEnabled: true,
   maxPersonasPorReserva: 6,
   minLeadHours: DEFAULT_MIN_LEAD_HOURS,
   peopleCategories: [
@@ -465,6 +467,7 @@ export function buildPackageAdminPayload(args: {
     galeria: imageData.galeria,
     galeriaKeys: imageData.galeriaKeys ?? [],
     visible: Boolean(data.visible),
+    manualBookingEnabled: data.manualBookingEnabled,
     destacado: Boolean(data.destacado),
     ctaWhatsApp: Boolean(data.ctaWhatsApp),
     ...(data.tarifaEspecialHabilitada

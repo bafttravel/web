@@ -50,6 +50,8 @@ La confirmación y el voucher se envían en correos separados. El voucher se pro
 
 El aviso de venta al vendedor usa un ID de trabajo estable por reserva. Los envíos incorporan clave de idempotencia de Resend. Los callbacks de MP/WeTravel y la cola preparan los avisos sin reemplazar los avisos existentes a cliente/administrador. Requiere Resend y el cron existente funcionando; poner un trabajo en cola no acredita entrega.
 
+**Ventas → Comunicación** muestra los correos registrados para la reserva. «Enviado» indica aceptación por Resend. Para registrar entrega o rebote, configurar el webhook de Resend en `/api/resend/webhook` con los eventos `email.delivered`, `email.bounced` y `email.failed`, y guardar su secreto de firma en `RESEND_WEBHOOK_SECRET`. Restringir `reservationEmailReceipts` a acceso de servidor en Firestore. Los correos históricos sin evento de entrega conservan el estado registrado.
+
 El cron de correos procesa hasta tres tandas por ejecución y reserva parte de cada tanda para vouchers de salidas dentro de 24 horas. Los correos fallidos pasan a revisión manual después de seis intentos fallidos. GitHub Actions avisa si falta el índice de despacho y registra un error si detecta correos listos o en envío desde hace 15 minutos. **Correos** muestra también la última ejecución y avisa cuando no hay una reciente. Si un trabajo queda en `sending`, verificar el historial de Resend antes de reencolarlo: el proveedor puede haber aceptado el mensaje aunque Firestore no haya registrado el resultado.
 
 ## Ventas y conciliación

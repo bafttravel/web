@@ -6,8 +6,9 @@ import ReservationItineraryEditor from '@/components/admin/ReservationItineraryE
 import { RESERVATION_ATTACHMENT_ACCEPT } from '@/lib/admin/files';
 import { attachReservationFile } from '@/lib/reservas/attachment-client';
 import { MAX_MULTIPART_FILE_BYTES } from '@/lib/utils/imageValidation';
-import { adminDateLabel, adminDateTimeLabel, argentinaDateKey, resolveAdminMovementDate } from '@/lib/admin/dates';
+import { adminCreationTime, adminDateLabel, adminDateTimeLabel, argentinaDateKey, resolveAdminMovementDate } from '@/lib/admin/dates';
 import ReservationOperationsPanel from '@/components/admin/ReservationOperationsPanel';
+import ReservationCommunicationPanel from '@/components/admin/ReservationCommunicationPanel';
 import ReservationSaleHeader from '@/components/admin/ReservationSaleHeader';
 import { collectorForPayment } from '@/lib/operations/calculations';
 import AddonDisclosureButton from '@/components/admin/AddonDisclosureButton';
@@ -45,12 +46,10 @@ import {
   CreditCard,
   Loader2,
   Mail,
-  MailCheck,
   MapPin,
   Paperclip,
   Pencil,
   Plus,
-  ReceiptText,
   Save,
   Store,
   Ticket,
@@ -132,12 +131,6 @@ const movementDateInput = (value: unknown) => {
   const ms = toMs(value);
   return ms ? argentinaDateKey(new Date(ms)) : argentinaToday();
 };
-
-const emailLabel = (s: string) =>
-  s === 'sent' ? 'Enviado' : s === 'queued' ? 'En cola' : s === 'sending' ? 'Enviando' : s === 'failed' ? 'Fallido' : s === 'cancelled' ? 'Cancelado' : 'Sin enviar';
-
-const voucherLabel = (s: string) =>
-  s === 'sent' ? 'Enviado' : s === 'generated' ? 'Generado' : s === 'queued' ? 'En cola' : s === 'failed' ? 'Fallido' : s === 'cancelled' ? 'Cancelado' : 'Sin voucher';
 
 const movementLabels: Record<PaymentMovementType, string> = {
   payment: 'Pago',
@@ -648,25 +641,6 @@ export default function ReservaDetailPage() {
     setShowMovementForm(true);
   };
 
-  const enqueue = async (type: 'customer' | 'admin' | 'link') => {
-    const token = await authed(); if (!token) return;
-    setBusy(true);
-    try {
-      const res = await fetch('/api/admin/reservas', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ reservationId: reserva.id, sendEmailNow: true, ...(type === 'customer' ? { enqueueCustomerVoucherEmail: true } : type === 'link' ? { enqueueCustomerConfirmationEmail: true } : { enqueueAdminNotificationEmail: true }) }),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => null);
-        throw new Error(body?.error || 'No pudimos enviar el email');
-      }
-      const body = await res.json().catch(() => null);
-      toast.success(body?.emails?.some((email: { deferred?: boolean }) => email.deferred) ? 'Voucher programado' : type === 'customer' ? 'Voucher enviado al cliente' : type === 'link' ? 'Enlace enviado al cliente' : 'Aviso interno enviado');
-      await load(false);
-    } catch (e) { toast.error(e instanceof Error ? e.message : 'No pudimos enviar el email'); await load(false); } finally { setBusy(false); }
-  };
-
   const uploadFiles = async (files: File[]) => {
     if (!files?.length) return;
     const token = await authed(); if (!token) throw new Error('Iniciá sesión para adjuntar archivos');
@@ -1106,28 +1080,10 @@ export default function ReservaDetailPage() {
                 </div>
               </Card>
 
-              <Card>
-                <div className="flex items-center gap-2">
-                  <MailCheck className="h-4 w-4 text-slate-400" />
-                  <h2 className="text-sm font-semibold text-slate-900">Comunicación</h2>
-                </div>
-                <ul className="mt-3 space-y-2.5 text-sm">
-                  <li className="flex items-center justify-between gap-2">
-                    <div><p className="font-medium text-slate-700">Confirmación</p><p className="text-xs text-slate-400">{emailLabel(String(venta?.customerConfirmationEmailStatus ?? 'not_sent'))}</p></div>
-                  </li>
-                  <li className="flex items-center justify-between gap-2">
-                    <div><p className="font-medium text-slate-700">Voucher de la excursión</p><p className="text-xs text-slate-400">{voucherLabel(String(venta?.voucherStatus ?? 'not_generated'))}{reserva.voucherSentAt ? ` · ${formatDateTime(reserva.voucherSentAt)}` : reserva.voucherScheduledAt ? ` · prog. ${formatDateTime(reserva.voucherScheduledAt)}` : ''}</p></div>
-                  </li>
-                  <li className="flex items-center justify-between gap-2">
-                    <div><p className="font-medium text-slate-700">Aviso interno</p><p className="text-xs text-slate-400">{emailLabel(String(venta?.adminEmailStatus ?? 'not_sent'))}</p></div>
-                  </li>
-                </ul>
-                <div className="mt-3 flex gap-2">
-                  <Button size="sm" variant="outline" className="flex-1" disabled={busy || savingChanges || !reserva.customerEmail || currentBusinessStatus !== 'completed'} onClick={() => enqueue('customer')}><ReceiptText className="h-4 w-4" />Voucher</Button>
-                  <Button size="sm" variant="outline" className="flex-1" disabled={busy || savingChanges || !reserva.customerEmail || reserva.status === 'cancelled'} onClick={() => enqueue('link')}><Mail className="h-4 w-4" />Enviar enlace</Button>
-                  <Button size="sm" variant="outline" className="flex-1" disabled={busy || savingChanges} onClick={() => enqueue('admin')}><Mail className="h-4 w-4" />Admin</Button>
-                </div>
-              </Card>
+               <Card>
+                 <ReservationCommunicationPanel key={reserva.id} reservationId={reserva.id}
+                   sourceUpdatedAt={adminCreationTime(reserva.updatedAt)} disabled={busy || savingChanges} />
+               </Card>
 
               <Card>
                 <div className="flex items-center justify-between gap-2">

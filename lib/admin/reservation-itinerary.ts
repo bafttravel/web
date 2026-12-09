@@ -60,7 +60,8 @@ export async function changeReservationItinerary(
     const pkg = { ...packageDoc.data(), id: packageId } as Paquete;
     const departures = getOperationalSalidas(pkg);
     const departure = resolveDepartureConfig(pkg, input.date);
-    if (!departure.enabled || input.date === 'sin-fecha' && departures.length) {
+    // An existing reservation can still be managed when new sales are disabled.
+    if (!departure.exists || input.date === 'sin-fecha' && departures.length) {
       throw new Error('Elegí una fecha habilitada para esta excursión.');
     }
     const nextMapRef = maps.doc(getSeatDepartureId(packageId, input.date));

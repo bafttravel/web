@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
 import { Timestamp, type Firestore } from 'firebase-admin/firestore';
+import { Webhook } from 'svix';
 import { voucherData, voucherFilename } from '../lib/vouchers/model.ts';
 import { voucherConditions, voucherIssuer } from '../lib/vouchers/conditions.ts';
 import { renderVoucherPdf } from '../lib/vouchers/pdf.ts';
@@ -15,6 +16,9 @@ import { reservationBreakdown, reservationMoneyDetails, reservationMoneyTextLine
 import { reservationWhatsAppUrl } from '../lib/reservas/whatsapp-message.ts';
 import { calculateVoucherReminderSchedule, decideVoucherDelivery, sentVoucherMatchesDate, voucherScheduleFields } from '../lib/vouchers/schedule.ts';
 import { migrateVoucherSchedule } from '../lib/sales/migrate-voucher-schedule.ts';
+import { isNewerEmailReceipt, parseResendReceipt, readSignedResendReceipt } from '../lib/sales/email-receipts.ts';
+import { selectReservationEmail, reservationEmailStatus, type ReservationCommunication } from '../lib/admin/reservation-communication.ts';
+import type { EmailQueueJob } from '../lib/admin/email-queue.ts';
 
 const source = {
   reservationCode: 'BAFT-5806', customerName: 'Ana María Righetti', packageTitle: 'Discovery C/T',
@@ -146,6 +150,48 @@ test('la tanda prioriza salidas próximas sin postergar confirmaciones antiguas 
   assert.deepEqual(pickReadyEmails([], urgent, 3).map(({ id }) => id), ['voucherSoon', 'voucherNext', 'voucherLate']);
   assert.equal(nextEmailRetryAt(1, 1_000), 121_000);
   assert.equal(nextEmailRetryAt(6, 1_000), null);
+});
+
+test('Comunicación usa el trabajo vigente de su tipo y no interpreta aceptación como entrega', () => {
+  const sentAt = '2027-01-15T16:00:00.000Z';
+  const old = { id: 'old', type: 'cliente_voucher_48hs', status: 'sent', sentAt, createdAt: sentAt } as EmailQueueJob;
+  const current = { id: 'current', type: old.type, status: 'pending', sentAt: null, createdAt: '2027-01-16T16:00:00.000Z',
+    nextAttemptAt: '2027-01-17T16:00:00.000Z' } as EmailQueueJob;
+  assert.deepEqual(selectReservationEmail([old, current], 'current'), { job: current, previousSentAt: sentAt });
+  assert.equal(selectReservationEmail([], old.id).job, null);
+  const row: ReservationCommunication['rows'][number] = { kind: 'voucher', job: current, historicalSend: null, previousSentAt: sentAt,
+    expectedRecipient: 'cliente@example.test', blocked: null, recipientChanged: false };
+  assert.equal(reservationEmailStatus(row, current.createdAt!), 'scheduled');
+  assert.equal(reservationEmailStatus(row, current.nextAttemptAt!), 'pending');
+  assert.equal(reservationEmailStatus({ ...row, job: old }, sentAt), 'sent');
+  assert.equal(reservationEmailStatus({ ...row, job: { ...old, receipt: { status: 'delivered', occurredAt: sentAt, reason: null } } }, sentAt), 'delivered');
+  assert.equal(reservationEmailStatus({ ...row, job: null, historicalSend: { sentAt: null } }, sentAt), 'legacy');
+});
+
+test('la entrega registrada por Resend es idempotente y no retrocede con eventos viejos', () => {
+  const event = { type: 'email.delivered', created_at: '2027-01-15T16:00:00Z',
+    data: { email_id: 'example-id', from: 'BAFT <info@example.test>', to: ['cliente@example.test'], subject: 'No guardar este asunto' } };
+  const sent = parseResendReceipt(event);
+  assert.deepEqual(sent?.receipt, { status: 'delivered', occurredAt: '2027-01-15T16:00:00.000Z', reason: null });
+  assert.ok(sent);
+  const raw = JSON.stringify(event);
+  const key = `whsec_${Buffer.alloc(32, 9).toString('base64')}`;
+  const now = new Date();
+  const headers = new Headers({
+    'svix-id': 'msg_fixture', 'svix-timestamp': String(Math.floor(now.getTime() / 1000)),
+    'svix-signature': new Webhook(key).sign('msg_fixture', now, raw),
+  });
+  assert.deepEqual(readSignedResendReceipt(raw, headers, key), { event: sent });
+  assert.deepEqual(readSignedResendReceipt(`${raw} `, headers, key), { error: 'signature' });
+  assert.equal(isNewerEmailReceipt(sent.receipt, sent.receipt), false);
+  const bounce = parseResendReceipt({ ...event, type: 'email.bounced', created_at: '2027-01-15T16:04:00Z',
+    data: { ...event.data, bounce: { message: 'Correo inválido' } } });
+  assert.ok(bounce);
+  assert.equal(bounce.receipt.reason, 'Correo inválido');
+  assert.equal(isNewerEmailReceipt(sent.receipt, bounce.receipt), true);
+  assert.equal(isNewerEmailReceipt(bounce.receipt, sent.receipt), false);
+  assert.equal(parseResendReceipt({ ...event, type: 'email.sent' }), null);
+  assert.equal(parseResendReceipt({ ...event, data: { email_id: '../unsafe' } }), null);
 });
 
 test('the web, WhatsApp, email and voucher use the same verified reservation breakdown', async () => {

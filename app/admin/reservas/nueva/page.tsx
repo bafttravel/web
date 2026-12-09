@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useState, type ComponentProps } from 'react';
-import { Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import ProtectedRoute from '@/components/admin/ProtectedRoute';
 import AdminLayout from '@/components/admin/AdminLayout';
@@ -9,7 +8,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import Link from 'next/link';
 import AdminReservaForm from '@/components/admin/AdminReservaForm';
-import { getPaquetes } from '@/lib/paquetes';
+import { getAllPaquetesAdmin } from '@/lib/paquetes';
+import { isManualBookingEnabled } from '@/lib/packages/resolve-departure';
 import type { Paquete } from '@/types';
 import { useAuth } from '@/hooks/useAuth';
 import type { Reservation } from '@/components/landing-reserva/types';
@@ -67,10 +67,11 @@ export default function AdminReservaNuevaPage() {
   }, []);
 
   useEffect(() => {
+    if (authLoading || !user) return;
     let isCancelled = false;
     const fetchPaquetes = async () => {
       try {
-        const data = await getPaquetes();
+        const data = (await getAllPaquetesAdmin()).filter(isManualBookingEnabled);
         if (!isCancelled) {
           setPaquetes(data);
         }
@@ -88,7 +89,7 @@ export default function AdminReservaNuevaPage() {
     return () => {
       isCancelled = true;
     };
-  }, []);
+  }, [authLoading, user]);
 
   useEffect(() => {
     if (!routeReady || !duplicateFrom || authLoading) return;
@@ -161,16 +162,15 @@ export default function AdminReservaNuevaPage() {
             <Card className="mx-auto max-w-xl border border-dashed border-gray-200 bg-white/80 shadow-lg">
               <CardHeader>
                 <CardTitle className="text-lg font-semibold text-gray-900">
-                  No hay paquetes aún
+                  No hay excursiones disponibles para reservas manuales
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-3 text-gray-600">
                 <p>
-                  Primero necesitás crear al menos un paquete en el panel. Una vez listo, vas
-                  a poder crear ventas manuales sin pasar por el checkout.
+                  Activá «Disponible para reservas manuales» en la excursión que quieras usar.
                 </p>
                 <Button asChild variant="default">
-                  <Link href="/admin/paquetes/nuevo">Crear nuevo paquete</Link>
+                  <Link href="/admin/paquetes">Ir a Excursiones</Link>
                 </Button>
               </CardContent>
             </Card>

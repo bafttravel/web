@@ -16,8 +16,8 @@ import { canCancelEmailJob } from '@/lib/sales/email-jobs';
 export type EmailQueueLoader = (query: EmailQueueQuery) => Promise<EmailQueueList>;
 export type EmailQueuePerformer = (action: EmailQueueAction) => Promise<EmailQueueActionResult>;
 
-const loadEmailQueue: EmailQueueLoader = ({ view, search, cursor }) => {
-  const params = new URLSearchParams({ view, ...(search ? { q: search } : {}), ...(cursor ? { cursor } : {}) });
+const loadEmailQueue: EmailQueueLoader = ({ view, search, cursor, reservationId }) => {
+  const params = new URLSearchParams({ view, ...(search ? { q: search } : {}), ...(cursor ? { cursor } : {}), ...(reservationId ? { reservationId } : {}) });
   return operationsFetch(`/api/admin/emails?${params}`);
 };
 
@@ -46,12 +46,17 @@ function emailType(job: EmailQueueJob) {
 }
 
 function emailStatus(job: EmailQueueJob) {
+  if (job.receipt) return ({ delivered: 'Entregado', bounced: 'Rebotado', failed: 'Falló la entrega' })[job.receipt.status];
   if (job.status === 'pending') return job.nextAttemptAt && Date.parse(job.nextAttemptAt) > Date.now() ? 'Programado' : 'Pendiente';
   return ({ sending: 'Enviando', sent: 'Enviado', failed: 'Con problema', cancelled: 'Cancelado' } as Record<string, string>)[job.status] || 'Estado sin informar';
 }
 
 function emailTime(job: EmailQueueJob) {
-  if (job.status === 'sent') return `Enviado: ${adminDateTimeLabel(job.sentAt ?? job.updatedAt)}`;
+  if (job.receipt) return `Informado por Resend: ${adminDateTimeLabel(job.receipt.occurredAt)}`;
+  if (job.status === 'sent') {
+    const sent = job.providerMessageId ? 'Aceptado por Resend' : 'Envío registrado';
+    return job.sentAt ? `${sent}: ${adminDateTimeLabel(job.sentAt)}` : `${sent} · Sin hora registrada`;
+  }
   if (job.status === 'cancelled') return `Cancelado: ${adminDateTimeLabel(job.cancelledAt ?? job.updatedAt)}`;
   if (job.status === 'sending') return 'El envío ya está en curso.';
   if (job.status === 'failed' && job.nextAttemptAt) return `Próximo intento: ${adminDateTimeLabel(job.nextAttemptAt)}`;
@@ -74,11 +79,13 @@ function sortJobs(jobs: EmailQueueJob[], view: EmailQueueView) {
 
 type Confirmation = { action: EmailQueueAction; job?: EmailQueueJob; reservationCode?: string };
 
-export default function EmailQueueManager({ loader = loadEmailQueue, performer = postEmailAction }: {
+export default function EmailQueueManager({ loader = loadEmailQueue, performer = postEmailAction, reservationId, initialView = 'queue' }: {
   loader?: EmailQueueLoader;
   performer?: EmailQueuePerformer;
+  reservationId?: string;
+  initialView?: EmailQueueView;
 }) {
-  const [view, setView] = useState<EmailQueueView>('queue');
+  const [view, setView] = useState<EmailQueueView>(initialView);
   const [draft, setDraft] = useState('');
   const [search, setSearch] = useState('');
   const [result, setResult] = useState<{ key: string; list: EmailQueueList }>();
@@ -105,7 +112,7 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
     if (cursor) setLoadingMore(true);
     else { setLoading(true); setLoadingMore(false); }
     try {
-      const fresh = await loader({ view, search, cursor });
+      const fresh = await loader({ view, search, cursor, reservationId });
       if (request !== sequence.current) return;
       setResult((previous) => ({
         key,
@@ -118,7 +125,7 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
     } finally {
       if (request === sequence.current) { setLoading(false); setLoadingMore(false); }
     }
-  }, [key, loader, search, view]);
+  }, [key, loader, search, view, reservationId]);
 
   useEffect(() => {
     void load();
@@ -191,13 +198,13 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
       {emailQueueTabs.map((tab) => <button type="button" key={tab.id} aria-current={view === tab.id ? 'page' : undefined}
         onClick={() => { setView(tab.id); setSelection([]); }}>{tab.label}</button>)}
     </nav>
-    <form onSubmit={applySearch} className="flex flex-wrap items-end gap-2">
+    {reservationId ? <Button asChild size="sm" variant="outline"><Link href="/admin/emails">Ver todos los correos</Link></Button> : <form onSubmit={applySearch} className="flex flex-wrap items-end gap-2">
       <label className="min-w-0 flex-1 basis-56 space-y-1 text-sm">Buscar por código de reserva o email
         <Input ref={searchInput} type="search" maxLength={254} placeholder="000088 o pasajero@email.com" value={draft} onChange={(event) => setDraft(event.target.value)} />
       </label>
       <Button type="submit" variant="outline"><Search size={16} />Buscar</Button>
       {search && <Button type="button" variant="ghost" onClick={() => { setDraft(''); setSearch(''); setSelection([]); searchInput.current?.focus(); }}>Limpiar</Button>}
-    </form>
+    </form>}
     {reservation && <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-sky-50 p-4">
       <div><h2 className="text-base font-semibold">Reserva {reservation.code}</h2><p className="text-sm text-slate-600">{reservation.excursion}</p></div>
       <div className="flex flex-wrap gap-2">
@@ -234,7 +241,7 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
             <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="font-semibold text-slate-900">{emailType(job)}</h3>
-                <Badge variant={job.status === 'failed' ? 'destructive' : job.status === 'sent' ? 'default' : 'outline'}>{emailStatus(job)}</Badge>
+                <Badge variant={job.status === 'failed' || job.receipt && job.receipt.status !== 'delivered' ? 'destructive' : job.status === 'sent' ? 'default' : 'outline'}>{emailStatus(job)}</Badge>
               </div>
               <p className="text-sm">{job.to || 'Sin destinatario'}{job.reservationCode ? ` · Reserva ${job.reservationCode}` : ''}</p>
               <p className="text-sm text-slate-600">{emailTime(job)}</p>
@@ -277,7 +284,8 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
             <summary className="cursor-pointer font-medium">Información técnica</summary>
             <p className="mt-2">Identificador del correo: {details.id}</p>
             <p>Intentos: {details.attempts}</p>
-            {details.providerMessageId && <p>Identificador de entrega: {details.providerMessageId}</p>}
+             {details.providerMessageId && <p>Identificador de entrega: {details.providerMessageId}</p>}
+             {details.receipt?.reason && <p className="mt-2 whitespace-pre-wrap">{details.receipt.reason}</p>}
             {details.lastError && details.status !== 'cancelled' && <p className="mt-2 whitespace-pre-wrap">{details.lastError}</p>}
           </details>
           <DialogFooter>

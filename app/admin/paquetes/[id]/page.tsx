@@ -21,6 +21,7 @@ import { usePackageEditorState } from '@/components/admin/usePackageEditorState'
 import { countFeaturedPackages, createExcursionType, fetchActiveCategorias, subscribeExcursionTypes } from '@/lib/packages/admin-queries';
 import { syncPackageCategoryData } from '@/lib/packages/category-utils';
 import { normalizePeopleCategories } from '@/lib/packages/people-categories';
+import { isManualBookingEnabled } from '@/lib/packages/resolve-departure';
 import {
   collectFormErrorMessages,
   countFormErrors,
@@ -111,6 +112,7 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
           setValue('mostrarDesde', data.mostrarDesde ?? true); // Default true para retrocompatibilidad
           setValue('duracion', data.duracion);
           setValue('reservasHabilitadas', data.bookingConfig?.enabled !== false);
+          setValue('manualBookingEnabled', isManualBookingEnabled(data));
           const maxPersonas = data.bookingConfig?.maxPeoplePerBooking ?? data.capacidadMaxima ?? 6;
           setValue('maxPersonasPorReserva', maxPersonas);
           setValue(

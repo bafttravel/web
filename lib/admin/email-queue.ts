@@ -1,3 +1,5 @@
+import type { EmailReceipt } from '../sales/email-receipts';
+
 export const emailQueueTabs = [
   { id: 'queue', label: 'En cola', statuses: ['pending', 'sending'] },
   { id: 'problems', label: 'Con problema', statuses: ['failed'] },
@@ -25,6 +27,7 @@ export type EmailQueueJob = {
   lastError: string | null;
   providerMessageId: string | null;
   sentMoneyLines?: string[];
+  receipt?: EmailReceipt;
 };
 
 export type EmailQueueList = {
@@ -35,6 +38,6 @@ export type EmailQueueList = {
   reservation: { id: string; code: string; excursion: string; cancellableJobIds: string[] } | null;
 };
 
-export type EmailQueueQuery = { view: EmailQueueView; search: string; cursor?: string };
+export type EmailQueueQuery = { view: EmailQueueView; search: string; cursor?: string; reservationId?: string };
 export type EmailQueueAction = { action: 'retry' | 'sendNow'; jobId: string } | { action: 'cancel'; jobIds: string[] };
 export type EmailQueueActionResult = { deferred?: boolean; cancelled?: number; skipped?: number; failed?: number };

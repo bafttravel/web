@@ -44,6 +44,7 @@ import { INTERNAL_NOTIFICATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
 import {
   computeReservationPricing,
   getPackageAddonOptions,
+  isManualBookingEnabled,
   manualReservationCurrency,
   resolveDepartureConfig,
   resolveReservationExtraSelections,
@@ -394,24 +395,32 @@ async function enqueueReservationEmailJob(options: {
   const subject = voucherEmail?.subject ?? (isConfirmation
     ? `Compra confirmada: ${emailData.experienceTitle}`
     : `Nueva venta: ${reservation.packageTitle || reservation.experienceTitle || 'Paquete'} — ${reservation.customerName || reservation.customerEmail}`);
-  const to = options.type === 'admin_aviso' ? INTERNAL_NOTIFICATIONS_EMAIL : reservation.customerEmail;
-  if (!to) throw new Error('La reserva no tiene un destinatario para este correo.');
   const html = voucherEmail?.html ?? (isConfirmation ? buildClienteCompraConfirmadaHtml(emailData) : buildAdminNuevaReservaHtml(emailData));
   const text = voucherEmail?.text ?? (isConfirmation ? buildClienteCompraConfirmadaText(emailData) : buildAdminNuevaReservaText(emailData));
+  const deliveryPath = emailDeliveryPathForJobType(options.type);
+  const deliveryKey = deliveryPath.split('.')[1];
 
   return runTransaction(db, async (tx) => {
     const [existing, current] = await Promise.all([tx.get(emailJobRef), tx.get(reservationRef)]);
     if (existing.exists()) return jobId;
     if (!current.exists() || current.data().status === 'cancelled') throw new Error('La reserva ya no está disponible para este envío.');
     const record = current.data();
+    const isCustomerEmail = options.type !== 'admin_aviso';
+    const to = isCustomerEmail ? normalizeEmail(record.customerEmail) : INTERNAL_NOTIFICATIONS_EMAIL;
+    if (!to) throw new Error('La reserva no tiene un destinatario para este correo.');
+    const version = record.statusLinkVersion ?? null;
+    const activeId = record.emailDelivery?.[deliveryKey]?.jobId;
+    const active = typeof activeId === 'string' && activeId && !activeId.includes('/')
+      ? (await tx.get(doc(db, 'emailJobs', activeId))).data()
+      : undefined;
+    if (active && (active.type === options.type || voucherEmail && active.type === 'cliente_confirmacion') &&
+        normalizeEmail(active.to) === normalizeEmail(to) && (!isCustomerEmail || (active.statusLinkVersion ?? null) === version) &&
+        (['pending', 'sending', 'failed'].includes(active.status) || voucherEmail && active.status === 'sent')) {
+      return activeId;
+    }
     let nextAttemptAt = now;
     let voucherFields;
     if (voucherEmail) {
-      const activeId = record.emailDelivery?.customerVoucher?.jobId;
-      if (typeof activeId === 'string' && !activeId.includes('/')) {
-        const active = await tx.get(doc(db, 'emailJobs', activeId));
-        if (active.exists() && active.data().status !== 'cancelled') return activeId;
-      }
       const schedule = calculateVoucherReminderSchedule({
         date: record.date, departureTime: record.operations?.pickupTime || record.departureTime,
         timeZone: record.timeZone ?? record.timezone, nowMs: now.toMillis(),
@@ -432,11 +441,11 @@ async function enqueueReservationEmailJob(options: {
       nextAttemptAt,
       extra: {
         ...voucherFields,
-        ...(options.type.startsWith('cliente_') ? { statusLinkVersion: reservation.statusLinkVersion ?? null } : {}),
+        ...(isCustomerEmail ? { statusLinkVersion: version } : {}),
       },
     }));
     tx.update(reservationRef, {
-      [emailDeliveryPathForJobType(options.type)]: buildEmailDeliveryState({ status: 'queued', now, jobId }),
+      [deliveryPath]: buildEmailDeliveryState({ status: 'queued', now, jobId }),
       ...(voucherFields ? { voucherScheduledAt: nextAttemptAt, voucherSent: false, voucherSentAt: null } : {}),
       updatedAt: now,
     });
@@ -476,6 +485,9 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
   const paquete = await getPaqueteById(payload.packageId);
   if (!paquete) {
     return NextResponse.json({ error: 'Paquete no encontrado' }, { status: 404 });
+  }
+  if (!isVendor && !isManualBookingEnabled(paquete)) {
+    return NextResponse.json({ error: 'La excursión no está disponible para reservas manuales.' }, { status: 400 });
   }
 
   if (isVendor && ctx.vendor) {
@@ -518,7 +530,8 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
     if (people > maxPeople) {
       return NextResponse.json({ error: `Máximo permitido por reserva: ${maxPeople}` }, { status: 400 });
     }
-    if (!departureConfig.enabled || payload.date === 'sin-fecha' && paquete.salidas?.some((departure) => departure.fecha)) {
+    const departureAvailable = isVendor ? departureConfig.enabled : departureConfig.exists;
+    if (!departureAvailable || payload.date === 'sin-fecha' && paquete.salidas?.some((departure) => departure.fecha)) {
       return NextResponse.json({ error: 'La fecha seleccionada no está habilitada para este paquete.' }, { status: 400 });
     }
 
@@ -773,7 +786,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
             date: payload.date,
             maxPeoplePerBooking: departureConfig.maxPeople,
             hasSpecificDates: Boolean(paquete.salidas?.length),
-            enabled: departureConfig.enabled,
+            enabled: departureAvailable,
           },
           experienceSnapshot: {
             id: paquete.id,

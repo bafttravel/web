@@ -216,6 +216,8 @@ export interface Paquete {
   /** Adicionales vendibles del paquete (ecosistema upsell). Máx. 20. */
   addons?: PackageAddon[];
   visible: boolean;
+  /** When omitted, keep the availability of excursions created before the manual toggle. */
+  manualBookingEnabled?: boolean;
   destacado: boolean;
   fechaCreacion: Timestamp | Date;
   orden: number;

@@ -1,5 +1,7 @@
 import { test, expect, type Locator } from '@playwright/test';
 import { jsPDF } from 'jspdf';
+import type { EmailQueueJob } from '../lib/admin/email-queue';
+import type { ReservationCommunication } from '../lib/admin/reservation-communication';
 
 async function chooseCatalog(input: Locator, query: string, option = query) {
   await input.fill(query);
@@ -106,6 +108,114 @@ test('el encabezado de ventas distingue los estados y muestra importes sin desbo
   await expect(header.locator('[data-balance="credit"]')).toBeVisible();
   await expect.poll(() => header.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   await expect(page.getByRole('link', { name: 'Ver resumen de la reserva' })).toBeVisible();
+});
+
+test('Comunicación consulta cada envío y se actualiza sin perder el formulario', async ({ page }) => {
+  const checkedAt = '2027-01-15T16:00:00.000Z';
+  const base: EmailQueueJob = {
+    id: 'confirm-demo', status: 'sent', type: 'cliente_confirmacion_compra', subject: 'Estado de tu reserva',
+    to: 'pasajero@example.test', reservationId: 'fixture-voucher', reservationCode: 'DEMO-5806',
+    nextAttemptAt: null, sentAt: checkedAt, cancelledAt: null, updatedAt: checkedAt, createdAt: checkedAt,
+    cancelledBy: null, attempts: 1, lastError: null, providerMessageId: 'resend-demo',
+  };
+  const rowDefaults = { previousSentAt: null, historicalSend: null, expectedRecipient: base.to, recipientChanged: false, blocked: null };
+  const summary: ReservationCommunication = {
+    checkedAt, sendingAvailable: true, refreshWhileVisible: true,
+    rows: [
+      { ...rowDefaults, kind: 'confirmation', job: base },
+      { ...rowDefaults, kind: 'voucher', job: { ...base, id: 'voucher-demo', status: 'pending', type: 'cliente_voucher_48hs',
+        nextAttemptAt: '2027-01-16T11:00:00.000Z', attempts: 0, sentAt: null, providerMessageId: null } },
+      { ...rowDefaults, kind: 'internal', expectedRecipient: 'equipo@example.test', job: { ...base, id: 'team-demo',
+        status: 'failed', type: 'admin_aviso', to: 'equipo@example.test', lastError: 'Error de conexión', sentAt: null, providerMessageId: null } },
+    ],
+  };
+  const [confirmation, voucher] = summary.rows;
+  const scheduledVoucher = voucher.job!;
+  let unavailable = false;
+  await page.route('**/api/admin/emails**', async (route) => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().postDataJSON()).toEqual({ action: 'retry', jobId: 'team-demo' });
+      summary.rows[2].job = { ...summary.rows[2].job!, status: 'pending', lastError: null, nextAttemptAt: checkedAt };
+      return route.fulfill({ json: { ok: true, queued: true } });
+    }
+    expect(new URL(route.request().url()).searchParams.get('reservationId')).toBe('fixture-voucher');
+    return unavailable ? route.fulfill({ status: 503, json: { error: 'No disponible' } }) : route.fulfill({ json: summary });
+  });
+  await page.route('**/api/admin/reservas', async (route) => {
+    const body = route.request().postDataJSON();
+    expect(route.request().method()).toBe('PATCH');
+    expect(body).toMatchObject({ reservationId: 'fixture-voucher', sendEmailNow: true });
+    if (body.enqueueCustomerConfirmationEmail) {
+      confirmation.job = { ...base, id: 'confirm-new', providerMessageId: 'resend-new', to: confirmation.expectedRecipient!, receipt: undefined };
+      confirmation.recipientChanged = false;
+      return route.fulfill({ json: { emails: [{ sent: true }] } });
+    }
+    expect(body.enqueueCustomerVoucherEmail).toBe(true);
+    voucher.job = scheduledVoucher;
+    delete voucher.voucherScheduledFor;
+    return route.fulfill({ json: { emails: [{ sent: false, deferred: true }] } });
+  });
+  await page.clock.install();
+  await page.goto('/e2e/admin-design?screen=communication');
+  const panel = page.getByRole('region', { name: 'Comunicación' });
+  const row = (name: string) => panel.getByRole('listitem').filter({ has: page.getByRole('heading', { name, exact: true }) });
+  await expect(row('Confirmación')).toContainText('Aceptado por Resend:');
+  await expect(row('Confirmación')).not.toContainText('Entregado');
+  await expect(row('Voucher de la excursión')).toContainText('Programado');
+  await expect(row('Voucher de la excursión')).toContainText('Para: pasajero@example.test');
+  await expect(row('Aviso interno')).toContainText('Para: equipo@example.test');
+  await row('Aviso interno').getByText('Ver motivo').click();
+  await expect(row('Aviso interno').getByText('Error de conexión')).toBeVisible();
+  await expect(panel.getByRole('link', { name: 'Ver historial' })).toHaveAttribute('href', '/admin/emails?reservationId=fixture-voucher&view=sent');
+  const draft = page.getByLabel('Observaciones de la venta');
+  await draft.fill('Comentario sin guardar');
+  await row('Aviso interno').getByRole('button', { name: 'Reintentar' }).click();
+  await expect(row('Aviso interno')).toContainText('En cola');
+  await expect(draft).toHaveValue('Comentario sin guardar');
+  base.receipt = { status: 'delivered', occurredAt: checkedAt, reason: null };
+  await page.clock.fastForward(21_000);
+  await expect(row('Confirmación')).toContainText('Entregado');
+  unavailable = true;
+  await panel.getByRole('button', { name: 'Actualizar comunicación' }).click();
+  await expect(panel).toContainText('Se muestran los últimos datos consultados');
+  await expect(row('Confirmación')).toContainText('Entregado');
+
+  unavailable = false;
+  confirmation.expectedRecipient = 'otro-pasajero@example.test';
+  confirmation.recipientChanged = true;
+  voucher.job = { ...scheduledVoucher, status: 'cancelled', cancelledAt: checkedAt, nextAttemptAt: null, lastError: 'Cancelado por el operador' };
+  voucher.voucherScheduledFor = scheduledVoucher.nextAttemptAt!;
+  await page.setViewportSize({ width: 320, height: 800 });
+  await panel.getByRole('button', { name: 'Actualizar comunicación' }).click();
+  await expect(row('Confirmación')).toContainText('Para: pasajero@example.test');
+  await expect(row('Confirmación')).toContainText('Actual: otro-pasajero@example.test');
+  await row('Confirmación').getByRole('button', { name: 'Enviar enlace' }).click();
+  await expect(row('Confirmación')).toContainText('Para: otro-pasajero@example.test');
+  await expect(row('Confirmación')).not.toContainText('Entregado');
+  await expect(row('Voucher de la excursión').getByText('Cancelado', { exact: true })).toBeVisible();
+  await row('Voucher de la excursión').getByRole('button', { name: 'Programar voucher' }).click();
+  await expect(row('Voucher de la excursión').getByText('Programado', { exact: true })).toBeVisible();
+  await expect.poll(() => panel.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await expect(draft).toHaveValue('Comentario sin guardar');
+});
+
+test('la reserva manual permite elegir una excursión oculta habilitada y excluye borradores', async ({ page }) => {
+  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [] } }));
+  await page.route('**/api/admin/reservas', async (route) => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postDataJSON()).toMatchObject({ packageId: 'fixture-internal', date: '2030-01-17' });
+    await route.fulfill({ json: { id: 'internal-demo' } });
+  });
+  await page.goto('/e2e/admin-design?screen=reservation-form');
+  const excursion = page.getByRole('combobox', { name: 'Excursión', exact: true });
+  await excursion.click();
+  await expect(page.getByRole('option', { name: /Borrador de excursión/ })).toHaveCount(0);
+  await page.getByRole('option', { name: /Excursión interna.*Solo uso interno/ }).click();
+  await expect(excursion).toHaveValue('Excursión interna');
+  await page.getByRole('textbox', { name: 'Nombre', exact: true }).fill('Nombre de prueba');
+  await page.getByRole('textbox', { name: 'Apellido', exact: true }).fill('Ejemplo');
+  await page.getByRole('button', { name: 'Crear reserva', exact: true }).click();
+  await expect(page).toHaveURL(/created=internal-demo$/);
 });
 
 test('manual creation opens and closes its single addon catalog with the right icon and no room field', async ({ page }, testInfo) => {
