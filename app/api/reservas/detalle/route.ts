@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { adminDb } from '@/lib/firebaseAdmin';
 import { paymentMethodLabel } from '@/lib/operations/labels';
 import { reservationBusinessStatus, reservationStatusLabels } from '@/lib/reservas/business-status';
+import { reservationPassengerSummaries } from '@/lib/reservas/passengers';
 import { isShortReservationStatusToken, matchesReservationRecipient, readReservationStatusToken, readShortReservationStatusToken } from '@/lib/reservas/status-link';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { buildReservationVoucher } from '@/lib/vouchers/server';
@@ -71,12 +72,14 @@ export async function POST(request: Request) {
         departureTime: display.departureTime,
         pickup: display.pickup, pickupTime: display.pickupTime,
         people: display.people === 'Sin informar' ? null : Number(display.people),
+        passengers: reservationPassengerSummaries(reservation.passengerDetails),
         seats: display.seats,
         extras: display.extras,
         paymentMethods: [...new Set(finance.accreditedPaymentMethods.map(paymentMethodLabel))],
         total: finance.billedTotal,
         paid: Math.max(0, finance.totalPaid),
         balance: finance.balance,
+        complimentary: reservation.complimentary === true && finance.billedTotal === 0,
         currency: reservation.currency ?? '',
         voucherAvailable,
       },

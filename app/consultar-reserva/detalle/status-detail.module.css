@@ -121,8 +121,7 @@
 
 .sectionTitle svg,
 .detail dt svg,
-.supportLink svg,
-.extras svg {
+.supportLink svg {
   flex: none;
   color: var(--pass-green);
 }
@@ -136,6 +135,7 @@
 }
 
 .departureFacts { margin-block: 16px; }
+.departureFacts > :only-child { grid-column: 1 / -1; }
 
 .detail,
 .detail dd { min-width: 0; }
@@ -188,7 +188,8 @@
   list-style: none;
 }
 
-.tags li {
+.tags li,
+.passengerCategory {
   padding: 3px 8px;
   border: 1px solid #dfe7de;
   border-radius: 7px;
@@ -199,9 +200,44 @@
   overflow-wrap: anywhere;
 }
 
-.extras { display: grid; }
-.extras li { display: flex; align-items: baseline; gap: 7px; font-size: 0.91rem; font-weight: 500; }
-.extras svg { align-self: flex-start; margin-block-start: 2px; }
+.extras { display: grid; padding-inline-start: 16px; list-style: disc; }
+.extras li { font-size: 0.91rem; font-weight: 500; }
+.extras li::marker { color: var(--pass-green); }
+
+.passengerDetails {
+  margin-block-start: 16px;
+  border-top: 1px solid var(--pass-border);
+}
+
+.passengerDetails summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding-block: 8px;
+  color: var(--pass-green);
+  font-size: 0.88rem;
+  font-weight: 650;
+  list-style: none;
+  cursor: pointer;
+}
+
+.passengerDetails summary::-webkit-details-marker { display: none; }
+.passengerDetails[open] summary svg { transform: rotate(180deg); }
+.passengerList { display: grid; margin: 0; padding: 0; list-style: none; }
+
+.passengerList li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding-block: 8px;
+  border-top: 1px solid #edf0ec;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
 
 .amounts { display: grid; gap: 4px; }
 .amounts .detail {
@@ -217,12 +253,8 @@
 .amounts .detail dd,
 .balance dd { margin: 0; font-variant-numeric: tabular-nums; }
 
-.balance {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px 12px;
+.balance,
+.paymentState {
   margin-block-start: 9px;
   padding: 12px;
   border-radius: 10px;
@@ -230,9 +262,25 @@
   color: #254e35;
 }
 
+.balance {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
 .balance[data-pending='true'] { background: #faf0d9; color: #6f4a0f; }
 .balance dt { color: inherit; }
 .balance dd { font-size: 0.92rem; font-weight: 680; overflow-wrap: anywhere; }
+.payment .paymentState {
+  border-radius: 999px;
+  font-size: 0.91rem;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: center;
+}
+.paymentState[data-confirmed='false'] { background: #f0f2ee; color: var(--pass-muted); }
 
 .voucherButton {
   display: flex;
@@ -279,6 +327,7 @@
 }
 
 .supportLink:hover { text-decoration: underline; text-underline-offset: 3px; }
+.passengerDetails summary:focus-visible,
 .supportLink:focus-visible,
 .voucherButton:focus-visible { outline: 2px solid var(--pass-green); outline-offset: 3px; }
 

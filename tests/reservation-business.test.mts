@@ -4,18 +4,33 @@ import { randomBytes } from 'node:crypto';
 import type { Firestore } from 'firebase-admin/firestore';
 import type { Reservation } from '../components/landing-reserva/types.ts';
 import { reservationOperationLabels } from '../lib/admin/reservation-operation-labels.ts';
+import { normalizeSalesReservationCode, salesReservationCodeQuery, salesReservationCodeValues } from '../lib/admin/sales-search.ts';
 import { listReservationProviders, snapshotOperations } from '../lib/operations/server.ts';
 import { EMPTY_PACKAGE_OPERATIONS, EMPTY_RESERVATION_OPERATIONS } from '../lib/operations/types.ts';
 import { reservationBusinessStatus, reservationServiceExecuted } from '../lib/reservas/business-status.ts';
 import { repriceItinerary } from '../lib/reservas/itinerary-pricing.ts';
 import { changeReservationItinerary, itinerarySchema } from '../lib/admin/reservation-itinerary.ts';
-import { manualPassengerSchema, optionalReservationEmail, passengerAge, webPassengerSchema } from '../lib/reservas/passengers.ts';
+import { manualPassengerSchema, optionalReservationEmail, passengerAge, reservationPassengerSummaries, webPassengerSchema } from '../lib/reservas/passengers.ts';
 import { matchesReservationRecipient, readReservationStatusToken, readShortReservationStatusToken, reservationStatusUrl, shortReservationStatusUrl } from '../lib/reservas/status-link.ts';
 import { computeVentaFinance } from '../lib/sales/finance.ts';
 import { initialReservationStatusError } from '../lib/admin/manual-reservation.ts';
 import { packageOperationsSchema } from '../lib/operations/schemas.ts';
 import { serviceCompletionDateBounds, serviceCompletionDueAt } from '../lib/reservas/service-completion.ts';
 import { reservationWhatsAppUrl } from '../lib/reservas/whatsapp-message.ts';
+
+test('Ventas encuentra códigos de reserva con o sin ceros y acepta el prefijo de copia', () => {
+  for (const term of ['000138', '138', '  #000138  ', '# 138']) {
+    assert.equal(salesReservationCodeQuery(term), '000138');
+  }
+  assert.equal(salesReservationCodeQuery('exp-123a'), 'EXP-123A');
+  for (const term of ['Ana Pérez', 'cliente-138@example.test', 'Glaciares', '#']) {
+    assert.equal(salesReservationCodeQuery(term), null);
+  }
+  assert.equal(normalizeSalesReservationCode('1000000'), '1000000');
+  assert.deepEqual(salesReservationCodeValues('000138'), ['000138', '138', 138]);
+  assert.deepEqual(salesReservationCodeValues('EXP-123A'), ['EXP-123A']);
+  assert.deepEqual(salesReservationCodeValues('9007199254740993'), ['9007199254740993']);
+});
 
 test('reserva manual permite fichas parciales, checkout exige identidad y deriva edad a la salida', () => {
   assert.equal(optionalReservationEmail.safeParse(' ').success, true);
@@ -28,6 +43,17 @@ test('reserva manual permite fichas parciales, checkout exige identidad y deriva
   assert.equal(webPassengerSchema.safeParse({ ...passenger, nationality: ' ' }).success, false);
   assert.equal(passengerAge(passenger.birthDate, '2026-02-28'), 17);
   assert.equal(passengerAge(passenger.birthDate, '2026-03-01'), 18);
+});
+
+test('el detalle de reserva muestra solo nombres y categorías guardadas, sin exponer los demás datos de pasajeros', () => {
+  assert.deepEqual(reservationPassengerSummaries(undefined), []);
+  assert.deepEqual(reservationPassengerSummaries([
+    null,
+    { firstName: ' ', document: '12345', travelerType: 'minor' },
+    { firstName: ' Ana ', lastName: ' Paz ', travelerType: 'adult', document: 'ABC', birthDate: '2005-04-12', phone: '5551234' },
+    { lastName: 'Díaz', travelerType: 'minor' },
+    { firstName: 'Lucas', travelerType: 'otro', diet: 'Dato privado' },
+  ]), [{ name: 'Ana Paz', category: 'adult' }, { name: 'Díaz', category: 'minor' }, { name: 'Lucas' }]);
 });
 
 test('sólo los cobros acreditados en la moneda de la reserva cambian el estado', () => {

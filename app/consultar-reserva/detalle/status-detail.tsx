@@ -3,20 +3,23 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import Image from 'next/image';
 import { useLocale } from 'next-intl';
-import { ArrowUpRight, CalendarDays, Check, CircleAlert, Clock3, CreditCard, Download, Instagram, MapPin, MessageCircle, UserRound, X, type LucideIcon } from 'lucide-react';
+import { ArrowUpRight, CalendarDays, Check, ChevronDown, CircleAlert, CircleDot, Clock3, CreditCard, Download, Instagram, Mail, MapPin, UserRound, X, type LucideIcon } from 'lucide-react';
+import { SiWhatsapp } from 'react-icons/si';
 import { RESERVATIONS_EMAIL, SOCIAL_MEDIA } from '@/lib/constants';
 import type { ReservationBusinessStatus } from '@/lib/reservas/business-status';
+import type { ReservationPassengerSummary } from '@/lib/reservas/passengers';
 import styles from './status-detail.module.css';
 
 type Detail = {
   code: string; status: ReservationBusinessStatus; title: string; customerName?: string; dateFormatted?: string; departureTime: string;
   pickup: string; pickupTime: string; people: number | null; seats: string[]; extras: string[]; paymentMethods?: string[];
-  total: number; paid: number; balance: number; currency: string; voucherAvailable: boolean;
+  passengers?: ReservationPassengerSummary[];
+  total: number; paid: number; balance: number; currency: string; voucherAvailable: boolean; complimentary?: boolean;
 };
 
 const statusBadges = {
   completed: { label: 'Confirmada', icon: Check },
-  reserved: { label: 'Con seña', icon: Clock3 },
+  reserved: { label: 'Con seña', icon: CircleDot },
   pending: { label: 'Sin pago', icon: CircleAlert },
   cancelled: { label: 'Cancelada', icon: X },
 } satisfies Record<ReservationBusinessStatus, { label: string; icon: LucideIcon }>;
@@ -127,6 +130,9 @@ export default function ReservationStatusDetail() {
   const badge = reservation && statusBadges[reservation.status];
   const StatusIcon = badge?.icon;
   const supportUrl = SOCIAL_MEDIA.whatsapp || `mailto:${RESERVATIONS_EMAIL}`;
+  const passengers = reservation?.passengers ?? [];
+  const paymentConfirmed = Boolean(reservation?.complimentary || (reservation?.paid ?? 0) > 0);
+  const paymentState = reservation?.complimentary ? 'Cortesía' : paymentConfirmed ? 'Pago completado' : 'Importe a confirmar';
 
   return (
     <div className={styles.page}>
@@ -163,8 +169,10 @@ export default function ReservationStatusDetail() {
               <section aria-labelledby="reservation-departure" className={styles.section}>
                 <h2 id="reservation-departure" className={styles.sectionTitle}><CalendarDays aria-hidden="true" size={19} />Tu salida</h2>
                 <dl className={styles.departureFacts}>
-                  <DetailItem label="Fecha" icon={CalendarDays}>{reservation.dateFormatted || 'A coordinar'}</DetailItem>
-                  <DetailItem label="Horario de salida" icon={Clock3}>{reservation.departureTime || 'A confirmar'}</DetailItem>
+                  <DetailItem label="Fecha">{reservation.dateFormatted || 'A coordinar'}</DetailItem>
+                  {reservation.departureTime && (
+                    <DetailItem label="Horario de salida"><time dateTime={reservation.departureTime}>{reservation.departureTime}</time></DetailItem>
+                  )}
                 </dl>
                 <dl className={styles.meeting}>
                   <DetailItem label="Horario de encuentro" icon={Clock3}>
@@ -186,11 +194,24 @@ export default function ReservationStatusDetail() {
                   {reservation.extras.length > 0 && (
                     <DetailItem label="Adicionales incluidos">
                       <ul role="list" className={styles.extras}>
-                        {reservation.extras.map((extra, index) => <li key={`${extra}-${index}`}><Check aria-hidden="true" size={15} />{extra}</li>)}
+                        {reservation.extras.map((extra, index) => <li key={`${extra}-${index}`}>{extra}</li>)}
                       </ul>
                     </DetailItem>
                   )}
                 </dl>
+                {passengers.length > 0 && (
+                  <details className={styles.passengerDetails}>
+                    <summary>Ver pasajeros <ChevronDown aria-hidden="true" size={18} /></summary>
+                    <ul role="list" className={styles.passengerList}>
+                      {passengers.map(({ name, category }, index) => (
+                        <li key={`${name}-${index}`}>
+                          <span>{name}</span>
+                          {category && <span className={styles.passengerCategory}>{category === 'minor' ? 'Menor' : 'Adulto'}</span>}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
               </section>
               <section aria-labelledby="reservation-payment" className={`${styles.section} ${styles.payment}`}>
                 <h2 id="reservation-payment" className={styles.sectionTitle}><CreditCard aria-hidden="true" size={19} />Pago</h2>
@@ -202,11 +223,16 @@ export default function ReservationStatusDetail() {
                   ) : null}
                   <DetailItem label="Total">{money(reservation.total)}</DetailItem>
                   <DetailItem label="Abonado">{money(reservation.paid)}</DetailItem>
-                  <div className={styles.balance} data-pending={reservation.balance > 0}>
-                    <dt>{reservation.balance < 0 ? 'Saldo a favor' : reservation.balance === 0 ? 'Saldo' : 'Saldo pendiente'}</dt>
-                    <dd>{reservation.balance === 0 ? 'Sin saldo pendiente' : money(Math.abs(reservation.balance))}</dd>
-                  </div>
+                  {reservation.balance !== 0 && (
+                    <div className={styles.balance} data-pending={reservation.balance > 0}>
+                      <dt>{reservation.balance < 0 ? 'Saldo a favor' : 'Saldo pendiente'}</dt>
+                      <dd>{money(Math.abs(reservation.balance))}</dd>
+                    </div>
+                  )}
                 </dl>
+                {reservation.balance === 0 && (
+                  <p className={styles.paymentState} data-confirmed={paymentConfirmed}>{paymentState}</p>
+                )}
                 {reservation.voucherAvailable && (
                   <button type="button" className={styles.voucherButton} disabled={downloading} onClick={() => void downloadVoucher()}>
                     <Download aria-hidden="true" size={18} /> {downloading ? 'Descargando…' : 'Descargar voucher'}
@@ -222,7 +248,9 @@ export default function ReservationStatusDetail() {
             <div><strong>Equipo BAFT</strong><p>¿Necesitás ayuda con tu reserva?</p></div>
             <div className={styles.footerLinks}>
               <a href={supportUrl} className={styles.supportLink}>
-                <MessageCircle aria-hidden="true" size={17} />{SOCIAL_MEDIA.whatsapp ? 'Contactar por WhatsApp' : 'Contactar por email'}<ArrowUpRight aria-hidden="true" size={15} />
+                 {SOCIAL_MEDIA.whatsapp ? <SiWhatsapp aria-hidden="true" size={17} /> : <Mail aria-hidden="true" size={17} />}
+                 {SOCIAL_MEDIA.whatsapp ? 'Contactar por WhatsApp' : 'Contactar por email'}
+                 <ArrowUpRight aria-hidden="true" size={15} />
               </a>
               {SOCIAL_MEDIA.instagram && SOCIAL_MEDIA.instagramHandle && (
                 <a href={SOCIAL_MEDIA.instagram} className={styles.supportLink} aria-label={`Instagram ${SOCIAL_MEDIA.instagramHandle}`}>

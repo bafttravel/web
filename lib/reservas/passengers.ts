@@ -43,3 +43,26 @@ export const webPassengerSchema = z.object({
 export function passengerAge(birthDate: string, departureDate: string) {
   return ageAt(birthDate, departureDate === 'sin-fecha' ? new Date().toISOString().slice(0, 10) : departureDate);
 }
+
+export type ReservationPassengerSummary = {
+  name: string;
+  category?: 'adult' | 'minor';
+};
+
+export function reservationPassengerSummaries(value: unknown): ReservationPassengerSummary[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap<ReservationPassengerSummary>((passenger) => {
+    if (!passenger || typeof passenger !== 'object') return [];
+    const { firstName, lastName, travelerType } = passenger as Record<string, unknown>;
+    const name = [firstName, lastName]
+      .filter((part): part is string => typeof part === 'string')
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .join(' ');
+    if (!name) return [];
+    return [{
+      name,
+      ...(travelerType === 'adult' || travelerType === 'minor' ? { category: travelerType } : {}),
+    }];
+  });
+}

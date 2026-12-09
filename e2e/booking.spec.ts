@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import type { ReservationPassengerSummary } from '../lib/reservas/passengers';
 
 test('flujo sin fechas: muestra Reservar y arma href con pax', async ({ page }) => {
   await page.goto('/e2e/booking');
@@ -59,7 +60,11 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   let token = 'enlace-de-prueba';
   let status = 'reserved';
   let people = 2;
+  let total = 10000;
   let balance = 8000;
+  let complimentary = false;
+  let departureTime = '09:00';
+  let passengers: ReservationPassengerSummary[] = [];
   let seats: string[] = [];
   let extras: string[] = [];
   let releaseInitialResponse: () => void = () => {};
@@ -77,8 +82,8 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
     await initialResponse;
     await route.fulfill({ json: { ok: true, reservation: {
       code: 'BAFT-001', status, title: 'Excursión de prueba', dateFormatted: '24/08/2027', customerName: 'Ana de Prueba',
-      departureTime: '09:00', pickup: 'Hotel de prueba', pickupTime: '08:30',
-      people, seats, extras, total: 10000, paid: 10000 - balance, balance,
+      departureTime, pickup: 'Hotel de prueba', pickupTime: '08:30',
+      people, passengers, seats, extras, total, paid: total - balance, balance, complimentary,
       currency: 'ARS', paymentMethods: ['Transferencia'], voucherAvailable: status === 'completed',
     } } });
   });
@@ -102,11 +107,13 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   await expect(departure.getByText('Horario de salida').locator('..')).toContainText('09:00');
   await expect(departure.getByText('Horario de encuentro').locator('..')).toContainText('08:30');
   await expect(departure.getByText('Punto de encuentro').locator('..')).toContainText('Hotel de prueba');
+  await expect(departure.locator('svg')).toHaveCount(3);
   const payment = page.getByRole('region', { name: 'Pago', exact: true });
   await expect(payment.getByText('Medio de pago').locator('..').getByRole('listitem')).toHaveText('Transferencia');
   await expect(payment.getByText('Saldo pendiente', { exact: true })).toBeVisible();
   await expect(page.getByText('Con seña', { exact: true })).toBeVisible();
   await expect(page.getByText('A nombre de').locator('..')).toContainText('Ana de Prueba');
+  await expect(page.getByText('Ver pasajeros', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Contactar por WhatsApp' })).toHaveAttribute('href', /^https:\/\/wa\.me\//);
   await expect(page.getByRole('button', { name: 'Descargar voucher' })).toHaveCount(0);
   await expect(page.getByRole('textbox')).toHaveCount(0);
@@ -115,16 +122,26 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   status = 'completed';
   people = 3;
   balance = 0;
+  departureTime = '';
+  passengers = [{ name: 'Julia de Prueba', category: 'adult' }, { name: 'Tomás de Prueba', category: 'minor' }];
   seats = ['A1', 'A2', 'A3'];
   extras = ['Navegación (por pasajero)', 'Lunch (por reserva)'];
   token = 'DEMO5806LINKDEPRUEBAAA';
   await page.goto(`/r#${token}`);
   await expect(page).toHaveURL(/\/consultar-reserva\/detalle#DEMO5806LINKDEPRUEBAAA$/);
   await expect(page.getByText('Confirmada', { exact: true })).toBeVisible();
+  await expect(departure.getByText('Horario de salida')).toHaveCount(0);
+  await expect(departure.getByText('Horario de encuentro').locator('..')).toContainText('08:30');
   await expect(page.getByText('Pasajeros', { exact: true }).locator('..')).toContainText('3');
   await expect(page.getByText('Butacas', { exact: true }).locator('..').getByRole('listitem')).toHaveText(seats);
   await expect(page.getByText('Adicionales incluidos', { exact: true }).locator('..').getByRole('listitem')).toHaveText(extras);
-  await expect(page.getByText('Sin saldo pendiente')).toBeVisible();
+  await expect(payment.getByText('Pago completado', { exact: true })).toBeVisible();
+  const passengerToggle = page.getByText('Ver pasajeros', { exact: true });
+  await expect(passengerToggle).toBeVisible();
+  await expect(page.getByText('Julia de Prueba', { exact: true })).toBeHidden();
+  await passengerToggle.press('Enter');
+  await expect(page.getByText('Julia de Prueba', { exact: true }).locator('..')).toContainText('Adulto');
+  await expect(page.getByText('Tomás de Prueba', { exact: true }).locator('..')).toContainText('Menor');
   await page.setViewportSize({ width: 320, height: 790 });
   await expect(payment).toHaveCSS('grid-column-start', 'auto');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -134,6 +151,11 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   ]);
   expect(download.suggestedFilename()).toBe('voucher-BAFT.pdf');
   expect(await download.failure()).toBeNull();
+  total = 0;
+  complimentary = true;
+  await page.reload();
+  await expect(payment.getByText('Cortesía', { exact: true })).toBeVisible();
+  await expect(payment.getByText('Pago completado', { exact: true })).toHaveCount(0);
   status = 'cancelled';
   await page.reload();
   await expect(page.getByText('Cancelada', { exact: true })).toBeVisible();

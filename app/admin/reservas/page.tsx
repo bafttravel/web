@@ -2,6 +2,7 @@
 
 import { reservationOperationLabels } from '@/lib/admin/reservation-operation-labels';
 import { salesChannelLabel } from '@/lib/admin/sales-channels';
+import { normalizeSalesReservationCode, salesReservationCodeQuery } from '@/lib/admin/sales-search';
 import AdminDatePicker from '@/components/admin/AdminDatePicker';
 import { adminDateLabel, adminDateTimeLabel } from '@/lib/admin/dates';
 
@@ -104,6 +105,8 @@ function getUnitAmountFromReservation(r: Reservation): number | null {
 }
 
 const statusOptions = Object.entries(reservationDisplayStatusLabels) as Array<[ReservationDisplayStatus, string]>;
+const allStatuses = statusOptions.map(([status]) => status);
+const defaultStatuses = allStatuses.filter((status) => status !== 'cancelled');
 
 const paymentOptions = [
   { label: 'Todas', value: 'all' },
@@ -145,6 +148,32 @@ type SaleRow =
       order: Order;
     };
 
+function reservationSaleRow(reservation: Reservation): SaleRow {
+  return {
+    kind: 'reservation',
+    id: reservation.id,
+    sortAt: toTimestampMs(reservation.createdAt),
+    filterStatus: reservation.status !== 'cancelled' && reservationServiceExecuted(reservation)
+      ? 'realized'
+      : reservation.businessStatus ?? reservation.status,
+    packageId: reservation.packageId || reservation.experienceId || '',
+    date: reservation.date,
+    paymentMethod: reservation.createdByAdmin ? 'admin' : (reservation.paymentMethod ?? 'mercadopago'),
+    amountTotal: reservation.amountTotal ?? 0,
+    people: reservation.people ?? 0,
+    searchIndex: [
+      reservation.reservationCode,
+      reservation.id,
+      reservation.customerName,
+      reservation.customerEmail,
+      reservation.experienceTitle,
+      reservation.mercadoPagoPaymentId,
+      reservation.referredBy?.vendorName,
+    ].filter(Boolean).join(' ').toLowerCase(),
+    reservation,
+  };
+}
+
 function mapOrderToFilterStatus(order: Order): Reservation['status'] {
   if (order.status === 'paid') return 'completed';
   if (order.status === 'failed' || order.status === 'cancelled' || order.status === 'expired') return 'cancelled';
@@ -182,9 +211,10 @@ export default function ReservasPage() {
 
   const [searchInput, setSearchInput] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
+  const [codeLookup, setCodeLookup] = useState<{ code: string; source: Reservation[]; matches: Reservation[] | null } | null>(null);
   const [filterPackageId, setFilterPackageId] = useState<string>('all');
   const [filterDate, setFilterDate] = useState('');
-  const [statusFilters, setStatusFilters] = useState<ReservationDisplayStatus[]>(['reserved', 'completed', 'pending', 'realized']);
+  const [statusFilters, setStatusFilters] = useState<ReservationDisplayStatus[] | null>(null);
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<(typeof paymentOptions)[number]['value']>('all');
 
   const [currentPage, setCurrentPage] = useState(1);
@@ -243,32 +273,34 @@ export default function ReservasPage() {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
+  const codeQuery = salesReservationCodeQuery(searchTerm);
+  useEffect(() => {
+    if (!user || !codeQuery) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const loadCode = async () => {
+      try {
+        const response = await fetch(`/api/admin/ventas?${new URLSearchParams({ code: codeQuery })}`, {
+          headers: { Authorization: `Bearer ${await user.getIdToken()}` },
+          cache: 'no-store',
+          signal,
+        });
+        if (!response.ok) throw new Error('No se pudo buscar la reserva por código');
+        const { reservas: matches } = await response.json() as { reservas: Reservation[] };
+        if (!Array.isArray(matches)) throw new Error('Respuesta inválida de la búsqueda de reservas');
+        if (!signal.aborted) setCodeLookup({ code: codeQuery, source: reservas, matches });
+      } catch (error) {
+        if (signal.aborted) return;
+        console.error('Error al buscar la reserva:', error);
+        setCodeLookup({ code: codeQuery, source: reservas, matches: null });
+      }
+    };
+    void loadCode();
+    return () => controller.abort();
+  }, [user, codeQuery, reservas]);
+
   const ventas = useMemo<SaleRow[]>(() => {
-    const reservationRows: SaleRow[] = reservas.map((reservation) => ({
-      kind: 'reservation',
-      id: reservation.id,
-      sortAt: toTimestampMs(reservation.createdAt),
-      filterStatus: reservation.status !== 'cancelled' && reservationServiceExecuted(reservation)
-        ? 'realized'
-        : reservation.businessStatus ?? reservation.status,
-      packageId: reservation.packageId || reservation.experienceId || '',
-      date: reservation.date,
-      paymentMethod: reservation.createdByAdmin ? 'admin' : (reservation.paymentMethod ?? 'mercadopago'),
-      amountTotal: reservation.amountTotal ?? 0,
-      people: reservation.people ?? 0,
-      searchIndex: [
-        reservation.id,
-        reservation.customerName,
-        reservation.customerEmail,
-        reservation.experienceTitle,
-        reservation.mercadoPagoPaymentId,
-        reservation.referredBy?.vendorName,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase(),
-      reservation,
-    }));
+    const reservationRows = reservas.map(reservationSaleRow);
 
     const orderRows: SaleRow[] = orders
       .filter((order) => !Array.isArray(order.reservationIds) || order.reservationIds.length === 0)
@@ -304,26 +336,37 @@ export default function ReservasPage() {
     return [...reservationRows, ...orderRows].sort((a, b) => b.sortAt - a.sortAt);
   }, [orders, reservas]);
 
+  const lookup = codeLookup?.code === codeQuery && codeLookup.source === reservas ? codeLookup : null;
+  const codeMatches = useMemo(() => {
+    if (!codeQuery) return [];
+    if (lookup?.matches?.length) return lookup.matches.map(reservationSaleRow).sort((a, b) => b.sortAt - a.sortAt);
+    return ventas.filter((sale) => sale.kind === 'reservation' &&
+      normalizeSalesReservationCode(String(sale.reservation.reservationCode ?? '')) === codeQuery);
+  }, [codeQuery, lookup, ventas]);
+  const searchingCode = Boolean(codeQuery && !lookup && codeMatches.length === 0);
+  const effectiveStatusFilters = statusFilters ?? (codeMatches.length > 0 ? allStatuses : defaultStatuses);
+
   const ventasFiltradas = useMemo(() => {
-    let list = ventas;
+    let list = codeMatches.length > 0 ? codeMatches : ventas;
+    if (searchingCode) return [];
     if (filterPackageId !== 'all') {
       list = list.filter((sale) => sale.packageId === filterPackageId);
     }
     if (filterDate.trim()) {
       list = list.filter((sale) => sale.date === filterDate.trim());
     }
-    if (statusFilters.length > 0) {
-      list = list.filter((sale) => statusFilters.includes(sale.filterStatus));
+    if (effectiveStatusFilters.length > 0) {
+      list = list.filter((sale) => effectiveStatusFilters.includes(sale.filterStatus));
     }
     if (paymentMethodFilter !== 'all') {
       list = list.filter((sale) => sale.paymentMethod === paymentMethodFilter);
     }
-    if (searchTerm.trim()) {
+    if (!codeMatches.length && searchTerm.trim()) {
       const q = searchTerm.toLowerCase().trim();
-      list = list.filter((sale) => sale.searchIndex.includes(q));
+      list = q.startsWith('#') ? [] : list.filter((sale) => sale.searchIndex.includes(q));
     }
     return list;
-  }, [ventas, filterPackageId, filterDate, statusFilters, paymentMethodFilter, searchTerm]);
+  }, [ventas, codeMatches, searchingCode, filterPackageId, filterDate, effectiveStatusFilters, paymentMethodFilter, searchTerm]);
 
   const ventasPaginadas = useMemo(() => {
     const start = (currentPage - 1) * itemsPerPage;
@@ -371,7 +414,11 @@ export default function ReservasPage() {
   );
 
   const toggleStatus = (status: ReservationDisplayStatus) => {
-    setStatusFilters((prev) => (prev.includes(status) ? prev.filter((s) => s !== status) : [...prev, status]));
+    const defaults = codeMatches.length > 0 ? allStatuses : defaultStatuses;
+    setStatusFilters((previous) => {
+      const current = previous ?? defaults;
+      return current.includes(status) ? current.filter((value) => value !== status) : [...current, status];
+    });
   };
 
   const toggleReservationSelection = (reservationId: string, checked: boolean) => {
@@ -802,19 +849,21 @@ export default function ReservasPage() {
 
           <section className="rounded-2xl bg-white shadow-sm ring-1 ring-black/5 p-4 space-y-3">
             <div className="flex flex-wrap items-center gap-3">
-              <div className="relative w-full sm:w-72">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+              <div className="admin-sales-search relative w-full sm:w-72">
+                <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
                 <Input
-                  type="text"
-                  placeholder="Buscar por nombre, email, paquete o ID..."
+                  type="search"
+                  aria-label="Buscar ventas por código, nombre, email, paquete o ID"
+                  placeholder="Código, nombre o email…"
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
-                  className="pl-10"
+                  className="[&::-webkit-search-cancel-button]:hidden"
                 />
                 {searchInput && (
                   <Button
                     variant="ghost"
                     size="icon-sm"
+                    aria-label="Limpiar búsqueda"
                     className="absolute right-2 top-1/2 -translate-y-1/2"
                     onClick={() => {
                       setSearchInput('');
@@ -842,7 +891,7 @@ export default function ReservasPage() {
                 <Button
                   key={value}
                   variant="outline"
-                  aria-pressed={statusFilters.includes(value)}
+                  aria-pressed={effectiveStatusFilters.includes(value)}
                   size="sm"
                   className="text-xs rounded-full"
                   onClick={() => toggleStatus(value)}
@@ -919,8 +968,11 @@ export default function ReservasPage() {
               <TableBody>
                 {ventasPaginadas.length === 0 ? (
                   <TableRow className="border-black/5">
-                    <TableCell colSpan={6} className="px-4 py-10 text-center text-gray-500">
-                      No hay ventas para mostrar
+                    <TableCell colSpan={6} className="px-4 py-10 text-center text-gray-500" aria-live="polite">
+                      {searchingCode ? 'Buscando por código de reserva…'
+                        : lookup?.matches === null ? 'No se pudo consultar el código. Volvé a intentar.'
+                        : codeMatches.length > 0 ? 'La reserva no coincide con los filtros activos.'
+                        : 'No hay ventas para mostrar'}
                     </TableCell>
                   </TableRow>
                 ) : (

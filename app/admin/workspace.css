@@ -214,6 +214,8 @@ body[data-admin-ui='true'] [data-slot='select-item'][data-highlighted], body[dat
 .admin-search-input { position: relative; width: min(100%, 430px); color: var(--admin-muted); }
 .admin-search-input > svg { position: absolute; top: 12px; left: 12px; }
 .admin-content .admin-search-input input { padding-left: 38px; }
+.admin-content .admin-sales-search input { padding-inline-start: 40px; }
+.admin-content .admin-sales-search input:not(:placeholder-shown) { padding-inline-end: 40px; }
 .admin-directory-toolbar > span { margin-left: auto; color: var(--admin-caption); font-size: var(--admin-text-caption); }
 .admin-data-table { background: #fff; border: 0; border-radius: 10px; }
 .admin-directory-name { display: block; color: var(--admin-primary); font-weight: 500; }
