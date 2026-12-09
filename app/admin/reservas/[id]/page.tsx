@@ -68,6 +68,8 @@ import { reservationBusinessStatus, reservationServiceExecuted } from '@/lib/res
 import ReservationStatusBadge from '@/components/admin/ReservationStatusBadge';
 import { reservationExtraLineAmount, reservationExtraUnitAmount } from '@/lib/reservas/extra-pricing';
 import { computeVentaFinance, financeStatusLabel, type VentaFinance } from '@/lib/sales/finance';
+import { reservationBreakdown, reservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
+import { fractionDigitsForCents } from '@/lib/utils/currency';
 import { EMPTY_RESERVATION_OPERATIONS, type ReservationOperationsInput } from '@/lib/operations/types';
 import { operationsFetch } from '@/lib/operations/client';
 
@@ -134,10 +136,11 @@ const movementDateInput = (value: unknown) => {
 const formatAmount = (cents: number, currency: string): string => {
   const value = (Number(cents) || 0) / 100;
   const cur = String(currency || 'ARS').toUpperCase();
-  if (cur === 'ARS') return `$${value.toLocaleString('es-AR', { maximumFractionDigits: 0 })}`;
-  if (cur === 'BRL') return `R$ ${value.toLocaleString('pt-BR', { maximumFractionDigits: 0 })}`;
-  if (cur === 'USD') return `USD ${value.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
-  return `${value.toFixed(2)} ${cur}`;
+  const digits = fractionDigitsForCents(Number(cents) || 0);
+  if (cur === 'ARS') return `$${value.toLocaleString('es-AR', digits)}`;
+  if (cur === 'BRL') return `R$ ${value.toLocaleString('pt-BR', digits)}`;
+  if (cur === 'USD') return `USD ${value.toLocaleString('en-US', digits)}`;
+  return `${value.toLocaleString('es-AR', digits)} ${cur}`;
 };
 
 const financeBadge = (f: VentaFinance): 'default' | 'outline' | 'destructive' | 'secondary' =>
@@ -385,6 +388,9 @@ export default function ReservaDetailPage() {
     () => (reserva ? computeVentaFinance(reserva as Reservation & Record<string, unknown>, payments) : null),
     [reserva, payments],
   );
+  const moneyDetails = useMemo(() => reserva && finance
+    ? reservationMoneyDetails(reservationBreakdown(reserva, finance))
+    : null, [reserva, finance]);
 
   const paymentRows = useMemo(
     () => payments.slice().sort((a, b) => toMs(b.occurredAt ?? b.createdAt) - toMs(a.occurredAt ?? a.createdAt)),
@@ -770,6 +776,21 @@ export default function ReservaDetailPage() {
                   ))}
                 </div>
 
+                {!paymentsLoading && (moneyDetails ? (
+                  <details className="mt-4 rounded-xl border border-slate-200 px-4 py-2">
+                    <summary className="cursor-pointer py-1 text-sm font-semibold text-slate-800">Desglose que verá el cliente</summary>
+                    {moneyDetails.incomplete && (
+                      <p className="my-2 text-sm text-amber-800">Desglose incompleto: revisá la tarifa y los adicionales guardados.</p>
+                    )}
+                    <dl className="divide-y divide-slate-100">
+                      {moneyDetails.rows.map(({ label, value }, index) => (
+                        <div key={`${label}-${index}`} className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-2 text-sm">
+                          <dt>{label}</dt><dd className="font-medium tabular-nums">{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </details>
+                ) : <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800">El desglose no está disponible: revisá el total, la moneda y los movimientos.</p>)}
                 {finance.pendingAmount > 0 && (
                   <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-amber-200/60">
                     Hay {formatAmount(finance.pendingAmount, finance.currency)} en proceso (p. ej. Mercado Pago pendiente). No suma como cobrado hasta acreditarse.
@@ -1026,6 +1047,7 @@ export default function ReservaDetailPage() {
                 reservation={reserva}
                 paymentMethods={finance.accreditedPaymentMethods}
                 statusLink={statusLink}
+                moneyDetails={moneyDetails}
                 value={operationDraft}
                 onChange={setOperationDraft}
                 onCancel={() => setOperationDraft(operationDraftFrom(reserva))}

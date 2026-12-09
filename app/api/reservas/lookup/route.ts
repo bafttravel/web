@@ -4,6 +4,8 @@ import { adminDb } from '@/lib/firebaseAdmin';
 import { normalizeDigits, normalizeEmail } from '@/lib/reservas/code';
 import { buildVentaStatuses } from '@/lib/sales/status';
 import { computeVentaFinance } from '@/lib/sales/finance';
+import { reservationBreakdown, reservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
+import { reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
 import { reservationBusinessStatus, reservationStatusLabels } from '@/lib/reservas/business-status';
 import { voucherData } from '@/lib/vouchers/model';
 
@@ -133,7 +135,7 @@ export async function POST(request: Request) {
   const display = voucherData(reserva);
   const currency = String(reserva.currency ?? 'ARS').toUpperCase();
   const ventaStatuses = buildVentaStatuses(reserva as any);
-  const payments = await snapshot.ref.collection('payments').get();
+  const payments = await reservationPaymentsAt(snapshot);
   const finance = computeVentaFinance(reserva as Parameters<typeof computeVentaFinance>[0], payments.docs.map((doc) => doc.data()) as Parameters<typeof computeVentaFinance>[1]);
   const status = reservationBusinessStatus({ status: reserva.status, complimentary: reserva.complimentary }, finance);
   const statusLabel = reservationStatusLabels[status];
@@ -170,6 +172,7 @@ export async function POST(request: Request) {
           }))
         : [],
       amountTotal: finance.billedTotal,
+      moneyDetails: reservationMoneyDetails(reservationBreakdown(reserva, finance)),
       currency,
       customerMasked: {
         name: maskName(String(reserva.customerName ?? '')),

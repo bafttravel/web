@@ -45,7 +45,7 @@ Los workflows son:
 
 - `cron-emails.yml`: cada cinco minutos.
 - `cron-cleanup-holds.yml`: cada hora.
-- `cron-wetravel-reconcile.yml`: cada diez minutos.
+- `cron-wetravel-reconcile.yml`: cada diez minutos; consulta [los pedidos de la API v2](https://developer.wetravel.com/reference/getorders) asociados al Payment Link creado en v3.
 
 No agregar cron jobs en `vercel.json`.
 

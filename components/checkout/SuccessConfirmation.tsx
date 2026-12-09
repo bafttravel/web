@@ -6,6 +6,7 @@ import { useLocale, useTranslations } from 'next-intl';
 import { motion, useReducedMotion } from 'framer-motion';
 import { ArrowRight, CalendarDays, Check, Copy, CreditCard, Mail, MapPin, Sparkles, Ticket, Users, Wallet } from 'lucide-react';
 import { trackPurchaseWhenConsented } from '@/lib/analytics';
+import { fractionDigitsForCents } from '@/lib/utils/currency';
 
 export type SuccessConfirmationProps = {
   code?: string | null;
@@ -29,10 +30,11 @@ function formatDate(date: string | null | undefined, locale: string, fallback: s
 }
 
 function formatAmount(amount: number, currency: string, locale: string) {
+  const digits = fractionDigitsForCents(amount);
   try {
-    return new Intl.NumberFormat(locale, { style: 'currency', currency: currency.toUpperCase(), maximumFractionDigits: 2 }).format(amount / 100);
+    return (amount / 100).toLocaleString(locale, { style: 'currency', currency: currency.toUpperCase(), ...digits });
   } catch {
-    return `${(amount / 100).toFixed(2)} ${currency.toUpperCase()}`;
+    return `${(amount / 100).toLocaleString(locale, digits)} ${currency.toUpperCase()}`;
   }
 }
 

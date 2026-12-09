@@ -5,7 +5,10 @@ import { voucherData } from '@/lib/vouchers/model';
 import { CONTACT_INFO, RESERVATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
 import { decideVoucherDelivery } from '@/lib/vouchers/schedule';
 import { reservationStatusUrl } from '@/lib/reservas/status-link';
-import { computeVentaFinance } from '@/lib/sales/finance';
+import { computeVentaFinance, financeStatusLabel } from '@/lib/sales/finance';
+import { reservationBreakdown, reservationMoneyDetails, type ReservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
+import { reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
+import { fractionDigitsForCents } from '@/lib/utils/currency';
 import { reservationBusinessStatus, reservationServiceExecuted, reservationStatusLabels } from '@/lib/reservas/business-status';
 
 /** Voucher contents are rebuilt at delivery, not frozen weeks before pickup is assigned. */
@@ -17,6 +20,7 @@ export async function currentReservationEmail(reservationId: string, type: strin
   html?: string;
   text?: string;
   attachments?: Array<{ filename: string; content: Buffer }>;
+  moneyDetails?: ReservationMoneyDetails | null;
   voucherDecision?: ReturnType<typeof decideVoucherDelivery>;
 }> {
   const voucher = type === 'cliente_voucher_48hs' || type === 'cliente_confirmacion';
@@ -48,19 +52,22 @@ export async function currentReservationEmail(reservationId: string, type: strin
   }
   const code = String(r.reservationCode ?? '');
   const display = voucherData(r);
-  const payments = await snap.ref.collection('payments').get();
+  const payments = await reservationPaymentsAt(snap);
   const finance = computeVentaFinance(r as Parameters<typeof computeVentaFinance>[0], payments.docs.map((doc) => doc.data()) as Parameters<typeof computeVentaFinance>[1]);
   const status = reservationBusinessStatus({ status: r.status, complimentary: r.complimentary }, finance);
   if (voucher && status !== 'completed') return { suppressed: true };
   const lookupUrl = reservationStatusUrl(reservationId, customerEmail, r.statusLinkVersion, issueAtMs);
-  const amountFormatted = `${(Math.max(0, finance.totalPaid) / 100).toFixed(2)} ${String(r.currency ?? '').toUpperCase()}`.trim();
-  const paymentLabel = r.complimentary && finance.billedTotal === 0 ? 'Cortesía' : undefined;
+  const paid = Math.max(0, finance.totalPaid);
+  const amountFormatted = `${(paid / 100).toLocaleString('es-AR', fractionDigitsForCents(paid))} ${String(r.currency ?? '').toUpperCase()}`.trim();
+  const moneyDetails = reservationMoneyDetails(reservationBreakdown(r, finance));
+  const paymentLabel = r.complimentary && finance.billedTotal === 0 ? 'Cortesía' : moneyDetails ? financeStatusLabel(finance) : 'Importe a confirmar';
   if (voucher) {
     return {
       suppressed: false,
       voucherDecision,
       replyTo: RESERVATIONS_EMAIL,
-      ...await buildVoucherReminder(r, { name: SITE_NAME, email: RESERVATIONS_EMAIL, whatsapp: CONTACT_INFO.whatsapp }, lookupUrl, paymentLabel ?? amountFormatted),
+      moneyDetails,
+      ...await buildVoucherReminder(r, { name: SITE_NAME, email: RESERVATIONS_EMAIL, whatsapp: CONTACT_INFO.whatsapp }, lookupUrl, paymentLabel, moneyDetails),
     };
   }
   const data = {
@@ -72,9 +79,9 @@ export async function currentReservationEmail(reservationId: string, type: strin
     pickupAddress: display.pickup,
     peopleLabel: Number(r.people) === 1 ? '1 pasajero' : `${r.people} pasajeros`,
     seatsLabel: Array.isArray(r.selectedSeats) ? r.selectedSeats.join(', ') : undefined,
-    amountFormatted, paymentLabel,
+    amountFormatted, paymentLabel, moneyDetails,
     reservationCode: code, lookupUrl, sessionId: reservationId, customerEmail,
     reservationStatus: status,
   };
-  return { suppressed: false, replyTo: RESERVATIONS_EMAIL, subject: `${reservationStatusLabels[status]}: ${data.experienceTitle}`, html: buildClienteCompraConfirmadaHtml(data), text: buildClienteCompraConfirmadaText(data) };
+  return { suppressed: false, replyTo: RESERVATIONS_EMAIL, subject: `${reservationStatusLabels[status]}: ${data.experienceTitle}`, html: buildClienteCompraConfirmadaHtml(data), text: buildClienteCompraConfirmadaText(data), moneyDetails };
 }

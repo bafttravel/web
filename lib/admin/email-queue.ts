@@ -24,12 +24,14 @@ export type EmailQueueJob = {
   attempts: number;
   lastError: string | null;
   providerMessageId: string | null;
+  sentMoneyLines?: string[];
 };
 
 export type EmailQueueList = {
   jobs: EmailQueueJob[];
   nextCursor: string | null;
   sendingAvailable: boolean;
+  dispatch?: { checkedAt: string | null; delayed: boolean; failed: boolean; indexFallback: boolean; stuckSendingSeen: number };
   reservation: { id: string; code: string; excursion: string; cancellableJobIds: string[] } | null;
 };
 

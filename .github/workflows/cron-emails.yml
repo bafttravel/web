@@ -9,11 +9,27 @@ on:
 jobs:
   send-emails:
     runs-on: ubuntu-latest
+    concurrency:
+      group: email-dispatch
+      cancel-in-progress: false
     steps:
       - name: Llamar endpoint de emails pendientes
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
-          test -n "${{ secrets.APP_URL }}" || (echo "Falta APP_URL" && exit 1)
-          test -n "${{ secrets.CRON_SECRET }}" || (echo "Falta CRON_SECRET" && exit 1)
-          curl --fail-with-body --silent --show-error --retry 2 -X GET "${{ secrets.APP_URL }}/api/cron/email" \
-            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
-            -H "Content-Type: application/json"
+          : "${APP_URL:?Falta APP_URL}"
+          : "${CRON_SECRET:?Falta CRON_SECRET}"
+          result=$(mktemp)
+          status=0
+          curl --fail-with-body --silent --show-error --connect-timeout 10 --max-time 95 \
+            -H "Authorization: Bearer ${CRON_SECRET}" "${APP_URL%/}/api/cron/email" -o "$result" || status=$?
+          jq -c '{processed, sent, deferred, cancelled, failed, queue}' "$result"
+          if jq -e '.queue.indexFallback == true' "$result" >/dev/null; then
+            echo "::warning::Faltan índices de Firestore para el despacho prioritario de vouchers."
+          fi
+          if jq -e '.queue.overdue == true or (.queue.stuckSendingSeen // 0) > 0' "$result" >/dev/null; then
+            echo "::error::La cola tiene correos esperando o en envío desde hace al menos 15 minutos."
+            exit 1
+          fi
+          exit "$status"

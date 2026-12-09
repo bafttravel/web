@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { ReservationPassengerSummary } from '../lib/reservas/passengers';
+import type { ReservationMoneyDetails } from '../lib/sales/reservation-breakdown';
 
 test('flujo sin fechas: muestra Reservar y arma href con pax', async ({ page }) => {
   await page.goto('/e2e/booking');
@@ -65,6 +66,7 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   let complimentary = false;
   let departureTime = '09:00';
   let passengers: ReservationPassengerSummary[] = [];
+  let moneyDetails: ReservationMoneyDetails | undefined;
   let seats: string[] = [];
   let extras: string[] = [];
   let releaseInitialResponse: () => void = () => {};
@@ -83,7 +85,7 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
     await route.fulfill({ json: { ok: true, reservation: {
       code: 'BAFT-001', status, title: 'Excursión de prueba', dateFormatted: '24/08/2027', customerName: 'Ana de Prueba',
       departureTime, pickup: 'Hotel de prueba', pickupTime: '08:30',
-      people, passengers, seats, extras, total, paid: total - balance, balance, complimentary,
+      people, passengers, seats, extras, total, paid: total - balance, balance, complimentary, moneyDetails,
       currency: 'ARS', paymentMethods: ['Transferencia'], voucherAvailable: status === 'completed',
     } } });
   });
@@ -124,6 +126,16 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   balance = 0;
   departureTime = '';
   passengers = [{ name: 'Julia de Prueba', category: 'adult' }, { name: 'Tomás de Prueba', category: 'minor' }];
+  moneyDetails = {
+    incomplete: false, rows: [
+      { label: 'Importe base de la reserva', value: 'ARS 80' },
+      { label: 'Navegación (por pasajero) · 3 × ARS 10', value: 'ARS 30' },
+      { label: 'Lunch (por reserva)', value: 'ARS 10' },
+      { label: 'Descuento', value: '-ARS 20' },
+      { label: 'Total', value: 'ARS 100', emphasis: 'total' },
+      { label: 'Abonado neto', value: 'ARS 100' },
+    ],
+  };
   seats = ['A1', 'A2', 'A3'];
   extras = ['Navegación (por pasajero)', 'Lunch (por reserva)'];
   token = 'DEMO5806LINKDEPRUEBAAA';
@@ -134,7 +146,9 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   await expect(departure.getByText('Horario de encuentro').locator('..')).toContainText('08:30');
   await expect(page.getByText('Pasajeros', { exact: true }).locator('..')).toContainText('3');
   await expect(page.getByText('Butacas', { exact: true }).locator('..').getByRole('listitem')).toHaveText(seats);
-  await expect(page.getByText('Adicionales incluidos', { exact: true }).locator('..').getByRole('listitem')).toHaveText(extras);
+  await expect(payment.getByText('Navegación (por pasajero) · 3 × ARS 10').locator('..')).toContainText('ARS 30');
+  await expect(payment.getByText('Descuento', { exact: true }).locator('..')).toContainText('-ARS 20');
+  await expect(payment.getByText('ARS 100', { exact: true })).toHaveCount(2);
   await expect(payment.getByText('Pago completado', { exact: true })).toBeVisible();
   const passengerToggle = page.getByText('Ver pasajeros', { exact: true });
   await expect(passengerToggle).toBeVisible();
@@ -153,6 +167,7 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   expect(await download.failure()).toBeNull();
   total = 0;
   complimentary = true;
+  moneyDetails = undefined;
   await page.reload();
   await expect(payment.getByText('Cortesía', { exact: true })).toBeVisible();
   await expect(payment.getByText('Pago completado', { exact: true })).toHaveCount(0);
@@ -172,6 +187,7 @@ test('la consulta desde WhatsApp muestra los adicionales y los horarios guardado
         { label: 'Navegación', scope: 'per_person' }, { label: 'Lunch', scope: 'per_booking' }, { label: 'Guía' },
       ],
       customerMasked: { name: 'P***', email: 'p***@example.test' }, amountTotal: 10000, currency: 'ARS',
+      moneyDetails: { incomplete: true, rows: [{ label: 'Importe registrado', value: 'ARS 100' }, { label: 'Saldo pendiente', value: 'ARS 40' }] },
     } } });
   });
   await page.goto('/es/consultar-reserva?code=BAFT-001');
@@ -182,6 +198,7 @@ test('la consulta desde WhatsApp muestra los adicionales y los horarios guardado
   await expect(page.getByText('Horario de salida: 09:00')).toBeVisible();
   await expect(page.getByText('Horario de encuentro: 08:30')).toBeVisible();
   await expect(page.getByText('A1, A2', { exact: true })).toBeVisible();
+  await expect(page.getByText('Saldo pendiente', { exact: true }).locator('..')).toContainText('ARS 40');
 });
 
 test('el detalle privado rechaza solicitudes sin enlace', async ({ request }) => {

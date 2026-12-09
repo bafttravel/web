@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { compareGatewayPayment, completedCheckoutStatuses, mercadoPagoEvidence } from '@/lib/sales/payment-reconciliation';
 import { z } from 'zod';
 import { db } from '@/lib/firebase';
 import {
@@ -7,7 +8,6 @@ import {
   doc,
   getDoc,
   runTransaction,
-  updateDoc,
 } from 'firebase/firestore';
 import { getPaqueteById } from '@/lib/paquetes';
 import { INTERNAL_NOTIFICATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
@@ -343,8 +343,8 @@ export async function POST(request: Request) {
   const amountTotal = Number(intentData.amountTotal ?? 0) || 0;
   const paidAmount = Math.round(Number(paymentInfo?.transaction_amount) * 100);
   const gatewayCurrency = String(paymentInfo?.currency_id ?? '').toLowerCase();
-  if (!Number.isSafeInteger(paidAmount) || paidAmount <= 0 || gatewayCurrency !== currency.toLowerCase()) {
-    return NextResponse.json({ error: 'No se pudo verificar el importe y la moneda del pago.' }, { status: 409 });
+  if ((intentData.provider && intentData.provider !== 'mercadopago') || compareGatewayPayment(intentData, mercadoPagoEvidence(paymentInfo))) {
+    return NextResponse.json({ error: 'No se pudo verificar la referencia, el importe y la moneda del pago.' }, { status: 409 });
   }
   const reservationStatus = mapPaymentStatusToReservationStatus(directPaymentStatus);
   const payer = paymentInfo?.payer;
@@ -427,11 +427,15 @@ export async function POST(request: Request) {
   const emailClienteVoucherRef = doc(db, 'emailJobs', `mp_${reservationId}_cliente_voucher`);
   const emailAdminRef = doc(db, 'emailJobs', `mp_${reservationId}_admin`);
   const paymentRef = doc(collection(db, 'reservas', reservationId, 'payments'), String(directPaymentId));
+  const intentRef = doc(db, 'checkoutIntents', intentId);
 
   try {
-    await runTransaction(db, async (tx) => {
+    const applied = await runTransaction(db, async (tx) => {
+      const current = (await tx.get(intentRef)).data();
+      if (!current || (current.provider && current.provider !== 'mercadopago') || compareGatewayPayment(current, mercadoPagoEvidence(paymentInfo)) ||
+          completedCheckoutStatuses.includes(String(current.status)) && String(current.mercadoPagoPaymentId ?? '') !== directPaymentId) return false;
       const reservaSnap = await tx.get(reservaRef);
-      if (reservaSnap.exists()) return;
+      if (reservaSnap.exists()) return true;
       const emailClienteConfirmSnap = await tx.get(emailClienteConfirmRef);
       const emailClienteVoucherSnap = await tx.get(emailClienteVoucherRef);
       const emailAdminSnap = await tx.get(emailAdminRef);
@@ -600,19 +604,15 @@ export async function POST(request: Request) {
         },
         { merge: true }
       );
+      tx.update(intentRef, {
+        status: 'completed', mercadoPagoPaymentId: directPaymentId, mercadoPagoStatus: directPaymentStatus, updatedAt: now,
+      });
+      return true;
     });
+    if (!applied) return NextResponse.json({ error: 'El checkout cambió y requiere revisión.' }, { status: 409 });
   } catch (error) {
     console.error('[verify-direct] Error creando reserva:', error);
     return NextResponse.json({ error: 'No se pudo registrar la reserva.' }, { status: 500 });
-  }
-
-  if (intentId) {
-    await updateDoc(doc(db, 'checkoutIntents', intentId), {
-      status: 'completed',
-      mercadoPagoPaymentId: String(directPaymentId),
-      mercadoPagoStatus: directPaymentStatus,
-      updatedAt: Timestamp.now(),
-    }).catch(() => {});
   }
 
   await import('@/lib/operations/lifecycle').then(({ prepareReservationOperations }) => prepareReservationOperations(reservationId)).catch((error) => console.error('[operaciones]', error));

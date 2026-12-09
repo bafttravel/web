@@ -3,6 +3,7 @@ import { guardAdmin } from '@/lib/vendor-admin';
 import { deleteReservationPermanently } from '@/lib/admin/reservation-deletion';
 import { canCompleteService, SERVICE_COMPLETION_JOB_ID, serviceCompletionDueAt } from '@/lib/reservas/service-completion';
 import { shortReservationStatusUrl } from '@/lib/reservas/status-link';
+import { reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
 import type { PackageOperations } from '@/lib/operations/types';
 
@@ -37,7 +38,7 @@ export async function GET(request: Request, { params }: RouteContext) {
       })
       : null;
     const [payments, settings, activation, statusLink] = await Promise.all([
-      includePayments ? snapshot.ref.collection('payments').get() : null,
+      includePayments ? reservationPaymentsAt(snapshot) : null,
       checkSchedule && typeof packageId === 'string' && packageId && !packageId.includes('/')
         ? guard.db.collection('packageOperations').doc(packageId).get() : null,
       checkSchedule ? guard.db.collection('systemJobs').doc(SERVICE_COMPLETION_JOB_ID).get() : null,

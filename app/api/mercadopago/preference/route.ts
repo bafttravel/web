@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { mercadoPagoCheckoutItems, mercadoPagoItemsAmount } from '@/lib/mercadopago-items';
 import { z } from 'zod';
 import { createPreference, getCheckoutUrl, mercadopagoEnabled } from '@/lib/mercadopago';
 import { getPaqueteBySlug, getPaqueteById } from '@/lib/paquetes';
@@ -129,31 +130,6 @@ function buildMercadoPagoPayer(input: {
     ...(phoneDigits ? { phone: { number: phoneDigits } } : {}),
     ...(documentDigits ? { identification: { type: 'DNI', number: documentDigits } } : {}),
   };
-}
-
-function buildPreferenceExtraItems(params: {
-  item: any;
-  currency: string;
-  index: number;
-}) {
-  const extras = Array.isArray(params.item?.selectedExtras) ? params.item.selectedExtras : [];
-  return extras
-    .map((extra: any, extraIndex: number) => {
-      const label = String(extra?.label ?? '').trim();
-      const amount = Math.max(0, Number(extra?.amount ?? 0) || 0);
-      const scope = String(extra?.scope ?? 'per_person');
-      const quantity = scope === 'per_booking' ? 1 : Math.max(1, Number(params.item?.people ?? 0) || 1);
-      if (!label || amount <= 0 || quantity <= 0) return null;
-      return {
-        id: `${params.item.cartItemId || `item-${params.index}`}-extra-${extraIndex}`,
-        title: label,
-        description: String(params.item?.packageTitle ?? 'Extra de reserva'),
-        quantity,
-        unit_price: amount / 100,
-        currency_id: params.currency,
-      };
-    })
-    .filter(Boolean);
 }
 
 function serializeUnknownError(error: unknown) {
@@ -684,60 +660,8 @@ export async function POST(request: Request) {
     );
 
     try {
-      const mpItems = itemsSnapshot.flatMap((it, index) => {
-        const adults = typeof (it as any).peopleAdults === 'number' ? Math.max(0, Number((it as any).peopleAdults) || 0) : it.people;
-        const minors = typeof (it as any).peopleMinors === 'number' ? Math.max(0, Number((it as any).peopleMinors) || 0) : 0;
-        const unitAdults = typeof (it as any).unitAmountAdults === 'number' ? Math.max(0, Number((it as any).unitAmountAdults) || 0) : it.unitAmount;
-        const unitMinors = typeof (it as any).unitAmountMinors === 'number' ? Math.max(0, Number((it as any).unitAmountMinors) || 0) : it.unitAmount;
-        const useSplit = minors > 0 && unitMinors !== unitAdults;
-
-        const base = {
-          currency_id: currency,
-          picture_url: it.image ?? undefined,
-        };
-        if (!useSplit) {
-          return [
-            {
-              ...base,
-              id: it.cartItemId || `item-${index}`,
-              title: it.packageTitle,
-              description: it.date && it.date !== 'sin-fecha'
-                ? `Salida ${it.date} · ${it.people} persona${it.people > 1 ? 's' : ''}`
-                : `Reserva para ${it.people} persona${it.people > 1 ? 's' : ''}`,
-              quantity: it.people,
-              unit_price: unitAdults / 100,
-            },
-            ...buildPreferenceExtraItems({ item: it, currency, index }),
-          ];
-        }
-
-        const parts: any[] = [];
-        if (adults > 0) {
-          parts.push({
-            ...base,
-            id: `${it.cartItemId || `item-${index}`}-adult`,
-            title: `${it.packageTitle} (Adultos)`,
-            description: it.date && it.date !== 'sin-fecha'
-              ? `Salida ${it.date} · Adultos (${adults})`
-              : `Adultos (${adults})`,
-            quantity: adults,
-            unit_price: unitAdults / 100,
-          });
-        }
-        if (minors > 0) {
-          parts.push({
-            ...base,
-            id: `${it.cartItemId || `item-${index}`}-minor`,
-            title: `${it.packageTitle} (Menores)`,
-            description: it.date && it.date !== 'sin-fecha'
-              ? `Salida ${it.date} · Menores (${minors})`
-              : `Menores (${minors})`,
-            quantity: minors,
-            unit_price: unitMinors / 100,
-          });
-        }
-        return [...parts, ...buildPreferenceExtraItems({ item: it, currency, index })];
-      });
+      const mpItems = itemsSnapshot.flatMap((item, index) => mercadoPagoCheckoutItems(item, currency, index));
+      if (mercadoPagoItemsAmount(mpItems) !== amountTotal) throw new Error('El detalle del carrito no coincide con el total del checkout.');
       const preferenceResult = await createPreference({
         items: mpItems,
         external_reference: externalReference,
@@ -955,7 +879,7 @@ export async function POST(request: Request) {
 
   // Registrar intento de checkout. La disponibilidad no se limita por cupos.
   const now = Timestamp.now();
-  const externalReference = `pkg-${paquete.id}-${Date.now()}`;
+  const externalReference = `pkg-${paquete.id}-${intentId}`;
 
   await setDoc(intentRef, {
     status: 'created',
@@ -1025,28 +949,13 @@ export async function POST(request: Request) {
       return NextResponse.json({ url: link.url, paymentLinkId: link.id || null, externalReference, intentId, provider: 'wetravel' });
     }
     // Crear preferencia de pago en Mercado Pago
-    const productImage = paquete.imagenTarjeta ?? paquete.imagenPrincipal;
-    
+    const items = mercadoPagoCheckoutItems({
+      ...computedPricing, packageTitle: paquete.titulo, date, selectedExtras: directSelectedExtras,
+      image: paquete.imagenTarjeta ?? paquete.imagenPrincipal,
+    }, currency);
+    if (mercadoPagoItemsAmount(items) !== sessionAmount) throw new Error('El detalle de la reserva no coincide con el total del checkout.');
     const preferenceResult = await createPreference({
-      items: [
-        {
-          title: paquete.titulo,
-          description: paquete.descripcionCorta ?? `Reserva para ${people} persona${people > 1 ? 's' : ''}`,
-          quantity: people,
-          unit_price: unitPrice / 100,
-          currency_id: currency,
-          picture_url: productImage ?? undefined,
-        },
-        ...buildPreferenceExtraItems({
-          item: {
-            selectedExtras: directSelectedExtras,
-            people,
-            packageTitle: paquete.titulo,
-          },
-          currency,
-          index: 0,
-        }),
-      ],
+      items,
       external_reference: externalReference,
       back_urls: {
         success: successUrl,

@@ -1,4 +1,4 @@
-name: Cron - Reconciliar WeeTravel
+name: Cron - Conciliación de pagos
 
 on:
   schedule:
@@ -8,11 +8,29 @@ on:
 jobs:
   reconcile:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        gateway: [wetravel, mercadopago]
+    concurrency:
+      group: payment-reconciliation-${{ matrix.gateway }}
+      cancel-in-progress: false
     steps:
-      - name: Reconciliar Payment Links pendientes
+      - name: Consultar pasarela y revisar diferencias
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          GATEWAY: ${{ matrix.gateway }}
         run: |
-          test -n "${{ secrets.APP_URL }}" || (echo "Falta APP_URL" && exit 1)
-          test -n "${{ secrets.CRON_SECRET }}" || (echo "Falta CRON_SECRET" && exit 1)
-          curl --fail-with-body --silent --show-error --retry 2 -X POST "${{ secrets.APP_URL }}/api/cron/wetravel-reconcile" \
-            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
-            -H "Content-Type: application/json"
+          : "${APP_URL:?Falta APP_URL}"
+          : "${CRON_SECRET:?Falta CRON_SECRET}"
+          result=$(mktemp)
+          status=0
+          curl --fail-with-body --silent --show-error --connect-timeout 10 --max-time 130 \
+            -X POST "${APP_URL%/}/api/cron/${GATEWAY}-reconcile" \
+            -H "Authorization: Bearer ${CRON_SECRET}" -o "$result" || status=$?
+          jq -c '{inspected, applied, opened, verified, errors, busy, disabled}' "$result"
+          if jq -e '(.opened // 0) > 0' "$result" >/dev/null; then
+            echo "::warning::Hay nuevos casos de conciliación para revisar en Ventas."
+          fi
+          exit "$status"

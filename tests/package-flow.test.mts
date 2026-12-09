@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mercadoPagoCheckoutItems, mercadoPagoItemsAmount } from '../lib/mercadopago-items.ts';
 import { extractGoogleMapsEmbedUrl, isGoogleMapsEmbedUrl } from '../lib/packages/google-maps.ts';
 import {
   buildBookingCalendarMonth,
@@ -13,6 +14,21 @@ import {
   normalizePeopleBreakdown,
   normalizePeopleCategories,
 } from '../lib/packages/people-categories.ts';
+
+test('Mercado Pago recibe el mismo total que la reserva con señas de adultos, menores y adicionales', () => {
+  const checkout = {
+    packageTitle: 'Excursión', people: 3, peopleAdults: 2, peopleMinors: 1,
+    unitAmount: 10_000, unitAmountAdults: 10_000, unitAmountMinors: 5_025,
+    selectedExtras: [
+      { label: 'Traslado', amount: 2_000, scope: 'per_person' },
+      { label: 'Equipaje', amount: 1_000, scope: 'per_booking' },
+    ],
+  };
+  const items = mercadoPagoCheckoutItems(checkout, 'ARS');
+  assert.deepEqual(items.map(({ quantity, unit_price }) => [quantity, unit_price]), [[2, 100], [1, 50.25], [3, 20], [1, 10]]);
+  assert.equal(mercadoPagoItemsAmount(items), 32_025);
+  assert.equal(mercadoPagoItemsAmount(mercadoPagoCheckoutItems({ ...checkout, unitAmountMinors: 0 }, 'ARS')), 27_000);
+});
 
 test('extrae el src de un iframe de Google Maps', () => {
   const iframe = '<iframe src="https://www.google.com/maps/embed?pb=!1m18!2m3"></iframe>';

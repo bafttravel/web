@@ -2,11 +2,13 @@
 
 import { reservationOperationLabels } from '@/lib/admin/reservation-operation-labels';
 import { salesChannelLabel } from '@/lib/admin/sales-channels';
-import { normalizeSalesReservationCode, salesReservationCodeQuery } from '@/lib/admin/sales-search';
+import { salesReservationCodeQuery } from '@/lib/admin/sales-search';
+import { orderSalesStatus, type SalesDaySummary, type SalesReservation } from '@/lib/admin/sales-page';
+import { fractionDigitsForCents } from '@/lib/utils/currency';
 import AdminDatePicker from '@/components/admin/AdminDatePicker';
 import { adminDateLabel, adminDateTimeLabel } from '@/lib/admin/dates';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import {
@@ -37,7 +39,8 @@ import ReservationStatusBadge, { reservationDisplayStatusLabels, type Reservatio
 
 import ProtectedRoute from '@/components/admin/ProtectedRoute';
 import AdminLayout from '@/components/admin/AdminLayout';
-import AdminPagination from '@/components/admin/AdminPagination';
+import PaymentReconciliationPanel from '@/components/admin/PaymentReconciliationPanel';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -71,24 +74,12 @@ function formatDateTime(date: unknown): string {
   return adminDateTimeLabel(date);
 }
 
-function toTimestampMs(value: unknown): number {
-  if (!value) return 0;
-  if (typeof value === 'number') return value;
-  if (typeof value === 'string') return new Date(value).getTime();
-  if (typeof value === 'object' && value !== null && 'toDate' in value) {
-    return (value as { toDate: () => Date }).toDate().getTime();
-  }
-  if (typeof value === 'object' && value !== null && 'seconds' in value) {
-    return Number((value as { seconds?: number }).seconds ?? 0) * 1000;
-  }
-  return 0;
-}
-
 function formatAmount(amountTotal: number, currency: string): string {
   const value = (amountTotal ?? 0) / 100;
-  if (currency?.toUpperCase() === 'ARS') return `$${value.toLocaleString('es-AR')}`;
-  if (currency?.toUpperCase() === 'BRL') return `R$ ${value.toLocaleString('pt-BR')}`;
-  return `${value.toFixed(2)} ${String(currency ?? '').toUpperCase()}`;
+  const digits = fractionDigitsForCents(amountTotal ?? 0);
+  if (currency?.toUpperCase() === 'ARS') return `$${value.toLocaleString('es-AR', digits)}`;
+  if (currency?.toUpperCase() === 'BRL') return `R$ ${value.toLocaleString('pt-BR', digits)}`;
+  return `${value.toLocaleString('es-AR', digits)} ${String(currency ?? '').toUpperCase()}`;
 }
 
 function formatShortDate(iso: string): string {
@@ -111,6 +102,7 @@ const defaultStatuses = allStatuses.filter((status) => status !== 'cancelled');
 const paymentOptions = [
   { label: 'Todas', value: 'all' },
   { label: 'Mercado Pago', value: 'mercadopago' },
+  { label: 'WeeTravel', value: 'wetravel' },
   { label: 'Manual', value: 'admin' },
 ] as const;
 
@@ -120,65 +112,8 @@ type DialogState =
   | { type: 'reprogram'; reserva: Reservation }
   | { type: 'upload'; reserva: Reservation };
 
-type SaleRow =
-  | {
-      kind: 'reservation';
-      id: string;
-      sortAt: number;
-      filterStatus: ReservationDisplayStatus;
-      packageId: string;
-      date: string;
-      paymentMethod: 'mercadopago' | 'admin';
-      amountTotal: number;
-      people: number;
-      searchIndex: string;
-      reservation: Reservation;
-    }
-  | {
-      kind: 'order';
-      id: string;
-      sortAt: number;
-      filterStatus: Reservation['status'];
-      packageId: string;
-      date: string;
-      paymentMethod: 'mercadopago';
-      amountTotal: number;
-      people: number;
-      searchIndex: string;
-      order: Order;
-    };
-
-function reservationSaleRow(reservation: Reservation): SaleRow {
-  return {
-    kind: 'reservation',
-    id: reservation.id,
-    sortAt: toTimestampMs(reservation.createdAt),
-    filterStatus: reservation.status !== 'cancelled' && reservationServiceExecuted(reservation)
-      ? 'realized'
-      : reservation.businessStatus ?? reservation.status,
-    packageId: reservation.packageId || reservation.experienceId || '',
-    date: reservation.date,
-    paymentMethod: reservation.createdByAdmin ? 'admin' : (reservation.paymentMethod ?? 'mercadopago'),
-    amountTotal: reservation.amountTotal ?? 0,
-    people: reservation.people ?? 0,
-    searchIndex: [
-      reservation.reservationCode,
-      reservation.id,
-      reservation.customerName,
-      reservation.customerEmail,
-      reservation.experienceTitle,
-      reservation.mercadoPagoPaymentId,
-      reservation.referredBy?.vendorName,
-    ].filter(Boolean).join(' ').toLowerCase(),
-    reservation,
-  };
-}
-
-function mapOrderToFilterStatus(order: Order): Reservation['status'] {
-  if (order.status === 'paid') return 'completed';
-  if (order.status === 'failed' || order.status === 'cancelled' || order.status === 'expired') return 'cancelled';
-  return 'pending';
-}
+type SaleRow = { kind: 'reservation'; id: string; reservation: SalesReservation } |
+  { kind: 'order'; id: string; order: Order; people: number; filterStatus: ReservationStatus };
 
 function getOrderCommercialStatusLabel(order: Order): string {
   switch (order.status) {
@@ -204,20 +139,19 @@ function getOrderCommercialStatusLabel(order: Order): string {
 export default function ReservasPage() {
   const { user } = useAuth();
 
-  const [reservas, setReservas] = useState<Reservation[]>([]);
-  const [orders, setOrders] = useState<Order[]>([]);
   const [paquetes, setPaquetes] = useState<Paquete[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [today, setToday] = useState<SalesDaySummary | null>(null);
+  const [page, setPage] = useState<{ key: string; rows: SaleRow[]; next: string | null; error?: boolean } | null>(null);
+  const [pagination, setPagination] = useState<{ query: string; cursors: string[] }>({ query: '', cursors: [] });
+  const [reload, setReload] = useState(0);
 
   const [searchInput, setSearchInput] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
-  const [codeLookup, setCodeLookup] = useState<{ code: string; source: Reservation[]; matches: Reservation[] | null } | null>(null);
   const [filterPackageId, setFilterPackageId] = useState<string>('all');
   const [filterDate, setFilterDate] = useState('');
   const [statusFilters, setStatusFilters] = useState<ReservationDisplayStatus[] | null>(null);
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<(typeof paymentOptions)[number]['value']>('all');
 
-  const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
 
   const [dialog, setDialog] = useState<DialogState>({ type: 'none' });
@@ -226,46 +160,18 @@ export default function ReservasPage() {
   const [selectedReservationIds, setSelectedReservationIds] = useState<Set<string>>(() => new Set());
   const [bulkDeleteLoading, setBulkDeleteLoading] = useState(false);
 
-  const fetchData = async (opts?: { keepLoading?: boolean }) => {
-    if (!user) return;
-    try {
-      if (!opts?.keepLoading) setLoading(true);
-      const token = await user.getIdToken();
-      const [salesResponse, paquetesData] = await Promise.all([
-        fetch('/api/admin/ventas', {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-          cache: 'no-store',
-        }),
-        getPaquetes(),
-      ]);
-      const salesPayload = await salesResponse.json().catch(() => null);
-      if (!salesResponse.ok) {
-        throw new Error(salesPayload?.error ?? 'No se pudieron cargar las ventas');
-      }
-      const reservasData = Array.isArray(salesPayload?.reservas) ? salesPayload.reservas : [];
-      const ordersData = Array.isArray(salesPayload?.orders) ? salesPayload.orders : [];
-      setReservas(reservasData);
-      setOrders(ordersData);
-      setPaquetes(paquetesData);
-    } catch (error) {
-      console.error('Error cargando ventas:', error);
-      toast.error('Error al cargar ventas');
-    } finally {
-      if (!opts?.keepLoading) setLoading(false);
-    }
-  };
-
   useEffect(() => {
     if (!user) return;
-    fetchData();
+    let active = true;
+    void getPaquetes().then((data) => { if (active) setPaquetes(data); }).catch(console.error);
     const refreshOnReturn = () => {
-      if (document.visibilityState === 'visible') void fetchData({ keepLoading: true });
+      if (document.visibilityState === 'visible') setReload((value) => value + 1);
     };
     document.addEventListener('visibilitychange', refreshOnReturn);
-    return () => document.removeEventListener('visibilitychange', refreshOnReturn);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', refreshOnReturn);
+    };
   }, [user]);
 
   useEffect(() => {
@@ -273,105 +179,68 @@ export default function ReservasPage() {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
-  const codeQuery = salesReservationCodeQuery(searchTerm);
+  const defaultFilters = salesReservationCodeQuery(searchTerm) ? allStatuses : defaultStatuses;
+  const effectiveStatusFilters = statusFilters ?? defaultFilters;
+  const params = new URLSearchParams({ q: searchTerm, package: filterPackageId, date: filterDate, channel: paymentMethodFilter, limit: String(itemsPerPage) });
+  if (statusFilters) params.set('statuses', statusFilters.join(','));
+  const query = params.toString();
+  const cursors = pagination.query === query ? pagination.cursors : [];
+  const cursor = cursors.at(-1);
+  if (cursor) params.set('cursor', cursor);
+  const pageKey = params.toString();
+  const activePage = page?.key === pageKey ? page : null;
+  const ventasPaginadas = activePage?.rows ?? [];
+  const loading = page === null;
+
   useEffect(() => {
-    if (!user || !codeQuery) return;
+    if (!user) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const loadCode = async () => {
+    const load = async () => {
       try {
-        const response = await fetch(`/api/admin/ventas?${new URLSearchParams({ code: codeQuery })}`, {
+        const response = await fetch(`/api/admin/ventas?${pageKey}`, {
           headers: { Authorization: `Bearer ${await user.getIdToken()}` },
           cache: 'no-store',
           signal,
         });
-        if (!response.ok) throw new Error('No se pudo buscar la reserva por código');
-        const { reservas: matches } = await response.json() as { reservas: Reservation[] };
-        if (!Array.isArray(matches)) throw new Error('Respuesta inválida de la búsqueda de reservas');
-        if (!signal.aborted) setCodeLookup({ code: codeQuery, source: reservas, matches });
+        if (!response.ok) throw new Error('No se pudieron cargar las ventas');
+        const { reservas, orders, sequence, nextCursor } = await response.json() as {
+          reservas: SalesReservation[]; orders: Order[]; sequence: Array<['reservation' | 'order', string]>; nextCursor: string | null;
+        };
+        const entries = new Map<string, SaleRow>();
+        for (const reservation of reservas) entries.set(`reservation:${reservation.id}`, { kind: 'reservation', id: reservation.id, reservation });
+        for (const order of orders) entries.set(`order:${order.id}`, { kind: 'order', id: order.id, order,
+          people: order.items?.[0]?.people ?? order.items?.reduce((sum, item) => sum + (item.people ?? 0), 0) ?? 0,
+          filterStatus: orderSalesStatus(order) });
+        const rows = sequence.flatMap(([kind, id]) => entries.get(`${kind}:${id}`) ?? []);
+        if (!signal.aborted) setPage({ key: pageKey, rows, next: nextCursor });
       } catch (error) {
         if (signal.aborted) return;
-        console.error('Error al buscar la reserva:', error);
-        setCodeLookup({ code: codeQuery, source: reservas, matches: null });
+        console.error('Error cargando ventas:', error);
+        setPage({ key: pageKey, rows: [], next: null, error: true });
       }
     };
-    void loadCode();
+    void load();
     return () => controller.abort();
-  }, [user, codeQuery, reservas]);
+  }, [user, pageKey, reload]);
 
-  const ventas = useMemo<SaleRow[]>(() => {
-    const reservationRows = reservas.map(reservationSaleRow);
-
-    const orderRows: SaleRow[] = orders
-      .filter((order) => !Array.isArray(order.reservationIds) || order.reservationIds.length === 0)
-      .map((order) => {
-        const firstItem = order.items?.[0];
-        return {
-          kind: 'order',
-          id: order.id,
-          sortAt: toTimestampMs(order.createdAt),
-          filterStatus: mapOrderToFilterStatus(order),
-          packageId: firstItem?.packageId ?? '',
-          date: firstItem?.date ?? '',
-          paymentMethod: 'mercadopago',
-          amountTotal: order.amountTotal ?? 0,
-          people: firstItem?.people ?? order.items?.reduce((sum, item) => sum + (item.people ?? 0), 0) ?? 0,
-          searchIndex: [
-            order.id,
-            order.customer?.name,
-            order.customer?.email,
-            order.payment?.paymentId,
-            order.payment?.externalReference,
-            firstItem?.packageTitle,
-            firstItem?.holdId,
-            ...(firstItem?.selectedSeats ?? []),
-          ]
-            .filter(Boolean)
-            .join(' ')
-            .toLowerCase(),
-          order,
-        };
-      });
-
-    return [...reservationRows, ...orderRows].sort((a, b) => b.sortAt - a.sortAt);
-  }, [orders, reservas]);
-
-  const lookup = codeLookup?.code === codeQuery && codeLookup.source === reservas ? codeLookup : null;
-  const codeMatches = useMemo(() => {
-    if (!codeQuery) return [];
-    if (lookup?.matches?.length) return lookup.matches.map(reservationSaleRow).sort((a, b) => b.sortAt - a.sortAt);
-    return ventas.filter((sale) => sale.kind === 'reservation' &&
-      normalizeSalesReservationCode(String(sale.reservation.reservationCode ?? '')) === codeQuery);
-  }, [codeQuery, lookup, ventas]);
-  const searchingCode = Boolean(codeQuery && !lookup && codeMatches.length === 0);
-  const effectiveStatusFilters = statusFilters ?? (codeMatches.length > 0 ? allStatuses : defaultStatuses);
-
-  const ventasFiltradas = useMemo(() => {
-    let list = codeMatches.length > 0 ? codeMatches : ventas;
-    if (searchingCode) return [];
-    if (filterPackageId !== 'all') {
-      list = list.filter((sale) => sale.packageId === filterPackageId);
-    }
-    if (filterDate.trim()) {
-      list = list.filter((sale) => sale.date === filterDate.trim());
-    }
-    if (effectiveStatusFilters.length > 0) {
-      list = list.filter((sale) => effectiveStatusFilters.includes(sale.filterStatus));
-    }
-    if (paymentMethodFilter !== 'all') {
-      list = list.filter((sale) => sale.paymentMethod === paymentMethodFilter);
-    }
-    if (!codeMatches.length && searchTerm.trim()) {
-      const q = searchTerm.toLowerCase().trim();
-      list = q.startsWith('#') ? [] : list.filter((sale) => sale.searchIndex.includes(q));
-    }
-    return list;
-  }, [ventas, codeMatches, searchingCode, filterPackageId, filterDate, effectiveStatusFilters, paymentMethodFilter, searchTerm]);
-
-  const ventasPaginadas = useMemo(() => {
-    const start = (currentPage - 1) * itemsPerPage;
-    return ventasFiltradas.slice(start, start + itemsPerPage);
-  }, [ventasFiltradas, currentPage, itemsPerPage]);
+  useEffect(() => {
+    if (!user) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void user.getIdToken().then(async (token) => {
+      const response = await fetch('/api/admin/ventas?summary=1', { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal });
+      if (!response.ok) throw new Error('No se pudo cargar el resumen');
+      const summary: SalesDaySummary = await response.json();
+      if (!signal.aborted) setToday(summary);
+    }).catch((error) => {
+      if (!signal.aborted) {
+        console.error(error);
+        setToday(null);
+      }
+    });
+    return () => controller.abort();
+  }, [user, reload]);
 
   const selectablePageIds = ventasPaginadas
     .filter((sale): sale is Extract<SaleRow, { kind: 'reservation' }> => sale.kind === 'reservation')
@@ -384,39 +253,13 @@ export default function ReservasPage() {
       : false;
 
   useEffect(() => {
-    setCurrentPage(1);
+    setPagination({ query, cursors: [] });
     setSelectedReservationIds(new Set());
-  }, [searchTerm, filterPackageId, filterDate, statusFilters, paymentMethodFilter]);
-
-  const totalAmount = useMemo(
-    () => ventasFiltradas.reduce((acc, sale) => acc + (sale.amountTotal ?? 0), 0),
-    [ventasFiltradas]
-  );
-  const totalPeople = useMemo(
-    () => ventasFiltradas.reduce((acc, sale) => acc + (sale.people ?? 0), 0),
-    [ventasFiltradas]
-  );
-
-  const today = new Date();
-  const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  const todaySales = useMemo(
-    () =>
-      ventas.filter((sale) => sale.date === todayIso && sale.filterStatus !== 'cancelled'),
-    [todayIso, ventas]
-  );
-  const todayAmount = useMemo(
-    () => todaySales.reduce((acc, sale) => acc + (sale.amountTotal ?? 0), 0),
-    [todaySales]
-  );
-  const todayPeople = useMemo(
-    () => todaySales.reduce((acc, sale) => acc + (sale.people ?? 0), 0),
-    [todaySales]
-  );
+  }, [query]);
 
   const toggleStatus = (status: ReservationDisplayStatus) => {
-    const defaults = codeMatches.length > 0 ? allStatuses : defaultStatuses;
     setStatusFilters((previous) => {
-      const current = previous ?? defaults;
+      const current = previous ?? defaultFilters;
       return current.includes(status) ? current.filter((value) => value !== status) : [...current, status];
     });
   };
@@ -474,21 +317,8 @@ export default function ReservasPage() {
         throw new Error(body?.error ?? 'No se pudo actualizar la reserva');
       }
 
-      // Recarga parcial (optimista): actualizamos solo lo que sabemos.
-      setReservas((prev) =>
-        prev.map((r) => {
-          if (r.id !== payload.reservationId) return r;
-          const next: Reservation = { ...r };
-           if (payload.status) {
-             next.status = payload.status;
-             next.businessStatus = payload.status;
-           }
-          return next;
-        })
-      );
-
       toast.success('Venta actualizada');
-      fetchData({ keepLoading: true }).catch(() => null);
+      setReload((value) => value + 1);
       return true;
     } catch (error) {
       console.error('[Ventas] Error actualizando venta:', error);
@@ -567,7 +397,7 @@ export default function ReservasPage() {
         next.delete(reserva.id);
         return next;
       });
-      await fetchData({ keepLoading: true });
+      setReload((value) => value + 1);
       toast.success('Reserva eliminada', {
         description: 'Se conservó la evidencia financiera y contable asociada.',
       });
@@ -637,7 +467,7 @@ export default function ReservasPage() {
           completedIds.forEach((id) => next.delete(id));
           return next;
         });
-        await fetchData({ keepLoading: true });
+        setReload((value) => value + 1);
       }
       setBulkDeleteLoading(false);
     }
@@ -797,53 +627,29 @@ export default function ReservasPage() {
             </div>
           </header>
 
-          {/* <section className="grid gap-3 sm:grid-cols-3">
-            <div className="rounded-2xl bg-white shadow-sm ring-1 ring-black/5 p-4">
-              <p className="text-[11px] uppercase tracking-widest text-gray-500">Total vendido</p>
-              <p className="mt-2 text-2xl font-semibold text-gray-900">{formatAmount(totalAmount, 'ARS')}</p>
-              <p className="text-xs text-gray-400">Según filtros actuales</p>
-            </div>
-            <div className="rounded-2xl bg-white shadow-sm ring-1 ring-black/5 p-4">
-              <p className="text-[11px] uppercase tracking-widest text-gray-500">Personas</p>
-              <p className="mt-2 text-2xl font-semibold text-gray-900">{totalPeople}</p>
-              <p className="text-xs text-gray-400">Total de pasajeros en las ventas listadas</p>
-            </div>
-            <div className="rounded-2xl bg-white shadow-sm ring-1 ring-black/5 p-4">
-              <p className="text-[11px] uppercase tracking-widest text-gray-500">Estados</p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {Object.entries(
-                  ventasFiltradas.reduce<Record<string, number>>((acc, sale) => {
-                    acc[sale.filterStatus] = (acc[sale.filterStatus] ?? 0) + 1;
-                    return acc;
-                  }, {})
-                ).map(([k, v]) => (
-                  <Badge key={k} variant="outline" className="capitalize px-3 py-1 text-[11px] font-mono">
-                    {k}: {v}
-                  </Badge>
-                ))}
-              </div>
-            </div>
-          </section> */}
+           <PaymentReconciliationPanel reload={reload} />
 
-          <section className="grid gap-3 sm:grid-cols-3">
+           <section className="grid gap-3 sm:grid-cols-3">
             <div className="rounded-2xl bg-white shadow-sm ring-1 ring-emerald-500/20 p-4">
               <p className="admin-eyebrow text-emerald-700">Ventas de hoy</p>
-              <p className="admin-metric mt-2 text-gray-900">{todaySales.length}</p>
+               <p className="admin-metric mt-2 text-gray-900">{today?.count ?? '—'}</p>
               <p className="text-xs text-gray-500">
-                Excursiones programadas para hoy ({formatShortDate(todayIso)})
+                 Reservas programadas para hoy{today ? ` (${formatShortDate(today.date)})` : ''}
               </p>
             </div>
             <div className="rounded-2xl bg-white shadow-sm ring-1 ring-emerald-500/20 p-4">
               <p className="admin-eyebrow text-emerald-700">Personas de hoy</p>
-              <p className="admin-metric mt-2 text-gray-900">{todayPeople}</p>
+               <p className="admin-metric mt-2 text-gray-900">{today?.people ?? '—'}</p>
               <p className="text-xs text-gray-500">Sumando todas las ventas de hoy</p>
             </div>
             <div className="rounded-2xl bg-white shadow-sm ring-1 ring-emerald-500/20 p-4">
-              <p className="admin-eyebrow text-emerald-700">Monto de hoy</p>
-              <p className="admin-metric mt-2 text-gray-900">
-                {formatAmount(todayAmount, 'ARS')}
-              </p>
-              <p className="text-xs text-gray-500">Ventas de hoy (todas las monedas convertidas a ARS visual)</p>
+               <p className="admin-eyebrow text-emerald-700">Importes de hoy</p>
+               <div className="admin-metric mt-2 space-y-1 text-gray-900">
+                 {today?.amounts.length ? today.amounts.map(({ currency, amount }) =>
+                   <p key={currency}>{currency} {(amount / 100).toLocaleString('es-AR', fractionDigitsForCents(amount))}</p>)
+                   : '—'}
+               </div>
+               <p className="text-xs text-gray-500">{today?.hasUnverifiedAmount ? 'Hay importes por verificar.' : 'Total vigente de las reservas, por moneda.'}</p>
             </div>
           </section>
 
@@ -969,9 +775,9 @@ export default function ReservasPage() {
                 {ventasPaginadas.length === 0 ? (
                   <TableRow className="border-black/5">
                     <TableCell colSpan={6} className="px-4 py-10 text-center text-gray-500" aria-live="polite">
-                      {searchingCode ? 'Buscando por código de reserva…'
-                        : lookup?.matches === null ? 'No se pudo consultar el código. Volvé a intentar.'
-                        : codeMatches.length > 0 ? 'La reserva no coincide con los filtros activos.'
+                      {!activePage ? 'Buscando ventas…'
+                        : activePage.error ? <Button variant="outline" onClick={() => setReload((value) => value + 1)}>No se pudieron cargar las ventas. Reintentar</Button>
+                        : activePage.next ? 'No hay coincidencias en este tramo. Podés seguir buscando en la página siguiente.'
                         : 'No hay ventas para mostrar'}
                     </TableCell>
                   </TableRow>
@@ -1132,7 +938,7 @@ export default function ReservasPage() {
                         </TableCell>
 
                         <TableCell className="font-medium text-gray-900">
-                          {formatAmount(r.amountTotal, r.currency)}
+                           {r.financialTotal === null ? 'Importe a confirmar' : formatAmount(r.financialTotal, r.currency)}
                           <div className="mt-0.5 text-[11px] text-gray-400">
                             {r.people} persona{r.people !== 1 ? 's' : ''}
                           </div>
@@ -1183,16 +989,22 @@ export default function ReservasPage() {
             </div>
           </section>
 
-          {ventasFiltradas.length > 0 && (
-            <AdminPagination
-              currentPage={currentPage}
-              totalItems={ventasFiltradas.length}
-              itemsPerPage={itemsPerPage}
-              onPageChange={setCurrentPage}
-              onItemsPerPageChange={setItemsPerPage}
-              itemName="ventas"
-            />
-          )}
+          <nav aria-label="Paginación de ventas" className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-sm">
+              <Select value={String(itemsPerPage)} onValueChange={(value) => setItemsPerPage(Number(value))}>
+                <SelectTrigger aria-label="Ventas por página" className="w-20"><SelectValue /></SelectTrigger>
+                <SelectContent>{[10, 25, 50, 100].map((size) => <SelectItem key={size} value={String(size)}>{size}</SelectItem>)}</SelectContent>
+              </Select>
+              <span>por página</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" disabled={!cursors.length} onClick={() => setPagination({ query, cursors: cursors.slice(0, -1) })}>Anterior</Button>
+              <span className="text-sm" aria-live="polite">Página {cursors.length + 1}</span>
+              <Button variant="outline" size="sm" disabled={!activePage?.next} onClick={() => {
+                if (activePage?.next) setPagination({ query, cursors: [...cursors, activePage.next] });
+              }}>Siguiente</Button>
+            </div>
+          </nav>
         </div>
       </AdminLayout>
 

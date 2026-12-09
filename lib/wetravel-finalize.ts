@@ -4,7 +4,6 @@ import {
   getDoc,
   runTransaction,
   Timestamp,
-  updateDoc,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { getPaqueteById } from '@/lib/paquetes';
@@ -24,6 +23,7 @@ import { buildReferredByFromCode } from '@/lib/referrals';
 import { resolveDepartureConfig } from '@/lib/packages/resolve-departure';
 import type { WeTravelNormalizedEvent } from '@/lib/wetravel-events';
 import { calculateVoucherReminderSchedule, voucherScheduleFields } from '@/lib/vouchers/schedule';
+import { canApplyCheckoutObservation, completedCheckoutStatuses } from '@/lib/sales/payment-reconciliation';
 
 function formatAmount(amountTotal: number, currency: string) {
   const value = amountTotal / 100;
@@ -69,6 +69,7 @@ export async function finalizeWeTravelPaidCheckout(input: {
   const customerName = String(intentData.customerName || '').trim() || event.customerName || '';
   // Booking and payment events for the same checkout must contend on the same document.
   const reservationId = String(intentData.reservationId || `wt_${intentId}`);
+  const intentRef = doc(db, 'checkoutIntents', intentId);
   const reservationRef = doc(db, 'reservas', reservationId);
   const paymentId = event.paymentId || event.bookingId || event.paymentLinkId || intentId;
   const paymentRef = doc(collection(db, 'reservas', reservationId, 'payments'), paymentId);
@@ -100,8 +101,21 @@ export async function finalizeWeTravelPaidCheckout(input: {
   const siteUrl = String(process.env.NEXT_PUBLIC_SITE_URL || '').trim().replace(/\/+$/, '');
 
   const result = await runTransaction(db, async (tx) => {
+    const current = (await tx.get(intentRef)).data();
     const existing = await tx.get(reservationRef);
-    if (existing.exists()) return { alreadyExists: true, reservationId, reservationCode: String(existing.data()?.reservationCode || '') };
+    if (!current || current.provider !== 'wetravel' || current.amountTotal !== intentData.amountTotal ||
+        current.currency !== intentData.currency || current.externalReference !== intentData.externalReference) {
+      throw new Error('El checkout de WeeTravel cambió durante la verificación.');
+    }
+    const completeIntent = () => tx.update(intentRef, {
+      status: 'completed', wetravelStatus: 'paid', wetravelProcessingError: null, wetravelPaymentId: event.paymentId || null,
+      wetravelBookingId: event.bookingId || null, reservationId, updatedAt: now,
+    });
+    if (existing.exists()) {
+      if (canApplyCheckoutObservation(current.status, 'paid')) completeIntent();
+      return { alreadyExists: true, reservationId, reservationCode: String(existing.data()?.reservationCode || '') };
+    }
+    if (!canApplyCheckoutObservation(current.status, 'paid')) throw new Error('El checkout de WeeTravel requiere revisión.');
     const confirmSnap = await tx.get(confirmJobRef);
     const voucherSnap = await tx.get(voucherJobRef);
     const adminSnap = await tx.get(adminJobRef);
@@ -198,28 +212,52 @@ export async function finalizeWeTravelPaidCheckout(input: {
       providerMessageId: null, sentAt: null, wetravelPaymentId: paymentId, reservationId, nextAttemptAt: now, createdAt: now, updatedAt: now });
     tx.set(paymentRef, { method: 'wetravel', status: 'paid', amount: amountTotal, currency, message: `Pago aprobado por WeeTravel (ID: ${paymentId})`,
       wetravelPaymentId: paymentId, createdAt: now, updatedAt: now }, { merge: true });
+    completeIntent();
     return { alreadyExists: false, reservationId, reservationCode };
   });
 
-  await updateDoc(doc(db, 'checkoutIntents', intentId), {
-    status: 'completed', wetravelStatus: 'paid', wetravelPaymentId: event.paymentId || null,
-    wetravelBookingId: event.bookingId || null, reservationId, updatedAt: Timestamp.now(),
-  });
-  await import('@/lib/operations/lifecycle').then(({ prepareReservationOperations }) => prepareReservationOperations(reservationId)).catch((error) => console.error('[wetravel] operaciones:', error));
+  if (!result.alreadyExists) await import('@/lib/operations/lifecycle').then(({ prepareReservationOperations }) => prepareReservationOperations(reservationId)).catch((error) => console.error('[wetravel] operaciones:', error));
   return result;
 }
 
 export async function releaseWeTravelHold(intentId: string, intentData: any, reason: string) {
-  const holdId = String(intentData.holdId || '').trim();
   const now = Timestamp.now();
-  if (holdId) {
-    await runTransaction(db, async (tx) => {
+  return runTransaction(db, async (tx) => {
+    const intentRef = doc(db, 'checkoutIntents', intentId);
+    const current = (await tx.get(intentRef)).data();
+    if (current?.provider !== 'wetravel' || current.externalReference !== intentData.externalReference ||
+        !canApplyCheckoutObservation(current.status, 'failed')) return false;
+    const holdId = String(current.holdId || '').trim();
+    if (holdId) {
       const holdRef = doc(db, 'reservationHolds', holdId);
       const holdSnap = await tx.get(holdRef);
       if (holdSnap.exists() && String(holdSnap.data()?.status || '') === 'active') {
         tx.update(holdRef, { status: 'released', releasedAt: now, releaseReason: reason, updatedAt: now });
       }
-    });
-  }
-  await updateDoc(doc(db, 'checkoutIntents', intentId), { status: 'failed', wetravelStatus: reason, updatedAt: now });
+    }
+    tx.update(intentRef, { status: 'failed', wetravelStatus: reason, updatedAt: now });
+    return true;
+  });
+}
+
+export async function updateWeTravelPending(intentId: string) {
+  const ref = doc(db, 'checkoutIntents', intentId);
+  await runTransaction(db, async (tx) => {
+    const current = (await tx.get(ref)).data();
+    if (current?.provider === 'wetravel' && current.wetravelStatus !== 'processing_error' &&
+        ['created', 'redirected', 'pending'].includes(String(current.status))) {
+      tx.update(ref, { status: 'pending', wetravelStatus: 'pending', updatedAt: Timestamp.now() });
+    }
+  });
+}
+
+export async function flagWeTravelProcessingError(intentId: string, message: string) {
+  const ref = doc(db, 'checkoutIntents', intentId);
+  await runTransaction(db, async (tx) => {
+    const current = (await tx.get(ref)).data();
+    if (current?.provider === 'wetravel' && !completedCheckoutStatuses.includes(String(current.status)) &&
+        !['refunded', 'disputed'].includes(String(current.wetravelStatus))) {
+      tx.update(ref, { wetravelStatus: 'processing_error', wetravelProcessingError: message.slice(0, 500), updatedAt: Timestamp.now() });
+    }
+  });
 }

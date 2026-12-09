@@ -11,6 +11,7 @@ export type QueuedEmailJob = {
   html?: string | null;
   text?: string | null;
   attempts?: number;
+  retryAttempts?: number;
   reservationId?: string;
   statusLinkVersion?: string | null;
   scheduledDepartureAtMs?: number | null;
@@ -112,7 +113,7 @@ export async function retryFailedEmail(db: Firestore, jobId: string) {
     const reservationRef = emailReservationRef(db, job);
     const reservation = reservationRef ? await tx.get(reservationRef) : undefined;
     const now = Timestamp.now();
-    tx.update(ref, { status: 'pending', nextAttemptAt: now, lastError: null, updatedAt: now });
+    tx.update(ref, { status: 'pending', retryAttempts: 0, nextAttemptAt: now, lastError: null, updatedAt: now });
     updateReservationEmailDelivery(tx, reservation, jobId, job, { status: 'queued', now, nextAttemptAt: now });
     return 'queued';
   });

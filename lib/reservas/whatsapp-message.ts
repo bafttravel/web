@@ -1,6 +1,7 @@
 import { getCountryDialCode } from '../countries.ts';
 import { paymentMethodLabel } from '../operations/labels.ts';
 import { reservationCustomerName, voucherData, type VoucherSource } from '../vouchers/model.ts';
+import { reservationMoneyTextLines, type ReservationMoneyDetails } from '../sales/reservation-breakdown.ts';
 
 type ReservationContact = {
   customerPhone?: string | null;
@@ -37,6 +38,7 @@ export function reservationWhatsAppUrl(
   siteOrigin: string,
   paymentMethods: readonly string[] = [],
   statusLink?: string | null,
+  moneyDetails?: ReservationMoneyDetails | null,
 ) {
   const details = voucherData(reservation);
   const hasPeople = details.people !== 'Sin informar';
@@ -59,7 +61,9 @@ export function reservationWhatsAppUrl(
     ...(methods.length ? [`*Medio de pago:* ${methods.join(', ')}`] : []),
     ...(details.seats.length ? [`*Butacas:* ${details.seats.join(', ')}`] : []),
     ...(hasCode ? [`*Código de reserva:* ${details.code}`] : []),
-    ...(details.extras.length ? ['', '*Adicionales incluidos:*', ...details.extras.map((extra) => `- ${extra}`)] : []),
+    ...(details.extras.length && (!moneyDetails || moneyDetails.incomplete)
+      ? ['', '*Adicionales incluidos:*', ...details.extras.map((extra) => `- ${extra}`)] : []),
+    ...(moneyDetails ? ['', '*Detalle del importe:*', ...reservationMoneyTextLines(moneyDetails)] : []),
     '',
     `Podés consultar tu reserva en este enlace: ${lookup}`,
     '',

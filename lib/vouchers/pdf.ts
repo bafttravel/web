@@ -1,10 +1,11 @@
 import { jsPDF } from 'jspdf';
 import type { VoucherData } from './model.ts';
 import { voucherConditions, voucherIssuer } from './conditions.ts';
+import { reservationMoneyTextLines, type ReservationMoneyDetails } from '../sales/reservation-breakdown.ts';
 
 /** One renderer for both the authenticated download and customer email attachment.
  * Letter portrait matches the source PDF's MediaBox (612 x 792 pt). */
-export function renderVoucherPdf(data: VoucherData, logo: Uint8Array): Uint8Array {
+export function renderVoucherPdf(data: VoucherData, logo: Uint8Array, moneyDetails?: ReservationMoneyDetails | null): Uint8Array {
   const pdf = new jsPDF({ unit: 'mm', format: 'letter', compress: true });
   pdf.setProperties({ title: `Voucher ${data.code}`, author: 'BAFT', subject: 'Voucher de servicios / Service voucher' });
   const pageWidth = pdf.internal.pageSize.getWidth();
@@ -77,7 +78,8 @@ export function renderVoucherPdf(data: VoucherData, logo: Uint8Array): Uint8Arra
   };
   if (data.departureTime) detail('Horario de salida / Departure time', [data.departureTime]);
   if (data.seats.length) detail('Butacas / Seats', [data.seats.join(', ')]);
-  if (data.extras.length) detail('Adicionales incluidos / Included extras', data.extras.map((extra) => `- ${extra}`));
+  if (data.extras.length && (!moneyDetails || moneyDetails.incomplete)) detail('Adicionales incluidos / Included extras', data.extras.map((extra) => `- ${extra}`));
+  if (moneyDetails) detail('Detalle del importe / Price breakdown', reservationMoneyTextLines(moneyDetails));
   for (const condition of voucherConditions) {
     const blockHeight = 8 + (wrap(`. ${condition.es}`, width, 7.5).length + wrap(`. ${condition.en}`, width, 7.5).length) * 3.6;
     ensureSpace(blockHeight);

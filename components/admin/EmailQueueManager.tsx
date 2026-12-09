@@ -55,6 +55,7 @@ function emailTime(job: EmailQueueJob) {
   if (job.status === 'cancelled') return `Cancelado: ${adminDateTimeLabel(job.cancelledAt ?? job.updatedAt)}`;
   if (job.status === 'sending') return 'El envío ya está en curso.';
   if (job.status === 'failed' && job.nextAttemptAt) return `Próximo intento: ${adminDateTimeLabel(job.nextAttemptAt)}`;
+  if (job.status === 'failed') return 'Requiere reintento manual';
   if (job.status === 'pending' && job.nextAttemptAt) {
     return Date.parse(job.nextAttemptAt) > Date.now()
       ? `Programado para ${adminDateTimeLabel(job.nextAttemptAt)}`
@@ -168,6 +169,8 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
   const cancelling = confirmation?.action.action === 'cancel';
   const cancelCount = confirmation?.action.action === 'cancel' ? confirmation.action.jobIds.length : 0;
   const reservation = list?.reservation;
+  const dispatch = list?.dispatch;
+  const dispatchWarning = dispatch && (dispatch.delayed || dispatch.failed || dispatch.indexFallback || !!dispatch.stuckSendingSeen);
 
   return <div className="mx-auto max-w-6xl space-y-5">
     <header className="admin-page-heading flex flex-wrap items-end justify-between gap-3">
@@ -177,6 +180,13 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
     {list && !list.sendingAvailable && <p role="status" className="flex items-center gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
       <AlertCircle size={18} />El envío de correos no está disponible en este momento. Podés gestionar los pendientes.
     </p>}
+    {dispatch && <div role="status" className={`rounded-lg p-3 text-sm ${dispatchWarning ? 'bg-amber-50 text-amber-900' : 'bg-slate-50 text-slate-700'}`}>
+      <p>{dispatch.checkedAt ? `Última ejecución automática: ${adminDateTimeLabel(dispatch.checkedAt)}.` : 'Todavía no hay una ejecución automática registrada.'}</p>
+      {dispatch.failed && <p>La última ejecución no pudo consultar o registrar la cola.</p>}
+      {dispatch.checkedAt && dispatch.delayed && <p>Se detectó una demora de 15 minutos o más.</p>}
+      {dispatch.stuckSendingSeen > 0 && <p>Hay {dispatch.stuckSendingSeen} envíos en curso que requieren verificación.</p>}
+      {dispatch.indexFallback && <p>El despacho está usando una búsqueda alternativa mientras faltan índices.</p>}
+    </div>}
     <nav className="admin-finance-tabs" aria-label="Estados de correo">
       {emailQueueTabs.map((tab) => <button type="button" key={tab.id} aria-current={view === tab.id ? 'page' : undefined}
         onClick={() => { setView(tab.id); setSelection([]); }}>{tab.label}</button>)}
@@ -253,6 +263,14 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
             <div><dt className="text-slate-600">Asunto</dt><dd>{details.subject || 'Sin asunto'}</dd></div>
             {details.reservationCode && <div><dt className="text-slate-600">Reserva</dt><dd>{details.reservationCode}</dd></div>}
           </dl>
+          {details.sentMoneyLines?.length ? (
+            <details className="rounded-lg border border-slate-200 p-3 text-sm">
+              <summary className="cursor-pointer font-medium">Importes comunicados</summary>
+              <ul className="mt-2 space-y-1 [overflow-wrap:anywhere]">
+                {details.sentMoneyLines.map((line, index) => <li key={`${index}-${line}`}>{line}</li>)}
+              </ul>
+            </details>
+          ) : null}
           {details.status === 'failed' && <p className="rounded-lg bg-rose-50 p-3 text-sm text-rose-900">No se pudo enviar el correo. Podés reintentar o cancelar futuros intentos.</p>}
           {details.status === 'cancelled' && <p className="rounded-lg bg-slate-50 p-3 text-sm">{details.cancelledBy ? `Cancelado por ${details.cancelledBy}. El correo no volverá a la cola.` : details.lastError || 'Este envío quedó cancelado.'}</p>}
           <details className="rounded-lg border border-slate-200 p-3 text-sm [overflow-wrap:anywhere]">

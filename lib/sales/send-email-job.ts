@@ -5,7 +5,9 @@ import { currentReservationEmail } from '@/lib/operations/email-content';
 import { prepareReservationOperations } from '@/lib/operations/lifecycle';
 import { getFromEmail, normalizeEmailSender, resend } from '@/lib/resend';
 import { canCancelEmailJob } from './email-jobs';
+import { nextEmailRetryAt } from './email-batch';
 import { finishEmailJob, type QueuedEmailJob } from './email-queue-server';
+import { reservationMoneyTextLines } from './reservation-breakdown';
 import { voucherScheduleFields } from '@/lib/vouchers/schedule';
 
 export type SendEmailJobResult =
@@ -23,7 +25,8 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
     if (!snap.exists) return { status: 'missing' } as const;
     const job = snap.data() as QueuedEmailJob;
     if (!scheduled && job.status === 'sent') return { status: 'sent', providerMessageId: job.providerMessageId ?? null } as const;
-    if (!canCancelEmailJob(job.status) || scheduled && (adminCreationTime(job.nextAttemptAt) ?? 0) > Date.now()) {
+    const due = adminCreationTime(job.nextAttemptAt);
+    if (!canCancelEmailJob(job.status) || scheduled && (due === undefined || due > Date.now())) {
       return { status: 'unavailable', jobStatus: job.status } as const;
     }
     tx.update(ref, { status: 'sending', updatedAt: Timestamp.now() });
@@ -41,6 +44,7 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
   const { job } = claim;
   let providerMessageId: string | null;
   let voucherTiming: ReturnType<typeof voucherScheduleFields> | undefined;
+  let sentMoneyLines: string[] | undefined;
   try {
     let attachments: Array<{ filename: string; content: Buffer }> | undefined;
     if (!job.reservationId && job.type.startsWith('cliente_')) {
@@ -72,6 +76,7 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
       job.html = content.html ?? job.html;
       job.text = content.text ?? job.text;
       attachments = content.attachments;
+      if (content.moneyDetails) sentMoneyLines = reservationMoneyTextLines(content.moneyDetails);
     }
     if (!job.to || !job.subject || !job.html) throw new Error('Falta el destinatario, el asunto o el contenido del correo.');
     const { data, error } = await resend.emails.send({
@@ -88,10 +93,12 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     const attempts = (Number(job.attempts) || 0) + 1;
+    const retryAttempts = (Number(job.retryAttempts ?? job.attempts) || 0) + 1;
     const now = Timestamp.now();
-    const nextAttemptAt = Timestamp.fromMillis(now.toMillis() + Math.min(3600000, 2 ** attempts * 60000));
+    const retryAt = nextEmailRetryAt(retryAttempts, now.toMillis());
+    const nextAttemptAt = retryAt === null ? null : Timestamp.fromMillis(retryAt);
     await finishEmailJob(db, jobId, job, {
-      status: 'failed', attempts, nextAttemptAt, lastError: reason,
+      status: 'failed', attempts, retryAttempts, nextAttemptAt, lastError: reason,
     }, { status: 'failed', now, error: reason }).catch((failure) => console.error('[emails] No se pudo registrar el problema', failure));
     return { ok: false, jobId, error: 'No se pudo enviar el correo. Podés consultar el motivo en el detalle.', status: 502 };
   }
@@ -101,6 +108,7 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
     await finishEmailJob(db, jobId, job, {
       status: 'sent', attempts: (Number(job.attempts) || 0) + 1, sentAt: now, providerMessageId,
       nextAttemptAt: null, lastError: null, ...voucherTiming,
+      ...(sentMoneyLines ? { sentMoneyLines } : {}),
     }, { status: 'sent', now, providerMessageId });
   } catch (error) {
     // The provider already accepted the message. Keep the job claimed instead of retrying delivery.

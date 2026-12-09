@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { normalizeWeTravelEvent } from '../lib/wetravel-events.ts';
 import { verifyWeTravelSignature } from '../lib/wetravel-webhook-signature.ts';
 import { createHmac } from 'node:crypto';
+import { canApplyCheckoutObservation, decideMercadoPagoReconciliation, decideWeTravelReconciliation, mercadoPagoEvidence } from '../lib/sales/payment-reconciliation.ts';
 
 test('verifica Svix raw body, timestamp, ID y secreto sin aceptar firmas antiguas', () => {
   const key = Buffer.from('only-a-test-secret-with-32-bytes!!');
@@ -71,4 +72,43 @@ test('normaliza estados fallidos, pendientes y reembolsos', () => {
   assert.equal(normalizeWeTravelEvent({ type: 'payment.updated', status: 'pending' }).status, 'pending');
   assert.equal(normalizeWeTravelEvent({ type: 'payment.updated', status: 'declined' }).status, 'failed');
   assert.equal(normalizeWeTravelEvent({ type: 'payment.updated', status: 'refunded' }).status, 'refunded');
+});
+
+test('Mercado Pago solo concilia un pago aprobado que coincide con el checkout', () => {
+  const checkout = { externalReference: 'checkout-test', amountTotal: 12_450, currency: 'ars', status: 'pending', mercadoPagoPaymentId: '1' };
+  const payment = mercadoPagoEvidence({ id: 1, external_reference: 'checkout-test', transaction_amount: 124.50, currency_id: 'ARS', status: 'approved' });
+  assert.equal(decideMercadoPagoReconciliation(checkout, [payment], false).action, 'apply');
+  assert.deepEqual(decideMercadoPagoReconciliation(checkout, [{ ...payment, status: 'in_process' }], false), { action: 'skip' });
+  for (const [field, value, reason] of [
+    ['reference', 'other', 'reference'], ['amount', 12_449, 'amount'], ['currency', 'USD', 'currency'],
+    ['id', '2', 'differentPayment'], ['refunded', 50, 'reversal'],
+  ]) {
+    const modified = { ...payment, [field]: value };
+    assert.deepEqual(decideMercadoPagoReconciliation(checkout, [modified], false), { action: 'review', reason, payment: modified });
+  }
+  assert.deepEqual(decideMercadoPagoReconciliation(checkout, [payment, { ...payment, id: '2' }], false), { action: 'review', reason: 'multiple', payment });
+  assert.equal(decideMercadoPagoReconciliation({ ...checkout, status: 'completed' }, [payment], false).action, 'skip');
+});
+
+test('WeeTravel usa dinero acreditado de la API de reservas, separado de precio, efectivo y pagos pendientes', () => {
+  const checkout = { wetravelPaymentLinkId: 'link-1', externalReference: 'checkout-test', amountTotal: 12_450, currency: 'ARS', status: 'redirected' };
+  const order = { id: 'order-1', trip_uuid: 'link-1', currency: 'ARS', paid_amount: 12_450,
+    total_amount: 12_450, total_due_amount: 0, active_participants_count: 2 };
+  assert.equal(decideWeTravelReconciliation(checkout, [], false).action, 'skip');
+  assert.equal(decideWeTravelReconciliation(checkout, [{ ...order, paid_amount: 0, pending_amount: 12_450 }], false).action, 'skip');
+  assert.equal(decideWeTravelReconciliation(checkout, [{ ...order, paid_amount: 0, cash_amount: 12_450 }], false).action, 'skip');
+  assert.equal(decideWeTravelReconciliation(checkout, [order], false).action, 'apply');
+  assert.equal(decideWeTravelReconciliation(checkout, [{ ...order, trip_uuid: 'other' }], false).action, 'review');
+  assert.equal(decideWeTravelReconciliation(checkout, [{ ...order, refunded_amount: 50 }], false).action, 'review');
+  assert.equal(decideWeTravelReconciliation(checkout, [order, { ...order, id: 'order-2' }], false).action, 'review');
+  assert.equal(decideWeTravelReconciliation({ ...checkout, status: 'completed' }, [order], false).action, 'skip');
+});
+
+test('una observación antigua no vuelve a abrir un checkout completado o en revisión', () => {
+  for (const status of ['completed', 'paid', 'needs_review']) {
+    assert.equal(canApplyCheckoutObservation(status, 'paid'), false);
+    assert.equal(canApplyCheckoutObservation(status, 'failed'), false);
+  }
+  assert.equal(canApplyCheckoutObservation('pending', 'paid'), true);
+  assert.equal(canApplyCheckoutObservation('failed', 'paid'), true);
 });

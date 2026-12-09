@@ -326,6 +326,7 @@
     "officialChannelsNotice": "{siteName} never requests payments outside official channels. If in doubt, contact us by WhatsApp or email.",
     "officialContact": "Official contact",
     "dateToCoordinate": "Date to be coordinated",
+    "amountToConfirm": "Amount to be confirmed",
     "recent": "Recent",
     "searchDestinationOrExcursion": "Destination or excursion",
     "clearSearch": "Clear",

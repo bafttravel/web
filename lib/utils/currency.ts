@@ -32,3 +32,7 @@ export function formatPriceWithSymbol(precio: number, moneda: 'USD' | 'ARS' | 'E
   return `${symbol}${precio.toLocaleString('es-AR')}`;
 }
 
+export function fractionDigitsForCents(amount: number): Intl.NumberFormatOptions {
+  return { minimumFractionDigits: amount % 100 === 0 ? 0 : 2, maximumFractionDigits: 2 };
+}
+

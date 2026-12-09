@@ -7,6 +7,7 @@ import { requireAdminToken } from '@/lib/adminAuth';
 import { adminDb } from '@/lib/firebaseAdmin';
 import { isResendConfigured } from '@/lib/resend';
 import { canCancelEmailJob } from '@/lib/sales/email-jobs';
+import { EMAIL_DISPATCH_ALERT_MS, emailDispatchHealthJob } from '@/lib/sales/email-batch';
 import { cancelQueuedEmails, retryFailedEmail } from '@/lib/sales/email-queue-server';
 import { sendEmailJobNow } from '@/lib/sales/send-email-job';
 
@@ -21,7 +22,7 @@ const actionSchema = z.discriminatedUnion('action', [
 const pageSize = 30;
 const jobFields = [
   'status', 'type', 'subject', 'to', 'reservationId', 'nextAttemptAt', 'sentAt', 'cancelledAt',
-  'updatedAt', 'createdAt', 'cancelledBy', 'attempts', 'lastError', 'providerMessageId',
+  'updatedAt', 'createdAt', 'cancelledBy', 'attempts', 'lastError', 'providerMessageId', 'sentMoneyLines',
 ];
 
 function isoDate(value: unknown) {
@@ -71,6 +72,7 @@ function readJob(doc: DocumentSnapshot, reservationCodes: ReadonlyMap<string, st
     updatedAt: isoDate(data.updatedAt), createdAt: isoDate(data.createdAt), sentAt: isoDate(data.sentAt),
     nextAttemptAt: isoDate(data.nextAttemptAt), cancelledAt: isoDate(data.cancelledAt),
     cancelledBy: text(data.cancelledBy), lastError: text(data.lastError), providerMessageId: text(data.providerMessageId),
+    sentMoneyLines: Array.isArray(data.sentMoneyLines) ? data.sentMoneyLines.filter((line: unknown): line is string => typeof line === 'string') : undefined,
     attempts: Number(data.attempts) || 0,
   };
 }
@@ -127,14 +129,22 @@ export async function GET(request: Request) {
     }
     const cursor = cursorMatch ? await jobs.doc(cursorMatch[2]).get() : null;
     if (cursor && !cursor.exists) return NextResponse.json({ error: 'La lista cambió. Actualizala para continuar.' }, { status: 409 });
-    const [{ docs, nextCursor }, reservationJobs] = await Promise.all([
+    const [{ docs, nextCursor }, reservationJobs, health] = await Promise.all([
       emailPage(scope, view, cursor, cursorMatch?.[1] === 'id', !!(reservation || emailAddress)),
       reservation ? scope.select('status').get() : null,
+      !reservationId && !search ? db.collection('systemJobs').doc(emailDispatchHealthJob).get() : null,
     ]);
     const codes = await reservationCodes(db, docs, reservation);
     const info: DocumentData | undefined = reservation?.data();
     return privateJson({
       jobs: docs.map((doc) => readJob(doc, codes)), nextCursor, sendingAvailable,
+      ...(health && { dispatch: {
+        checkedAt: isoDate(health.get('checkedAt')),
+        delayed: Date.now() - (adminCreationTime(health.get('checkedAt')) ?? 0) >= EMAIL_DISPATCH_ALERT_MS || health.get('overdue') === true,
+        failed: health.get('success') === false,
+        indexFallback: health.get('indexFallback') === true,
+        stuckSendingSeen: Number(health.get('stuckSendingSeen')) || 0,
+      } }),
       reservation: reservation ? {
         id: reservation.id, code: codes.get(reservation.id) || search,
         excursion: String(info?.packageTitle ?? info?.experienceTitle ?? 'Reserva'),

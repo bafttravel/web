@@ -2,6 +2,7 @@ import { CONTACT_INFO, RESERVATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
 import { reservationStatusLabels, type ReservationBusinessStatus } from '../reservas/business-status.ts';
 import { reservationMessageHtml, reservationMessageText, reservationSummary, type ReservationMessage } from './reservation-message.ts';
 import { buildVoucherEmail } from './voucher-reminder.ts';
+import { reservationMoneyTextLines, type ReservationMoneyDetails } from '../sales/reservation-breakdown.ts';
 
 type ReservaEmailData = {
   pickupAddress?: string;
@@ -15,6 +16,7 @@ type ReservaEmailData = {
   seatsLabel?: string;
   amountFormatted: string;
   paymentLabel?: string;
+  moneyDetails?: ReservationMoneyDetails | null;
   baseSubtotalLabel?: string;
   extrasItems?: Array<{ label: string; amountFormatted: string }>;
   reservationCode?: string;
@@ -47,7 +49,7 @@ function customerMessage(data: ReservaEmailData): ReservationMessage {
       ...(data.peopleLabel ? [`Pasajeros: ${data.peopleLabel}`] : []),
       ...(code ? [`Reserva: ${code}`] : []),
       ...(data.seatsLabel ? [`Butacas: ${data.seatsLabel}`] : []),
-      ...priceBreakdown(data),
+      ...(data.moneyDetails ? ['', 'Detalle del importe:', ...reservationMoneyTextLines(data.moneyDetails)] : priceBreakdown(data)),
     ],
     outro: status === 'cancelled' ? undefined : [
       awaitingPayment ? 'Aguardamos comprobante para emitir el voucher' : '¡Ya está todo listo! 🙌',

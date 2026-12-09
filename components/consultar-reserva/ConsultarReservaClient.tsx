@@ -10,6 +10,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { CONTACT_INFO, SITE_NAME } from '@/lib/constants';
 import { formatReservationExtras } from '@/lib/reservas/customer-extras';
+import type { ReservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
+import { fractionDigitsForCents } from '@/lib/utils/currency';
 
 type PublicReservation = {
   code: string;
@@ -32,6 +34,7 @@ type PublicReservation = {
   selectedSeats: string[] | null;
   selectedExtras: Array<{ code: string; label: string; amount: number; scope?: string | null; perPerson?: boolean | null }>;
   amountTotal: number;
+  moneyDetails?: ReservationMoneyDetails | null;
   currency: string;
   customerMasked: { name: string; email: string };
   orderId: string | null;
@@ -40,10 +43,11 @@ type PublicReservation = {
 
 function formatCurrency(amount: number, currency: string) {
   const value = (amount || 0) / 100;
+  const digits = fractionDigitsForCents(amount || 0);
   const c = String(currency || 'ARS').toUpperCase();
-  if (c === 'ARS') return `$${value.toLocaleString('es-AR')}`;
-  if (c === 'BRL') return `R$ ${value.toLocaleString('pt-BR')}`;
-  return `${value.toFixed(2)} ${c}`;
+  if (c === 'ARS') return `$${value.toLocaleString('es-AR', digits)}`;
+  if (c === 'BRL') return `R$ ${value.toLocaleString('pt-BR', digits)}`;
+  return `${value.toLocaleString('es-AR', digits)} ${c}`;
 }
 
 function formatDateLabel(date: string, locale: string, fallback: string) {
@@ -224,19 +228,33 @@ export default function ConsultarReservaClient({ initialCode }: { initialCode: s
                     <div className="mt-1 break-words font-semibold text-gray-900">{reservation.selectedSeats?.join(', ')}</div>
                   </div>
                 )}
-                <div>
+                <div className={reservation.moneyDetails ? 'md:col-span-2' : undefined}>
                   <div className="text-xs uppercase tracking-wide text-gray-500">{t('payment')}</div>
                   <div className="mt-1 font-semibold text-gray-900">{reservation.paymentStatusLabel || reservation.paymentStatus}</div>
-                  <div className="text-xs text-gray-600">{formatCurrency(reservation.amountTotal, reservation.currency)}</div>
+                  {reservation.moneyDetails ? (
+                    <dl className="mt-2 divide-y divide-gray-200">
+                      {reservation.moneyDetails.rows.map(({ label, value, emphasis }, index) => (
+                        <div key={`${label}-${index}`} className={`flex flex-wrap justify-between gap-x-3 gap-y-0.5 py-1.5 ${emphasis ? 'font-semibold text-gray-900' : ''}`}>
+                          <dt>{label}</dt><dd className="tabular-nums">{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : (
+                    <div className="text-xs text-gray-600">
+                      {reservation.moneyDetails === null ? t('amountToConfirm') : formatCurrency(reservation.amountTotal, reservation.currency)}
+                    </div>
+                  )}
                 </div>
-                <div>
-                  <div className="text-xs uppercase tracking-wide text-gray-500">{t('extras')}</div>
-                  {extras.length ? (
-                    <ul className="mt-1 space-y-1 break-words font-semibold text-gray-900">
-                      {extras.map((extra, index) => <li key={`${index}-${extra}`}>{extra}</li>)}
-                    </ul>
-                  ) : <div className="mt-1 font-semibold text-gray-900">{t('withoutExtras')}</div>}
-                </div>
+                {(!reservation.moneyDetails || reservation.moneyDetails.incomplete) && (
+                  <div>
+                    <div className="text-xs uppercase tracking-wide text-gray-500">{t('extras')}</div>
+                    {extras.length ? (
+                      <ul className="mt-1 space-y-1 break-words font-semibold text-gray-900">
+                        {extras.map((extra, index) => <li key={`${index}-${extra}`}>{extra}</li>)}
+                      </ul>
+                    ) : <div className="mt-1 font-semibold text-gray-900">{t('withoutExtras')}</div>}
+                  </div>
+                )}
                 <div>
                   <div className="text-xs uppercase tracking-wide text-gray-500">{t('sale')}</div>
                   <div className="mt-1 font-semibold text-gray-900">{reservation.commercialStatusLabel || reservation.status}</div>

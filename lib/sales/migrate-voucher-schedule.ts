@@ -1,6 +1,7 @@
 import { FieldPath, Timestamp, type Firestore } from 'firebase-admin/firestore';
 import { calculateVoucherReminderSchedule, voucherScheduleFields } from '../vouchers/schedule.ts';
 import { emailReservationRef, updateReservationEmailDelivery, type QueuedEmailJob } from './email-queue-server.ts';
+import { MAX_EMAIL_RETRY_ATTEMPTS } from './email-batch.ts';
 
 /** Reschedule jobs from before the 08:00 rule, including ones still waiting for their old due date. */
 export async function migrateVoucherSchedule(db: Firestore) {
@@ -15,7 +16,8 @@ export async function migrateVoucherSchedule(db: Firestore) {
     const page = await tx.get(typeof cursor === 'string' ? queue.startAfter(cursor) : queue);
     const candidates = page.docs.flatMap((doc) => {
       const job = doc.data() as QueuedEmailJob;
-      if (!['cliente_voucher_48hs', 'cliente_confirmacion'].includes(job.type) || job.scheduledReminderAtMs != null) return [];
+      if (!['cliente_voucher_48hs', 'cliente_confirmacion'].includes(job.type) || job.scheduledReminderAtMs != null ||
+          (job.retryAttempts ?? 0) >= MAX_EMAIL_RETRY_ATTEMPTS) return [];
       const ref = emailReservationRef(db, job);
       return ref ? [{ doc, job, ref }] : [];
     });

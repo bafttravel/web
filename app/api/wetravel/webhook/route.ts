@@ -5,7 +5,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { db } from '@/lib/firebase';
 import { adminDb } from '@/lib/firebaseAdmin';
 import { normalizeWeTravelEvent } from '@/lib/wetravel-events';
-import { finalizeWeTravelPaidCheckout, releaseWeTravelHold } from '@/lib/wetravel-finalize';
+import { finalizeWeTravelPaidCheckout, flagWeTravelProcessingError, releaseWeTravelHold, updateWeTravelPending } from '@/lib/wetravel-finalize';
 
 export const runtime = 'nodejs';
 
@@ -73,18 +73,21 @@ export async function POST(request: Request) {
       return NextResponse.json({ received: true, processed: true, intentId, status: 'failed' });
     }
     if (event.status === 'pending') {
-      await updateDoc(doc(db, 'checkoutIntents', intentId), { status: 'pending', wetravelStatus: 'pending', updatedAt: Timestamp.now() });
+      await updateWeTravelPending(intentId);
       await updateDoc(eventRef, { processingStatus: 'processed', processingResult: 'pending', processedAt: Timestamp.now(), intentId });
       return NextResponse.json({ received: true, processed: true, intentId, status: 'pending' });
     }
     if (event.status === 'refunded' || event.status === 'disputed') {
-      const reservationId = String(intentData.reservationId || '').trim();
-      if (reservationId) {
-        if (!adminDb) throw new Error('Firebase Admin no está configurado');
-        const reservationRef = adminDb.collection('reservas').doc(reservationId);
-        await adminDb.runTransaction(async (tx) => {
-          const reservation = await tx.get(reservationRef);
-          if (!reservation.exists) return;
+      if (!adminDb) throw new Error('Firebase Admin no está configurado');
+      const admin = adminDb;
+      await admin.runTransaction(async (tx) => {
+        const intentRef = admin.collection('checkoutIntents').doc(intentId);
+        const current = (await tx.get(intentRef)).data();
+        if (current?.provider !== 'wetravel' || current.wetravelStatus === event.status) return;
+        const reservationId = String(current.reservationId || '').trim();
+        const reservationRef = reservationId ? admin.collection('reservas').doc(reservationId) : null;
+        const reservation = reservationRef ? await tx.get(reservationRef) : null;
+        if (reservationRef && reservation?.exists) {
           const payments = await tx.get(reservationRef.collection('payments').where('method', '==', 'wetravel'));
           const status = event.status === 'refunded' || reservation.data()?.status === 'cancelled' ? 'cancelled' : 'pending';
           const now = new Date();
@@ -97,9 +100,9 @@ export async function POST(request: Request) {
             status, wetravelStatus: event.status, updatedAt: now, financeVersion: FieldValue.increment(1),
             statusHistory: FieldValue.arrayUnion({ status, actor: 'system', note: `WeTravel informó ${event.status}.`, createdAt: now }),
           });
-        });
-      }
-      await updateDoc(doc(db, 'checkoutIntents', intentId), { status: 'needs_review', wetravelStatus: event.status, updatedAt: Timestamp.now() });
+        }
+        tx.update(intentRef, { status: 'needs_review', wetravelStatus: event.status, updatedAt: new Date() });
+      });
       await updateDoc(eventRef, { processingStatus: 'processed', processingResult: event.status, processedAt: Timestamp.now(), intentId });
       return NextResponse.json({ received: true, processed: true, intentId, status: event.status });
     }
@@ -108,7 +111,7 @@ export async function POST(request: Request) {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     await updateDoc(eventRef, { processingStatus: 'failed', processingMessage: message.slice(0, 500), intentId, updatedAt: Timestamp.now() });
-    await updateDoc(doc(db, 'checkoutIntents', intentId), { status: 'needs_review', wetravelStatus: 'processing_error', wetravelProcessingError: message.slice(0, 500), updatedAt: Timestamp.now() }).catch(() => {});
+    await flagWeTravelProcessingError(intentId, message).catch(() => {});
     return NextResponse.json({ error: 'No se pudo procesar el evento WeeTravel.', intentId }, { status: 500 });
   }
 }

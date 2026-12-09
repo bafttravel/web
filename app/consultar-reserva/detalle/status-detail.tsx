@@ -8,12 +8,15 @@ import { SiWhatsapp } from 'react-icons/si';
 import { RESERVATIONS_EMAIL, SOCIAL_MEDIA } from '@/lib/constants';
 import type { ReservationBusinessStatus } from '@/lib/reservas/business-status';
 import type { ReservationPassengerSummary } from '@/lib/reservas/passengers';
+import type { ReservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
+import { fractionDigitsForCents } from '@/lib/utils/currency';
 import styles from './status-detail.module.css';
 
 type Detail = {
   code: string; status: ReservationBusinessStatus; title: string; customerName?: string; dateFormatted?: string; departureTime: string;
   pickup: string; pickupTime: string; people: number | null; seats: string[]; extras: string[]; paymentMethods?: string[];
   passengers?: ReservationPassengerSummary[];
+  moneyDetails?: ReservationMoneyDetails | null;
   total: number; paid: number; balance: number; currency: string; voucherAvailable: boolean; complimentary?: boolean;
 };
 
@@ -124,7 +127,7 @@ export default function ReservationStatusDetail() {
   }
 
   const money = (amount: number) => reservation && /^[A-Z]{3}$/i.test(reservation.currency)
-    ? new Intl.NumberFormat('es-AR', { style: 'currency', currency: reservation.currency }).format(amount / 100)
+    ? (amount / 100).toLocaleString('es-AR', { style: 'currency', currency: reservation.currency, ...fractionDigitsForCents(amount) })
     : 'A confirmar';
   const loading = !reservation && !error;
   const badge = reservation && statusBadges[reservation.status];
@@ -191,7 +194,7 @@ export default function ReservationStatusDetail() {
                       <ul role="list" className={styles.tags}>{reservation.seats.map((seat, index) => <li key={`${seat}-${index}`}>{seat}</li>)}</ul>
                     </DetailItem>
                   )}
-                  {reservation.extras.length > 0 && (
+                  {reservation.extras.length > 0 && (!reservation.moneyDetails || reservation.moneyDetails.incomplete) && (
                     <DetailItem label="Adicionales incluidos">
                       <ul role="list" className={styles.extras}>
                         {reservation.extras.map((extra, index) => <li key={`${extra}-${index}`}>{extra}</li>)}
@@ -221,16 +224,26 @@ export default function ReservationStatusDetail() {
                       <ul role="list" className={styles.tags}>{reservation.paymentMethods.map((method) => <li key={method}>{method}</li>)}</ul>
                     </DetailItem>
                   ) : null}
-                  <DetailItem label="Total">{money(reservation.total)}</DetailItem>
-                  <DetailItem label="Abonado">{money(reservation.paid)}</DetailItem>
-                  {reservation.balance !== 0 && (
-                    <div className={styles.balance} data-pending={reservation.balance > 0}>
-                      <dt>{reservation.balance < 0 ? 'Saldo a favor' : 'Saldo pendiente'}</dt>
-                      <dd>{money(Math.abs(reservation.balance))}</dd>
-                    </div>
+                  {reservation.moneyDetails === null ? <DetailItem label="Importe">A confirmar</DetailItem> : reservation.moneyDetails ? reservation.moneyDetails.rows.map(({ label, value, emphasis }, index) => {
+                    if (emphasis === 'paymentState') return null;
+                    if (emphasis === 'due' || emphasis === 'credit') return (
+                      <div key={`${label}-${index}`} className={styles.balance} data-pending={emphasis === 'due'}><dt>{label}</dt><dd>{value}</dd></div>
+                    );
+                    return <DetailItem key={`${label}-${index}`} label={label}>{emphasis === 'total' ? <strong>{value}</strong> : value}</DetailItem>;
+                  }) : (
+                    <>
+                      <DetailItem label="Total">{money(reservation.total)}</DetailItem>
+                      <DetailItem label="Abonado">{money(reservation.paid)}</DetailItem>
+                      {reservation.balance !== 0 && (
+                        <div className={styles.balance} data-pending={reservation.balance > 0}>
+                          <dt>{reservation.balance < 0 ? 'Saldo a favor' : 'Saldo pendiente'}</dt>
+                          <dd>{money(Math.abs(reservation.balance))}</dd>
+                        </div>
+                      )}
+                    </>
                   )}
                 </dl>
-                {reservation.balance === 0 && (
+                {reservation.balance === 0 && reservation.moneyDetails !== null && (
                   <p className={styles.paymentState} data-confirmed={paymentConfirmed}>{paymentState}</p>
                 )}
                 {reservation.voucherAvailable && (

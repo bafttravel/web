@@ -5,6 +5,8 @@ import { reservationBusinessStatus, reservationStatusLabels } from '@/lib/reserv
 import { reservationPassengerSummaries } from '@/lib/reservas/passengers';
 import { isShortReservationStatusToken, matchesReservationRecipient, readReservationStatusToken, readShortReservationStatusToken } from '@/lib/reservas/status-link';
 import { computeVentaFinance } from '@/lib/sales/finance';
+import { reservationBreakdown, reservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
+import { reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
 import { buildReservationVoucher } from '@/lib/vouchers/server';
 import { reservationCustomerName, voucherData, type VoucherSource } from '@/lib/vouchers/model';
 
@@ -35,8 +37,9 @@ export async function POST(request: Request) {
       return unavailable(404);
     }
 
-    const payments = await snapshot.ref.collection('payments').get();
+    const payments = await reservationPaymentsAt(snapshot);
     const finance = computeVentaFinance(reservation as Parameters<typeof computeVentaFinance>[0], payments.docs.map((doc) => doc.data()) as Parameters<typeof computeVentaFinance>[1]);
+    const moneyDetails = reservationMoneyDetails(reservationBreakdown(reservation, finance));
     const status = reservationBusinessStatus({ status: reservation.status, complimentary: reservation.complimentary }, finance);
     const op = reservation.operations;
     const voucherSource: VoucherSource = {
@@ -53,7 +56,7 @@ export async function POST(request: Request) {
     const voucherAvailable = status === 'completed';
     if (body.voucher === true) {
       if (!voucherAvailable) return unavailable(404);
-      const voucher = await buildReservationVoucher(voucherSource);
+      const voucher = await buildReservationVoucher(voucherSource, moneyDetails);
       return new Response(new Uint8Array(voucher.bytes), { headers: {
         ...headers, 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${voucher.filename}"`,
       } });
@@ -76,6 +79,7 @@ export async function POST(request: Request) {
         seats: display.seats,
         extras: display.extras,
         paymentMethods: [...new Set(finance.accreditedPaymentMethods.map(paymentMethodLabel))],
+        moneyDetails,
         total: finance.billedTotal,
         paid: Math.max(0, finance.totalPaid),
         balance: finance.balance,

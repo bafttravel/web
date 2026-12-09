@@ -50,6 +50,16 @@ La confirmación y el voucher se envían en correos separados. El voucher se pro
 
 El aviso de venta al vendedor usa un ID de trabajo estable por reserva. Los envíos incorporan clave de idempotencia de Resend. Los callbacks de MP/WeTravel y la cola preparan los avisos sin reemplazar los avisos existentes a cliente/administrador. Requiere Resend y el cron existente funcionando; poner un trabajo en cola no acredita entrega.
 
+El cron de correos procesa hasta tres tandas por ejecución y reserva parte de cada tanda para vouchers de salidas dentro de 24 horas. Los correos fallidos pasan a revisión manual después de seis intentos fallidos. GitHub Actions avisa si falta el índice de despacho y registra un error si detecta correos listos o en envío desde hace 15 minutos. **Correos** muestra también la última ejecución y avisa cuando no hay una reciente. Si un trabajo queda en `sending`, verificar el historial de Resend antes de reencolarlo: el proveedor puede haber aceptado el mensaje aunque Firestore no haya registrado el resultado.
+
+## Ventas y conciliación
+
+Ventas pagina en el servidor. Código de reserva usa búsqueda exacta; nombres, emails y demás coincidencias parciales se revisan en tramos acotados. **Siguiente** sigue buscando si un tramo no tiene coincidencias. El resumen diario considera reservas activas con salida hoy en horario argentino, toma el total vigente de cada reserva y lo muestra por moneda.
+
+El workflow `cron-wetravel-reconcile.yml` consulta Mercado Pago y WeeTravel cada diez minutos. Recorre los checkouts abiertos y revisa cobros completados en una lista separada. Recupera pagos aprobados con referencia, importe y moneda coincidentes; discrepancias, devoluciones y disputas detectadas por la consulta periódica aparecen en **Ventas → Conciliación de pagos** para revisión. **Marcar revisado** conserva el registro y no modifica importes. Los webhooks siguen procesando las notificaciones de cada pasarela.
+
+Antes de activar el workflow en un entorno, crear los índices de `firestore.indexes.json` sin reemplazar los índices existentes, verificar que `paymentReconciliationReviews` y `systemJobs` no sean accesibles públicamente y confirmar `APP_URL`, `CRON_SECRET` y las credenciales de las pasarelas. Con `PAYMENT_RECONCILIATION_OBSERVE_ONLY=1`, el cron verifica y registra diferencias sin aplicar pagos. Comparar los resultados de prueba antes de habilitar la aplicación automática; medir con GitHub Actions la demora de los vouchers antes de fijar un SLA de entrega.
+
 ## Registros históricos de caja
 
 Los cierres y movimientos históricos no se borran ni se alteran. Pagos ya no permite consultar ni crear cierres, y las fechas que tengan un cierre antiguo no bloquean el registro de nuevos movimientos.

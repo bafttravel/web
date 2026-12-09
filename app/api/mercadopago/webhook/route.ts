@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { compareGatewayPayment, completedCheckoutStatuses, mercadoPagoEvidence, pendingCheckoutStatuses } from '@/lib/sales/payment-reconciliation';
 import { getPayment, isPaymentApproved, isPaymentRejected, mapPaymentStatusToReservationStatus } from '@/lib/mercadopago';
 import { getFromEmail, isResendConfigured, resend } from '@/lib/resend';
 import { getPaqueteById } from '@/lib/paquetes';
@@ -34,7 +35,6 @@ import {
   query,
   runTransaction,
   setDoc,
-  updateDoc,
   where,
 } from 'firebase/firestore';
 
@@ -235,6 +235,8 @@ async function recordMPNotification(params: {
 
 export async function POST(request: Request) {
   try {
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    const reconciliation = Boolean(cronSecret && request.headers.get('authorization') === `Bearer ${cronSecret}`);
     const url = new URL(request.url);
     const body = await request.json().catch(() => null);
     const notification = buildNotificationFromRequest({ body, searchParams: url.searchParams });
@@ -263,7 +265,7 @@ export async function POST(request: Request) {
     let paymentInfo: any;
     
     try {
-      paymentInfo = await getPayment(String(paymentId));
+      paymentInfo = await getPayment(String(paymentId), reconciliation ? 8_000 : undefined);
     } catch (error) {
       console.error('[mercadopago-webhook] Error obteniendo pago:', error);
       await recordMPNotification({
@@ -346,6 +348,29 @@ export async function POST(request: Request) {
       return NextResponse.json({ received: true });
     }
 
+    const observed = mercadoPagoEvidence(paymentInfo);
+    const issue = isApproved ? compareGatewayPayment(intentData, observed) : null;
+    if (issue || (intentData.provider && intentData.provider !== 'mercadopago') ||
+        reconciliation && (request.headers.get('x-checkout-intent') !== intentId || !isApproved || observed.refunded)) {
+      await recordMPNotification({ notificationId, type: notification.type, action: notification.action,
+        paymentId: String(paymentId), externalReference, status: 'ignored', reason: issue ?? 'unverified_payment' });
+      return NextResponse.json({ received: true, processed: false, reason: issue ?? 'unverified_payment' }, { status: 409 });
+    }
+    const intentRef = doc(db, 'checkoutIntents', intentId);
+    const intentUpdate = (pending: boolean) => ({
+      status: isApproved ? 'completed' : pending ? 'pending' : 'failed',
+      mercadoPagoPaymentId: String(paymentId), mercadoPagoStatus: paymentStatus, updatedAt: Timestamp.now(),
+    });
+    const canApplyPayment = (current: Record<string, unknown> | undefined) => {
+      if (!current || isApproved && compareGatewayPayment(current, observed)) return false;
+      const completed = completedCheckoutStatuses.includes(String(current.status));
+      if (completed && (String(current.mercadoPagoPaymentId ?? '') !== String(paymentId) ||
+        ['pending', 'in_process', 'rejected', 'cancelled'].includes(String(paymentStatus)))) return false;
+      if (!reconciliation) return true;
+      return pendingCheckoutStatuses.includes(String(current.status)) &&
+        (!current.mercadoPagoPaymentId || String(current.mercadoPagoPaymentId) === String(paymentId));
+    };
+
     const cartId = orderData?.cartId ?? intentData.cartId;
     const cartItems = Array.isArray(orderData?.items) ? orderData.items : (Array.isArray(intentData.items) ? intentData.items : null);
     const orderId = orderData?.id ? String(orderData.id) : '';
@@ -412,7 +437,7 @@ export async function POST(request: Request) {
           const cartProcessed = Array.isArray(cartDupSnap.data()?.processedPaymentIds)
             ? cartDupSnap.data().processedPaymentIds.map(String)
             : [];
-          if (cartProcessed.includes(String(paymentId))) {
+          if (cartProcessed.includes(String(paymentId)) && (!isApproved || cartDupSnap.data()?.status === 'paid')) {
             await recordMPNotification({
               notificationId,
               type: notification.type,
@@ -485,7 +510,9 @@ export async function POST(request: Request) {
       }
 
       try {
-        await runTransaction(db, async (tx) => {
+        const applied = await runTransaction(db, async (tx) => {
+          const currentIntent = (await tx.get(intentRef)).data();
+          if (!canApplyPayment(currentIntent)) return false;
           const pendingWrites: Array<() => void> = [];
           const queueUpdate = (ref: any, data: any) => {
             pendingWrites.push(() => tx.update(ref, data));
@@ -503,7 +530,7 @@ export async function POST(request: Request) {
             if (!orderSnap.exists()) return;
             order = orderSnap.data();
             const processed = Array.isArray(order.processedPaymentIds) ? order.processedPaymentIds.map(String) : [];
-            if (processed.includes(String(paymentId))) {
+            if (processed.includes(String(paymentId)) && (!isApproved || order.status === 'paid')) {
               return;
             }
             const alreadyPaid = String(order.status ?? '') === 'paid';
@@ -1249,16 +1276,10 @@ export async function POST(request: Request) {
             }
           }
           flushWrites();
+          tx.update(intentRef, intentUpdate(isPixPending));
+          return true;
         });
-
-        if (intentId) {
-          await updateDoc(doc(db, 'checkoutIntents', intentId), {
-            status: isApproved ? 'completed' : (isPixPending ? 'pending' : 'failed'),
-            mercadoPagoPaymentId: String(paymentId),
-            mercadoPagoStatus: paymentStatus,
-            updatedAt: Timestamp.now(),
-          }).catch(() => {});
-        }
+        if (!applied) return NextResponse.json({ received: true, processed: false });
 
         await recordMPNotification({
           notificationId,
@@ -1400,6 +1421,8 @@ export async function POST(request: Request) {
         // ============================================
         // FASE 1: TODAS LAS LECTURAS
         // ============================================
+        const currentIntent = (await tx.get(intentRef)).data();
+        if (!canApplyPayment(currentIntent) || reconciliation && !customerEmail) return null;
         const reservaSnap = await tx.get(reservaRef);
         const emailClienteConfirmSnap = await tx.get(emailClienteConfirmRef);
         const emailClienteVoucherSnap = await tx.get(emailClienteVoucherRef);
@@ -1707,6 +1730,7 @@ export async function POST(request: Request) {
           });
         }
 
+        tx.update(intentRef, intentUpdate(isPixPending));
         return {
           hadReserva: reservaSnap.exists(),
           hadEmailCliente: emailClienteConfirmSnap.exists(),
@@ -1714,6 +1738,7 @@ export async function POST(request: Request) {
         };
       });
 
+      if (!txResult) return NextResponse.json({ received: true, processed: false });
       console.log('[mercadopago-webhook] Reserva procesada', {
         reservationId,
         paymentId,
@@ -1722,16 +1747,6 @@ export async function POST(request: Request) {
         createdNew: !txResult.hadReserva,
       });
       if (isApproved) await import('@/lib/operations/lifecycle').then(({ prepareReservationOperations }) => prepareReservationOperations(reservationId)).catch((error) => console.error('[operaciones]', error));
-
-      // Actualizar checkout intent
-      if (intentId) {
-        await updateDoc(doc(db, 'checkoutIntents', intentId), {
-          status: isApproved ? 'completed' : (isPixPending ? 'pending' : 'failed'),
-          mercadoPagoPaymentId: String(paymentId),
-          mercadoPagoStatus: paymentStatus,
-          updatedAt: Timestamp.now(),
-        });
-      }
 
       await recordMPNotification({
         notificationId,

@@ -18,6 +18,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { applyPhonePrefix, getCountryDialCode } from '@/lib/countries';
 import { buildLeadTimeMessage, getMinLeadHours, isDateBookable } from '@/lib/packages/booking-rules';
 import type { PeopleBreakdown } from '@/lib/packages/people-categories';
+import { fractionDigitsForCents } from '@/lib/utils/currency';
 import { useTranslations } from 'next-intl';
 import WeTravelPaymentModal from './WeTravelPaymentModal';
 import { parseWeTravelTrackingSession, type WeTravelTrackingSession } from '@/lib/wetravel-tracking';
@@ -111,14 +112,11 @@ function countPhoneDigits(value: string) {
   return String(value ?? '').replace(/\D+/g, '').length;
 }
 
-function formatMoney(amount: number, currency: string) {
+function formatMoney(amountInCents: number, currency: string) {
   const normalized = (currency || 'ars').toUpperCase();
   const locale = normalized === 'USD' ? 'en-US' : normalized === 'BRL' ? 'pt-BR' : 'es-AR';
   const symbol = normalized === 'USD' ? 'US$' : normalized === 'BRL' ? 'R$' : '$';
-  return `${symbol} ${new Intl.NumberFormat(locale, {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount)}`;
+  return `${symbol} ${(amountInCents / 100).toLocaleString(locale, fractionDigitsForCents(amountInCents))}`;
 }
 
 export default function CheckoutClient({ experience, date, people, pax, pricing, initialError, selectedAddons }: CheckoutClientProps) {
@@ -869,7 +867,7 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
                         Subtotal · {travelerCount} {travelerCount === 1 ? 'pasajero' : 'pasajeros'}
                       </span>
                       <span className="font-semibold tabular-nums text-[#12325D]">
-                        {formatMoney(baseSubtotalAmount / 100, currency)}
+                        {formatMoney(baseSubtotalAmount, currency)}
                       </span>
                     </div>
 
@@ -882,7 +880,7 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
                               <span className="truncate">{item.label}</span>
                             </span>
                             <span className="shrink-0 font-semibold tabular-nums text-[#12325D]">
-                              {formatMoney((item.amount / 100) * travelerCount, currency)}
+                              {formatMoney(item.amount * travelerCount, currency)}
                             </span>
                           </div>
                         ))}
@@ -896,7 +894,7 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
                       <div className="text-right">
                         <div className="flex items-baseline justify-end gap-1.5">
                           <span className="text-[26px] font-black tabular-nums tracking-[-0.02em] text-[#0B2240]">
-                            {formatMoney(total / 100, currency)}
+                            {formatMoney(total, currency)}
                           </span>
                           <span className="text-xs font-bold uppercase text-[#7C95AE]">{currency}</span>
                         </div>
@@ -908,7 +906,7 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
                   <div className="mt-4 flex items-baseline justify-between gap-3">
                     <span className="text-sm font-bold text-[#0B2240]">Total</span>
                     <span className="text-[26px] font-black tabular-nums tracking-[-0.02em] text-[#0B2240]">
-                      {formatMoney(total / 100, currency)}
+                      {formatMoney(total, currency)}
                     </span>
                   </div>
                 )}

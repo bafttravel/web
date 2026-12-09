@@ -23,6 +23,17 @@ test('administrative writes reject unauthenticated requests before executing mut
   expect([401, 403, 500]).toContain(response.status());
 });
 
+test('Ventas, conciliación y despacho requieren autenticación', async ({ request }) => {
+  for (const path of ['/api/admin/ventas?limit=10', '/api/admin/ventas?summary=1', '/api/admin/ventas/conciliacion']) {
+    expect((await request.get(path)).status()).toBe(401);
+  }
+  expect((await request.patch('/api/admin/ventas/conciliacion', { data: {} })).status()).toBe(401);
+  for (const gateway of ['mercadopago', 'wetravel']) {
+    expect((await request.post(`/api/cron/${gateway}-reconcile`, { data: {} })).status()).toBe(401);
+  }
+  expect((await request.get('/api/cron/email')).status()).toBe(401);
+});
+
 test('reservation attachments reject unauthenticated multipart uploads', async ({ request }) => {
   const response = await request.post('/api/admin/reservas/test/adjuntos', {
     multipart: { file: { name: 'test.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7') } },

@@ -5,12 +5,20 @@ export type VentaFinanceMovementType = 'payment' | 'extra' | 'discount' | 'refun
 
 export type VentaFinanceStatus = 'settled' | 'partial' | 'pending' | 'overpaid';
 
+export type VentaFinancePriceMovement = {
+  kind: 'extra' | 'discount' | 'adjustment';
+  amount: number;
+};
+
 export type VentaFinance = {
   currency: string;
   baseTotal: number;
   adjustments: number;
   billedTotal: number;
+  grossPaid: number;
+  refunded: number;
   totalPaid: number;
+  priceMovements: VentaFinancePriceMovement[];
   accreditedPaymentMethods: string[];
   pendingAmount: number;
   balance: number;
@@ -61,9 +69,11 @@ export function computeVentaFinance(
   const baseTotal = Math.max(0, Number((reserva as { amountTotal?: unknown }).amountTotal ?? 0) || 0);
 
   let adjustments = 0;
-  let totalPaid = 0;
+  let grossPaid = 0;
+  let refunded = 0;
   let pendingAmount = 0;
   const accreditedPaymentMethods = new Set<string>();
+  const priceMovements: VentaFinancePriceMovement[] = [];
 
   for (const payment of payments) {
     const amount = Math.max(0, Number((payment as { amount?: unknown }).amount ?? 0) || 0);
@@ -76,7 +86,7 @@ export function computeVentaFinance(
 
     if (movementType === 'payment') {
       if (isPaidStatus(status)) {
-        totalPaid += amount;
+        grossPaid += amount;
         if (method) accreditedPaymentMethods.add(method);
       } else if (isPendingStatus(status)) {
         // MP pendiente: no suma a cobrado.
@@ -88,7 +98,7 @@ export function computeVentaFinance(
         // Compatibilidad: documentos viejos sin estado explícito.
         if (method === 'mercadopago') pendingAmount += amount;
         else {
-          totalPaid += amount;
+          grossPaid += amount;
           if (method) accreditedPaymentMethods.add(method);
         }
       } else {
@@ -96,11 +106,15 @@ export function computeVentaFinance(
         continue;
       }
     } else if (movementType === 'refund') {
-      if (REFUND_OK_STATUSES.has(status) || status === 'recorded') totalPaid -= amount;
+      if (REFUND_OK_STATUSES.has(status) || status === 'recorded') refunded += amount;
     } else if (movementType === 'extra' || movementType === 'adjustment') {
-      if (!(payment as { includedInTotal?: boolean }).includedInTotal) adjustments += amount;
+      if (!payment.includedInTotal) {
+        adjustments += amount;
+        priceMovements.push({ kind: movementType, amount });
+      }
     } else if (movementType === 'discount') {
       adjustments -= amount;
+      priceMovements.push({ kind: 'discount', amount: -amount });
     }
   }
 
@@ -119,12 +133,13 @@ export function computeVentaFinance(
   let paidViaReservaFallback = false;
   const explicitPaymentTracking = (reserva as { paymentTrackingVersion?: unknown }).paymentTrackingVersion === 1;
   if (!explicitPaymentTracking && payments.length === 0 && baseTotal > 0 && hasReservaPaidSignal && knownCurrency) {
-    totalPaid = baseTotal;
+    grossPaid = baseTotal;
     paidViaReservaFallback = true;
     if (hasGatewayProof) accreditedPaymentMethods.add('mercadopago');
     else if (wtStatus === 'paid') accreditedPaymentMethods.add('wetravel');
   }
 
+  const totalPaid = grossPaid - refunded;
   const balance = billedTotal - totalPaid;
 
   let status: VentaFinanceStatus = 'pending';
@@ -137,7 +152,10 @@ export function computeVentaFinance(
     baseTotal,
     adjustments,
     billedTotal,
+    grossPaid,
+    refunded,
     totalPaid,
+    priceMovements,
     accreditedPaymentMethods: [...accreditedPaymentMethods],
     pendingAmount,
     balance,

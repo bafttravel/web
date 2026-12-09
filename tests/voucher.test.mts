@@ -9,6 +9,10 @@ import { renderVoucherPdf } from '../lib/vouchers/pdf.ts';
 import { buildReservationVoucher } from '../lib/vouchers/server.ts';
 import { buildVoucherReminder } from '../lib/vouchers/delivery.ts';
 import { buildVoucherEmail } from '../lib/emails/voucher-reminder.ts';
+import { nextEmailRetryAt, pickReadyEmails } from '../lib/sales/email-batch.ts';
+import { computeVentaFinance } from '../lib/sales/finance.ts';
+import { reservationBreakdown, reservationMoneyDetails, reservationMoneyTextLines } from '../lib/sales/reservation-breakdown.ts';
+import { reservationWhatsAppUrl } from '../lib/reservas/whatsapp-message.ts';
 import { calculateVoucherReminderSchedule, decideVoucherDelivery, sentVoucherMatchesDate, voucherScheduleFields } from '../lib/vouchers/schedule.ts';
 import { migrateVoucherSchedule } from '../lib/sales/migrate-voucher-schedule.ts';
 
@@ -129,8 +133,80 @@ test('all reminder send paths forward generated attachments and ADMIN downloads 
   assert.match(readFileSync('app/api/admin/emails/route.ts', 'utf8'), /sendEmailJobNow\(/);
   assert.match(readFileSync('lib/operations/email-content.ts', 'utf8'), /buildVoucherReminder\(r,/);
   assert.match(readFileSync('app/api/admin/reservas/[id]/voucher/route.ts', 'utf8'), /guardAdmin\(request\)/);
-  assert.match(readFileSync('app/api/admin/reservas/[id]/voucher/route.ts', 'utf8'), /buildReservationVoucher\(snap.data\(\)!\)/);
+  assert.match(readFileSync('app/api/admin/reservas/[id]/voucher/route.ts', 'utf8'), /buildReservationVoucher\(reservation, reservationMoneyDetails\(reservationBreakdown\(reservation, finance\)\)\)/);
   assert.doesNotMatch(readFileSync('components/admin/ReservationOperationsPanel.tsx', 'utf8'), /import\('jspdf'\)/);
+});
+
+test('la tanda prioriza salidas próximas sin postergar confirmaciones antiguas ni duplicar trabajos', () => {
+  const ready = [{ id: 'confirmation1', due: 1, departure: null }, { id: 'confirmation2', due: 2, departure: null }];
+  const urgent = [{ id: 'voucherLate', due: 5, departure: 900 }, { id: 'voucherSoon', due: 4, departure: 300 },
+    { id: 'voucherNext', due: 3, departure: 600 }];
+  assert.deepEqual(pickReadyEmails([...ready, urgent[1]], urgent, 4).map(({ id }) => id),
+    ['voucherSoon', 'voucherNext', 'confirmation1', 'confirmation2']);
+  assert.deepEqual(pickReadyEmails([], urgent, 3).map(({ id }) => id), ['voucherSoon', 'voucherNext', 'voucherLate']);
+  assert.equal(nextEmailRetryAt(1, 1_000), 121_000);
+  assert.equal(nextEmailRetryAt(6, 1_000), null);
+});
+
+test('the web, WhatsApp, email and voucher use the same verified reservation breakdown', async () => {
+  const reservation = {
+    ...source, status: 'reserved', paymentTrackingVersion: 1, currency: 'ARS',
+    amountTotal: 12_500_000, baseSubtotalAmount: 10_000_000, extrasTotalAmount: 2_500_000,
+    selectedExtras: [
+      { label: 'Navegación', scope: 'per_person', amount: 1_000_000 },
+      { label: 'Traslado', scope: 'per_booking', amount: 500_000 },
+    ],
+  };
+  const move = (movementType: string, amount: number, status = 'recorded') =>
+    ({ method: 'mercadopago', currency: 'ARS', status, movementType, amount });
+  const movements = [
+    { ...move('extra', 500_000), includedInTotal: true },
+    move('discount', 1_500_000), move('discount', 100_000, 'voided'),
+    move('payment', 4_500_000, 'approved'), move('refund', 500_000, 'refunded'), move('payment', 1_000_050, 'pending'),
+  ];
+  const finance = computeVentaFinance(reservation, movements);
+  const breakdown = reservationBreakdown(reservation, finance);
+  assert.ok(breakdown);
+  assert.equal(breakdown.incomplete, false);
+  assert.equal(breakdown.priceLines.reduce((sum, line) => sum + line.amount, 0), 11_000_000);
+  assert.equal(breakdown.paid, 4_000_000);
+  assert.equal(breakdown.balance, 7_000_000);
+  assert.equal(breakdown.pending, 1_000_050);
+  const details = reservationMoneyDetails(breakdown);
+  assert.ok(details);
+  const lines = reservationMoneyTextLines(details);
+  assert.ok(lines.includes('Navegación (por pasajero) · 2 × ARS 10.000: ARS 20.000'));
+  assert.ok(lines.includes('Saldo pendiente: ARS 70.000'));
+  assert.ok(lines.includes('Pago en proceso: ARS 10.000,50'));
+  assert.ok(lines.every((line) => !/,00(?:\D|$)/.test(line)));
+  const whatsapp = new URL(reservationWhatsAppUrl(reservation, 'https://example.test', [], null, details)).searchParams.get('text');
+  const reminder = await buildVoucherReminder(reservation, { name: 'BAFT', email: '', whatsapp: '' }, undefined, undefined, details);
+  const pdf = streams(reminder.attachments[0].content).replace(/\\([()])/g, '$1');
+  for (const line of lines) {
+    assert.ok(whatsapp?.includes(line), line);
+    assert.ok(reminder.text.includes(line), line);
+    assert.ok(pdf.includes(line), line);
+  }
+
+  const legacy = {
+    status: 'reserved', paymentMethod: 'wetravel', wetravelStatus: 'paid', paidAt: {},
+    currency: 'USD', amountTotal: 50_000, people: 3, selectedExtras: [{ label: 'Equipo', amount: 5000, scope: 'per_person' }],
+  };
+  const legacyBreakdown = reservationBreakdown(legacy, computeVentaFinance(legacy, []));
+  assert.ok(legacyBreakdown?.incomplete);
+  assert.deepEqual(legacyBreakdown.priceLines, [{ label: 'Importe registrado', amount: 50_000 }]);
+  assert.equal(legacyBreakdown.paid, 50_000);
+
+  const deposit = {
+    status: 'reserved', currency: 'USD', amountTotal: 20_000, baseSubtotalAmount: 20_000,
+    pricingMode: 'percent', depositPercentAdults: 50, peopleAdults: 2, peopleMinors: 0,
+  };
+  const depositBreakdown = reservationBreakdown(deposit, computeVentaFinance(deposit, [
+    { movementType: 'discount', status: 'recorded', amount: 25_000, currency: 'USD', method: 'admin' },
+  ]));
+  assert.ok(depositBreakdown?.incomplete);
+  assert.equal(depositBreakdown.priceLines[0].label, 'Seña pactada');
+  assert.equal(depositBreakdown.priceLines.reduce((sum, line) => sum + line.amount, 0), 0);
 });
 
 test('reminder attachment and exported voucher contain the same PDF data, refreshed at delivery', async () => {

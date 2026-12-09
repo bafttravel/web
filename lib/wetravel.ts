@@ -21,6 +21,7 @@ export async function getWeTravelAccessToken() {
     method: 'POST',
     headers: { Authorization: `Bearer ${partnerApiKey}`, 'Content-Type': 'application/json' },
     cache: 'no-store',
+    signal: AbortSignal.timeout(8_000),
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(`WeTravel no pudo emitir un access token (${response.status}).`);
@@ -70,15 +71,29 @@ export async function createWeTravelPaymentLink(input: {
   return { url: String(url), id: String(resource.id || resource.uuid || ''), raw: payload };
 }
 
-export async function getWeTravelPaymentLink(paymentLinkId: string) {
-  const accessToken = await getWeTravelAccessToken();
-  const response = await fetch(
-    `${WETRAVEL_API_URL.replace(/\/$/, '')}/payment_links/${encodeURIComponent(paymentLinkId)}`,
-    { headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store' }
-  );
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(`WeTravel no pudo consultar el payment link (${response.status}).`);
+/** Bookings remain on API v2 even for Payment Links created through v3. */
+export async function getWeTravelCheckoutBookings(linkId: string) {
+  const token = await getWeTravelAccessToken();
+  const url = new URL(`/v2/bookings/trips/${encodeURIComponent(linkId)}/bookings`, WETRAVEL_API_URL);
+  const read = async (endpoint: URL) => {
+    const response = await fetch(endpoint, {
+      headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: AbortSignal.timeout(8_000),
+    });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`WeTravel no pudo consultar las reservas (${response.status}).`);
+    return response.json();
+  };
+  const summary = await read(url);
+  if (!summary) return null;
+  if (!Array.isArray(summary.data) || typeof summary.pagination?.has_next !== 'boolean') {
+    throw new Error('WeTravel devolvió un listado de reservas no verificable.');
   }
-  return payload?.data && typeof payload.data === 'object' ? payload.data : payload;
+  if (summary.pagination.has_next || summary.data.length > 1) return { multiple: true } as const;
+  const buyerId = summary.data[0]?.buyer_id;
+  if (!summary.data.length) return { multiple: false, orders: [], buyer: null } as const;
+  if (!/^\d+$/.test(String(buyerId ?? ''))) throw new Error('WeTravel no identificó al comprador.');
+  url.pathname += `/${encodeURIComponent(buyerId)}`;
+  const detail = await read(url);
+  if (!detail || !Array.isArray(detail.orders)) throw new Error('WeTravel no devolvió los pedidos del comprador.');
+  return { multiple: false, orders: detail.orders, buyer: detail.buyer ?? summary.data[0].buyer ?? null } as const;
 }

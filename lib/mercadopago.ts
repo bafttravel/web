@@ -85,23 +85,25 @@ export async function createPreference(params: {
 }
 
 // Obtener información de un pago
-export async function getPayment(paymentId: string) {
+export async function getPayment(paymentId: string, timeoutMs?: number) {
   const client = getMercadoPagoClient();
   const payment = new Payment(client);
   
-  const result = await payment.get({ id: paymentId });
+  const result = await payment.get({ id: paymentId, ...(timeoutMs ? { requestOptions: { timeout: timeoutMs } } : {}) });
   return result;
 }
 
 // Buscar pagos por external_reference
-export async function searchPayments(externalReference: string) {
+export async function searchPayments(externalReference: string, options?: { limit: number; timeoutMs: number }) {
   const client = getMercadoPagoClient();
   const payment = new Payment(client);
   
   const result = await payment.search({
     options: {
       external_reference: externalReference,
-    }
+      ...(options ? { limit: options.limit } : {}),
+    },
+    ...(options ? { requestOptions: { timeout: options.timeoutMs } } : {}),
   });
   
   return result;
