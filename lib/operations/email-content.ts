@@ -7,7 +7,7 @@ import { decideVoucherDelivery } from '@/lib/vouchers/schedule';
 import { reservationStatusUrl } from '@/lib/reservas/status-link';
 import { computeVentaFinance, financeStatusLabel } from '@/lib/sales/finance';
 import { reservationBreakdown, reservationMoneyDetails, type ReservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
-import { reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
+import { legacyBaseUnitAmountAt, reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
 import { fractionDigitsForCents } from '@/lib/utils/currency';
 import { reservationBusinessStatus, reservationServiceExecuted, reservationStatusLabels } from '@/lib/reservas/business-status';
 
@@ -52,14 +52,14 @@ export async function currentReservationEmail(reservationId: string, type: strin
   }
   const code = String(r.reservationCode ?? '');
   const display = voucherData(r);
-  const payments = await reservationPaymentsAt(snap);
+  const [payments, legacyBaseUnitAmount] = await Promise.all([reservationPaymentsAt(snap), legacyBaseUnitAmountAt(snap)]);
   const finance = computeVentaFinance(r as Parameters<typeof computeVentaFinance>[0], payments.docs.map((doc) => doc.data()) as Parameters<typeof computeVentaFinance>[1]);
   const status = reservationBusinessStatus({ status: r.status, complimentary: r.complimentary }, finance);
   if (voucher && status !== 'completed') return { suppressed: true };
   const lookupUrl = reservationStatusUrl(reservationId, customerEmail, r.statusLinkVersion, issueAtMs);
   const paid = Math.max(0, finance.totalPaid);
   const amountFormatted = `${(paid / 100).toLocaleString('es-AR', fractionDigitsForCents(paid))} ${String(r.currency ?? '').toUpperCase()}`.trim();
-  const moneyDetails = reservationMoneyDetails(reservationBreakdown(r, finance));
+  const moneyDetails = reservationMoneyDetails(reservationBreakdown({ ...r, legacyBaseUnitAmount }, finance));
   const paymentLabel = r.complimentary && finance.billedTotal === 0 ? 'Cortesía' : moneyDetails ? financeStatusLabel(finance) : 'Importe a confirmar';
   if (voucher) {
     return {

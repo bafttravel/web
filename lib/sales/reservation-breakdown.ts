@@ -9,6 +9,9 @@ type PriceSource = {
   people?: unknown;
   peopleAdults?: unknown;
   peopleMinors?: unknown;
+  unitAmountAdults?: unknown;
+  unitAmountMinors?: unknown;
+  legacyBaseUnitAmount?: number | null;
   pricingMode?: unknown;
   depositPercentAdults?: unknown;
   depositPercentMinors?: unknown;
@@ -21,9 +24,12 @@ type PriceLine = {
   amount: number;
   quantity?: number;
   unitAmount?: number;
+  baseUnits?: BaseUnit[];
 };
 
-export type ReservationMoneyRow = { label: string; value: string; emphasis?: 'total' | 'due' | 'credit' | 'paymentState' };
+type BaseUnit = { label: string; unitAmount: number };
+
+export type ReservationMoneyRow = { label: string; value: string; details?: string[]; emphasis?: 'total' | 'due' | 'credit' | 'paymentState' };
 export type ReservationMoneyDetails = {
   incomplete: boolean;
   rows: ReservationMoneyRow[];
@@ -44,6 +50,47 @@ type ReservationBreakdown = {
 
 const cents = (value: unknown): number | null =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+
+function bookedBaseUnits(source: PriceSource, base: number): BaseUnit[] {
+  const people = cents(source.people);
+  if (!people) return [];
+  const unitFromBase = cents(base / people);
+  const byPassenger = (unitAmount: number): BaseUnit[] =>
+    [{ label: `${people} ${people === 1 ? 'pasajero' : 'pasajeros'}`, unitAmount }];
+  const adults = cents(source.peopleAdults);
+  const minors = cents(source.peopleMinors);
+  const adultRate = cents(source.unitAmountAdults);
+  const minorRate = cents(source.unitAmountMinors);
+
+  if (adults === null && minors === null) {
+    if (unitFromBase === null) return [];
+    const fixedAndMatches = source.pricingMode === 'fixed' &&
+      [adultRate, minorRate].every((rate) => rate === null || rate === unitFromBase);
+    const commonRateMatches = adultRate === unitFromBase && minorRate === unitFromBase;
+    return people === 1 || fixedAndMatches || commonRateMatches || source.legacyBaseUnitAmount === unitFromBase
+      ? byPassenger(unitFromBase) : [];
+  }
+
+  const adultCount = adults ?? people - (minors ?? 0);
+  const minorCount = minors ?? people - adultCount;
+  if (adultCount < 0 || minorCount < 0 || adultCount + minorCount !== people) return [];
+  const legacyRateMatches = unitFromBase !== null && source.legacyBaseUnitAmount === unitFromBase;
+  const useUniformRate = !adultCount || !minorCount || source.pricingMode === 'fixed' || legacyRateMatches;
+  const activeGroups = [
+    { count: adultCount, singular: 'adulto', plural: 'adultos', rate: adultRate },
+    { count: minorCount, singular: 'menor', plural: 'menores', rate: minorRate },
+  ].filter(({ count }) => count > 0);
+  const units: BaseUnit[] = [];
+  let total = 0;
+  for (const { count, singular, plural, rate } of activeGroups) {
+    const unitAmount = rate ?? (useUniformRate ? unitFromBase : null);
+    if (unitAmount === null) return [];
+    total += count * unitAmount;
+    units.push({ label: `${count} ${count === 1 ? singular : plural}`, unitAmount });
+  }
+  if (total !== base) return [];
+  return unitFromBase !== null && units.every(({ unitAmount }) => unitAmount === unitFromBase) ? byPassenger(unitFromBase) : units;
+}
 
 function bookedExtraLine(value: unknown, people: number): PriceLine | null {
   if (!value || typeof value !== 'object') return null;
@@ -86,7 +133,8 @@ export function reservationBreakdown(source: PriceSource, finance: VentaFinance)
     (source.peopleAdults === 0 || isDeposit(source.depositPercentAdults)) &&
     (source.peopleMinors === 0 || isDeposit(source.depositPercentMinors));
   const priceLines: PriceLine[] = complete
-    ? [{ label: baseIsDeposit ? 'Seña pactada' : 'Importe base de la reserva', amount: inferredBase }, ...extras]
+    ? [{ label: baseIsDeposit ? 'Seña pactada' : 'Importe base de la reserva', amount: inferredBase,
+        ...(baseIsDeposit ? {} : { baseUnits: bookedBaseUnits(source, inferredBase) }) }, ...extras]
     : [{ label: 'Importe registrado', amount: storedTotal }];
 
   const movementLabels = { extra: 'Adicional', discount: 'Descuento', adjustment: 'Recargo' };
@@ -117,9 +165,10 @@ export function reservationMoneyDetails(
   if (!breakdown) return null;
   const { currency, priceLines, total, grossPaid, refunded, paid, pending, balance, incomplete, complimentary } = breakdown;
   const money = (amount: number) => formatReservationAmount(amount, currency, currencyDisplay);
-  const rows: ReservationMoneyRow[] = priceLines.map(({ label, amount, quantity, unitAmount }) => ({
+  const rows: ReservationMoneyRow[] = priceLines.map(({ label, amount, quantity, unitAmount, baseUnits }) => ({
     label: quantity !== undefined && unitAmount !== undefined ? `${label} · ${quantity} × ${money(unitAmount)}` : label,
     value: money(amount),
+    ...(baseUnits?.length ? { details: baseUnits.map(({ label, unitAmount }) => `${label} × ${money(unitAmount)}`) } : {}),
   }));
   rows.push({ label: 'Total', value: money(total), emphasis: 'total' });
   if (refunded > 0) {
@@ -135,5 +184,5 @@ export function reservationMoneyDetails(
 }
 
 export function reservationMoneyTextLines(details: ReservationMoneyDetails): string[] {
-  return details.rows.map(({ label, value }) => `${label}: ${value}`);
+  return details.rows.map(({ label, value, details }) => `${label}${details?.length ? ` (${details.join(' + ')})` : ''}: ${value}`);
 }

@@ -45,9 +45,12 @@ export function ReservationMoneyTable({ rows, label }: { rows: ReservationMoneyR
   return (
     <table className={styles.moneyTable} aria-label={label}>
       <tbody>
-        {rows.map(({ label, value, emphasis }, index) => (
+        {rows.map(({ label, value, emphasis, details }, index) => (
           <tr key={`${label}-${index}`} data-emphasis={emphasis}>
-            <th scope="row">{label}</th>
+            <th scope="row">
+              {label}
+              {details?.map((detail) => <span key={detail} className={styles.moneyDetail}>{detail}</span>)}
+            </th>
             <td>{value}</td>
           </tr>
         ))}

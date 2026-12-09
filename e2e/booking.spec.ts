@@ -131,7 +131,7 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   passengers = [{ name: 'Julia de Prueba', category: 'adult' }, { name: 'Tomás de Prueba', category: 'minor' }];
   moneyDetails = {
     incomplete: false, rows: [
-      { label: 'Importe base de la reserva', value: '$ 80' },
+      { label: 'Importe base de la reserva', value: '$ 80', details: ['2 adultos × $ 30', '1 menor × $ 20'] },
       { label: 'Navegación (por pasajero) · 3 × $ 10', value: '$ 30' },
       { label: 'Lunch (por reserva)', value: '$ 10' },
       { label: 'Descuento', value: '-$ 20' },
@@ -149,6 +149,10 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   await expect(departure.getByText('Horario de encuentro').locator('..')).toContainText('08:30');
   await expect(page.getByText('Pasajeros', { exact: true }).locator('..')).toContainText('3');
   await expect(page.getByText('Butacas', { exact: true }).locator('..').getByRole('listitem')).toHaveText(seats);
+  const baseRow = moneyTable.getByRole('row', { name: /Importe base de la reserva/ });
+  await expect(baseRow.getByRole('rowheader').getByText('2 adultos × $ 30', { exact: true })).toBeVisible();
+  await expect(baseRow.getByRole('rowheader').getByText('1 menor × $ 20', { exact: true })).toBeVisible();
+  await expect(baseRow.getByRole('cell')).toHaveText('$ 80');
   const extraRow = moneyTable.getByRole('row', { name: /Navegación/ });
   await expect(extraRow.getByRole('rowheader')).toHaveText('Navegación (por pasajero) · 3 × $ 10');
   await expect(extraRow.getByRole('cell')).toHaveText('$ 30');
@@ -197,7 +201,10 @@ test('la consulta desde WhatsApp muestra los adicionales y los horarios guardado
         { label: 'Navegación', scope: 'per_person' }, { label: 'Lunch', scope: 'per_booking' }, { label: 'Guía' },
       ],
       customerMasked: { name: 'P***', email: 'p***@example.test' }, amountTotal: 10000, currency: 'ARS',
-      moneyDetails: { incomplete: true, rows: [{ label: 'Importe registrado', value: '$ 100' }, { label: 'Saldo pendiente', value: '$ 40,50', emphasis: 'due' }] },
+      moneyDetails: { incomplete: true, rows: [
+        { label: 'Importe base de la reserva', value: '$ 100', details: ['2 pasajeros × $ 50'] },
+        { label: 'Saldo pendiente', value: '$ 40,50', emphasis: 'due' },
+      ] },
     } } });
   });
   await page.goto('/es/consultar-reserva?code=BAFT-001');
@@ -212,7 +219,9 @@ test('la consulta desde WhatsApp muestra los adicionales y los horarios guardado
   await expect(departureFacts.getByText('Horario de encuentro', { exact: true }).locator('..')).toContainText('08:30');
   await expect(departureFacts.getByText('Punto de encuentro', { exact: true }).locator('..')).toContainText('Hotel de prueba');
   await expect(page.getByText('A1, A2', { exact: true })).toBeVisible();
-  await expect(page.getByRole('table', { name: 'Desglose de pago' }).getByRole('row', { name: 'Saldo pendiente $ 40,50' })).toBeVisible();
+  const moneyTable = page.getByRole('table', { name: 'Desglose de pago' });
+  await expect(moneyTable.getByRole('rowheader', { name: /Importe base de la reserva/ })).toContainText('2 pasajeros × $ 50');
+  await expect(moneyTable.getByRole('row', { name: 'Saldo pendiente $ 40,50' })).toBeVisible();
 });
 
 test('el detalle privado rechaza solicitudes sin enlace', async ({ request }) => {

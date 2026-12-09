@@ -1500,6 +1500,8 @@ export async function POST(request: Request) {
             people,
             peopleAdults: typeof intentData.peopleAdults === 'number' ? intentData.peopleAdults : null,
             peopleMinors: typeof intentData.peopleMinors === 'number' ? intentData.peopleMinors : null,
+            unitAmountAdults: typeof intentData.unitAmountAdults === 'number' ? intentData.unitAmountAdults : null,
+            unitAmountMinors: typeof intentData.unitAmountMinors === 'number' ? intentData.unitAmountMinors : null,
             selectedExtras: Array.isArray((intentData as any).selectedExtras) ? (intentData as any).selectedExtras : null,
             baseSubtotalAmount:
               typeof (intentData as any).baseSubtotalAmount === 'number'

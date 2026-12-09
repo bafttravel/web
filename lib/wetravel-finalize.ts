@@ -163,6 +163,8 @@ export async function finalizeWeTravelPaidCheckout(input: {
       ...(timeZone ? { timeZone } : {}),
       peopleAdults: typeof intentData.peopleAdults === 'number' ? intentData.peopleAdults : null,
       peopleMinors: typeof intentData.peopleMinors === 'number' ? intentData.peopleMinors : null,
+      unitAmountAdults: typeof intentData.unitAmountAdults === 'number' ? intentData.unitAmountAdults : null,
+      unitAmountMinors: typeof intentData.unitAmountMinors === 'number' ? intentData.unitAmountMinors : null,
       selectedExtras,
       baseSubtotalAmount: typeof intentData.baseSubtotalAmount === 'number' ? intentData.baseSubtotalAmount : null,
       extrasTotalAmount: typeof intentData.extrasTotalAmount === 'number' ? intentData.extrasTotalAmount : null,

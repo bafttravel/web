@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { guardAdmin } from '@/lib/vendor-admin';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { reservationBreakdown, reservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
-import { reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
+import { legacyBaseUnitAmountAt, reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
 import { buildReservationVoucher } from '@/lib/vouchers/server';
 
 export const runtime = 'nodejs';
@@ -14,9 +14,10 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const snap = await guard.db.collection('reservas').doc(id).get();
     if (!snap.exists) return NextResponse.json({ error: 'Reserva inexistente' }, { status: 404 });
     const reservation = snap.data()!;
-    const payments = await reservationPaymentsAt(snap);
+    const [payments, legacyBaseUnitAmount] = await Promise.all([reservationPaymentsAt(snap), legacyBaseUnitAmountAt(snap)]);
     const finance = computeVentaFinance(reservation as Parameters<typeof computeVentaFinance>[0], payments.docs.map((doc) => doc.data()) as Parameters<typeof computeVentaFinance>[1]);
-    const voucher = await buildReservationVoucher(reservation, reservationMoneyDetails(reservationBreakdown(reservation, finance)));
+    const breakdown = reservationBreakdown({ ...reservation, legacyBaseUnitAmount }, finance);
+    const voucher = await buildReservationVoucher(reservation, reservationMoneyDetails(breakdown));
     return new Response(Buffer.from(voucher.bytes), { headers: {
       'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${voucher.filename}"`,
       'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',

@@ -6,7 +6,7 @@ import { reservationPassengerSummaries } from '@/lib/reservas/passengers';
 import { isShortReservationStatusToken, matchesReservationRecipient, readReservationStatusToken, readShortReservationStatusToken } from '@/lib/reservas/status-link';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { reservationBreakdown, reservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
-import { reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
+import { legacyBaseUnitAmountAt, reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
 import { buildReservationVoucher } from '@/lib/vouchers/server';
 import { reservationCustomerName, voucherData, type VoucherSource } from '@/lib/vouchers/model';
 
@@ -37,9 +37,9 @@ export async function POST(request: Request) {
       return unavailable(404);
     }
 
-    const payments = await reservationPaymentsAt(snapshot);
+    const [payments, legacyBaseUnitAmount] = await Promise.all([reservationPaymentsAt(snapshot), legacyBaseUnitAmountAt(snapshot)]);
     const finance = computeVentaFinance(reservation as Parameters<typeof computeVentaFinance>[0], payments.docs.map((doc) => doc.data()) as Parameters<typeof computeVentaFinance>[1]);
-    const breakdown = reservationBreakdown(reservation, finance);
+    const breakdown = reservationBreakdown({ ...reservation, legacyBaseUnitAmount }, finance);
     const status = reservationBusinessStatus({ status: reservation.status, complimentary: reservation.complimentary }, finance);
     const op = reservation.operations;
     const voucherSource: VoucherSource = {

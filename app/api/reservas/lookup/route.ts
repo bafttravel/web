@@ -5,7 +5,7 @@ import { normalizeDigits, normalizeEmail } from '@/lib/reservas/code';
 import { buildVentaStatuses } from '@/lib/sales/status';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { reservationBreakdown, reservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
-import { reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
+import { legacyBaseUnitAmountAt, reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
 import { reservationBusinessStatus, reservationStatusLabels } from '@/lib/reservas/business-status';
 import { voucherData } from '@/lib/vouchers/model';
 
@@ -135,7 +135,7 @@ export async function POST(request: Request) {
   const display = voucherData(reserva);
   const currency = String(reserva.currency ?? 'ARS').toUpperCase();
   const ventaStatuses = buildVentaStatuses(reserva as any);
-  const payments = await reservationPaymentsAt(snapshot);
+  const [payments, legacyBaseUnitAmount] = await Promise.all([reservationPaymentsAt(snapshot), legacyBaseUnitAmountAt(snapshot)]);
   const finance = computeVentaFinance(reserva as Parameters<typeof computeVentaFinance>[0], payments.docs.map((doc) => doc.data()) as Parameters<typeof computeVentaFinance>[1]);
   const status = reservationBusinessStatus({ status: reserva.status, complimentary: reserva.complimentary }, finance);
   const statusLabel = reservationStatusLabels[status];
@@ -172,7 +172,7 @@ export async function POST(request: Request) {
           }))
         : [],
       amountTotal: finance.billedTotal,
-      moneyDetails: reservationMoneyDetails(reservationBreakdown(reserva, finance), 'symbol'),
+      moneyDetails: reservationMoneyDetails(reservationBreakdown({ ...reserva, legacyBaseUnitAmount }, finance), 'symbol'),
       currency,
       customerMasked: {
         name: maskName(String(reserva.customerName ?? '')),

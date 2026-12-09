@@ -66,6 +66,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.moneyDetail {
+  display: block;
+  margin-top: 3px;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .moneyTable tr:last-child > * { border-bottom: 0; }
 .moneyTable tr[data-emphasis='total'] > * { color: inherit; font-weight: 750; }
 .moneyTable tr[data-emphasis='paymentState'] td { white-space: normal; }

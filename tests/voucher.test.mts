@@ -133,7 +133,7 @@ test('all reminder send paths forward generated attachments and ADMIN downloads 
   assert.match(readFileSync('app/api/admin/emails/route.ts', 'utf8'), /sendEmailJobNow\(/);
   assert.match(readFileSync('lib/operations/email-content.ts', 'utf8'), /buildVoucherReminder\(r,/);
   assert.match(readFileSync('app/api/admin/reservas/[id]/voucher/route.ts', 'utf8'), /guardAdmin\(request\)/);
-  assert.match(readFileSync('app/api/admin/reservas/[id]/voucher/route.ts', 'utf8'), /buildReservationVoucher\(reservation, reservationMoneyDetails\(reservationBreakdown\(reservation, finance\)\)\)/);
+  assert.match(readFileSync('app/api/admin/reservas/[id]/voucher/route.ts', 'utf8'), /buildReservationVoucher\(reservation, reservationMoneyDetails\(breakdown\)\)/);
   assert.doesNotMatch(readFileSync('components/admin/ReservationOperationsPanel.tsx', 'utf8'), /import\('jspdf'\)/);
 });
 
@@ -152,6 +152,7 @@ test('the web, WhatsApp, email and voucher use the same verified reservation bre
   const reservation = {
     ...source, status: 'reserved', paymentTrackingVersion: 1, currency: 'ARS',
     amountTotal: 12_500_000, baseSubtotalAmount: 10_000_000, extrasTotalAmount: 2_500_000,
+    peopleAdults: 2, peopleMinors: 0, unitAmountAdults: 5_000_000,
     selectedExtras: [
       { label: 'Navegación', scope: 'per_person', amount: 1_000_000 },
       { label: 'Traslado', scope: 'per_booking', amount: 500_000 },
@@ -182,6 +183,9 @@ test('the web, WhatsApp, email and voucher use the same verified reservation bre
   const webDetails = reservationMoneyDetails(breakdown, 'symbol');
   assert.ok(webDetails);
   const webLines = reservationMoneyTextLines(webDetails);
+  assert.deepEqual(webDetails.rows[0], {
+    label: 'Importe base de la reserva', value: '$ 100.000', details: ['2 pasajeros × $ 50.000'],
+  });
   assert.ok(webLines.includes('Navegación (por pasajero) · 2 × $ 10.000: $ 20.000'));
   assert.ok(webLines.includes('Saldo pendiente: $ 70.000'));
   assert.ok(webLines.includes('Pago en proceso: $ 10.000,50'));
@@ -214,6 +218,27 @@ test('the web, WhatsApp, email and voucher use the same verified reservation bre
   assert.ok(depositBreakdown?.incomplete);
   assert.equal(depositBreakdown.priceLines[0].label, 'Seña pactada');
   assert.equal(depositBreakdown.priceLines.reduce((sum, line) => sum + line.amount, 0), 0);
+});
+
+test('el importe base desglosa tarifas pactadas distintas y no presenta promedios como tarifas', () => {
+  const reservation = { status: 'reserved', currency: 'ARS', amountTotal: 12_050, baseSubtotalAmount: 12_050, people: 3 };
+  const row = (pricing: Partial<typeof reservation> & Record<string, unknown>) => {
+    const stored = { ...reservation, ...pricing };
+    return reservationMoneyDetails(reservationBreakdown(stored, computeVentaFinance(stored, [])), 'symbol')?.rows[0];
+  };
+  assert.deepEqual(
+    row({ peopleAdults: 2, peopleMinors: 1, unitAmountAdults: 5_000, unitAmountMinors: 2_050 }),
+    { label: 'Importe base de la reserva', value: '$ 120,50', details: ['2 adultos × $ 50', '1 menor × $ 20,50'] },
+  );
+  assert.deepEqual(
+    row({ peopleAdults: 1, peopleMinors: 2, unitAmountAdults: 12_050, unitAmountMinors: 0 })?.details,
+    ['1 adulto × $ 120,50', '2 menores × $ 0'],
+  );
+  assert.equal(row({ peopleAdults: 2, peopleMinors: 1, unitAmountAdults: 5_000, unitAmountMinors: 2_000 })?.details, undefined);
+  assert.equal(row({ peopleAdults: 2, peopleMinors: 2, unitAmountAdults: 5_000, unitAmountMinors: 2_050 })?.details, undefined);
+  assert.equal(row({ amountTotal: 12_000, baseSubtotalAmount: 12_000 })?.details, undefined);
+  assert.deepEqual(row({ amountTotal: 12_000, baseSubtotalAmount: 12_000, legacyBaseUnitAmount: 4_000 })?.details, ['3 pasajeros × $ 40']);
+  assert.deepEqual(row({ people: 1 })?.details, ['1 pasajero × $ 120,50']);
 });
 
 test('reminder attachment and exported voucher contain the same PDF data, refreshed at delivery', async () => {

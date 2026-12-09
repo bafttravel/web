@@ -232,7 +232,7 @@ export default function ReservaDetailPage() {
   const router = useRouter();
   const { user } = useAuth();
 
-  const [reserva, setReserva] = useState<Reservation | null>(null);
+  const [reserva, setReserva] = useState<(Reservation & { legacyBaseUnitAmount?: number }) | null>(null);
   const [serviceDueAt, setServiceDueAt] = useState<number | null>(null);
   const [statusLink, setStatusLink] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -291,7 +291,7 @@ export default function ReservaDetailPage() {
       }
       if (!response.ok) throw new Error('No se pudo cargar la venta');
       const { reservation: data, payments: movements, serviceDueAt: dueAt, statusLink: lookupUrl } = await response.json() as {
-        reservation: Reservation; payments: ReservaPaymentEvent[]; serviceDueAt: number | null; statusLink: string | null;
+        reservation: Reservation & { legacyBaseUnitAmount?: number }; payments: ReservaPaymentEvent[]; serviceDueAt: number | null; statusLink: string | null;
       };
       setReserva(data);
       setServiceDueAt(dueAt);
@@ -783,9 +783,13 @@ export default function ReservaDetailPage() {
                       <p className="my-2 text-sm text-amber-800">Desglose incompleto: revisá la tarifa y los adicionales guardados.</p>
                     )}
                     <dl className="divide-y divide-slate-100">
-                      {moneyDetails.rows.map(({ label, value }, index) => (
+                      {moneyDetails.rows.map(({ label, value, details }, index) => (
                         <div key={`${label}-${index}`} className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-2 text-sm">
-                          <dt>{label}</dt><dd className="font-medium tabular-nums">{value}</dd>
+                          <dt>
+                            {label}
+                            {details?.map((detail) => <span key={detail} className="mt-0.5 block text-slate-600">{detail}</span>)}
+                          </dt>
+                          <dd className="font-medium tabular-nums">{value}</dd>
                         </div>
                       ))}
                     </dl>

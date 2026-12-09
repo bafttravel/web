@@ -3,7 +3,7 @@ import { guardAdmin } from '@/lib/vendor-admin';
 import { deleteReservationPermanently } from '@/lib/admin/reservation-deletion';
 import { canCompleteService, SERVICE_COMPLETION_JOB_ID, serviceCompletionDueAt } from '@/lib/reservas/service-completion';
 import { shortReservationStatusUrl } from '@/lib/reservas/status-link';
-import { reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
+import { legacyBaseUnitAmountAt, reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
 import type { PackageOperations } from '@/lib/operations/types';
 
@@ -37,12 +37,13 @@ export async function GET(request: Request, { params }: RouteContext) {
         return null;
       })
       : null;
-    const [payments, settings, activation, statusLink] = await Promise.all([
+    const [payments, settings, activation, statusLink, legacyBaseUnitAmount] = await Promise.all([
       includePayments ? reservationPaymentsAt(snapshot) : null,
       checkSchedule && typeof packageId === 'string' && packageId && !packageId.includes('/')
         ? guard.db.collection('packageOperations').doc(packageId).get() : null,
       checkSchedule ? guard.db.collection('systemJobs').doc(SERVICE_COMPLETION_JOB_ID).get() : null,
       shareLink,
+      includePayments ? legacyBaseUnitAmountAt(snapshot) : null,
     ]);
     const firstScheduledDate = activation?.get('firstDate');
     const insideSchedule = typeof firstScheduledDate !== 'string' || String(service.date ?? '') >= firstScheduledDate;
@@ -50,7 +51,7 @@ export async function GET(request: Request, { params }: RouteContext) {
       ? serviceCompletionDueAt(service, settings?.data() as PackageOperations | undefined, activation?.get('activeSinceMs') ?? Date.now())
       : null;
     return NextResponse.json(
-      { reservation: serializeFirestoreData({ ...reservation, id: snapshot.id }),
+      { reservation: serializeFirestoreData({ ...reservation, id: snapshot.id, ...(legacyBaseUnitAmount !== null && { legacyBaseUnitAmount }) }),
         ...(payments ? { payments: serializeFirestoreData(payments.docs.map((doc) => ({ ...doc.data(), id: doc.id }))), serviceDueAt, statusLink } : {}) },
       { headers: { 'Cache-Control': 'private, no-store' } },
     );
