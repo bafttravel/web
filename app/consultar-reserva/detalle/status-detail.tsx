@@ -1,27 +1,33 @@
 'use client';
 
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import Image from 'next/image';
 import { useLocale } from 'next-intl';
-import { Armchair, BusFront, Calendar, Check, CircleAlert, Clock, CreditCard, Download, Link2, MapPin, Plus, Users, X, type LucideIcon } from 'lucide-react';
-import { RESERVATIONS_EMAIL } from '@/lib/constants';
+import { ArrowUpRight, CalendarDays, Check, CircleAlert, Clock3, CreditCard, Download, Instagram, MapPin, MessageCircle, UserRound, X, type LucideIcon } from 'lucide-react';
+import { RESERVATIONS_EMAIL, SOCIAL_MEDIA } from '@/lib/constants';
 import type { ReservationBusinessStatus } from '@/lib/reservas/business-status';
 import styles from './status-detail.module.css';
 
 type Detail = {
-  code: string; status: ReservationBusinessStatus; statusLabel: string; title: string; date: string; departureTime: string;
-  pickup: string; pickupTime: string; people: number; seats: string[]; extras: string[];
+  code: string; status: ReservationBusinessStatus; title: string; customerName?: string; dateFormatted?: string; departureTime: string;
+  pickup: string; pickupTime: string; people: number | null; seats: string[]; extras: string[]; paymentMethods?: string[];
   total: number; paid: number; balance: number; currency: string; voucherAvailable: boolean;
 };
 
-type DetailRow = readonly [label: string, value: ReactNode, icon?: LucideIcon];
+const statusBadges = {
+  completed: { label: 'Confirmada', icon: Check },
+  reserved: { label: 'Con seña', icon: Clock3 },
+  pending: { label: 'Sin pago', icon: CircleAlert },
+  cancelled: { label: 'Cancelada', icon: X },
+} satisfies Record<ReservationBusinessStatus, { label: string; icon: LucideIcon }>;
 
-function DetailRows({ rows }: { rows: ReadonlyArray<DetailRow> }) {
-  return rows.map(([label, value, Icon]) => (
-    <div key={label} className={styles.row}>
-      <dt>{Icon && <Icon aria-hidden="true" size={22} />}{label}</dt>
-      <dd>{value}</dd>
+function DetailItem({ label, children, icon: Icon }: { label: string; children: ReactNode; icon?: LucideIcon }) {
+  return (
+    <div className={styles.detail}>
+      <dt>{Icon && <Icon aria-hidden="true" size={15} />}{label}</dt>
+      <dd>{children}</dd>
     </div>
-  ));
+  );
 }
 
 function Skeleton({ width, height }: { width: string; height?: string }) {
@@ -32,26 +38,32 @@ function ReservationSkeleton() {
   return (
     <div aria-hidden="true">
       <div className={styles.hero}>
-        <span className={styles.heroIcon}><Skeleton width="54%" height="48%" /></span>
         <div className={styles.skeletonLines}>
-          <Skeleton width="85%" height="2.3em" />
-          <Skeleton width="62%" height="1.25em" />
+          <Skeleton width="76px" />
+          <Skeleton width="420px" height="2.6em" />
         </div>
+        <Skeleton width="110px" height="34px" />
       </div>
-      <div className={styles.statusSlot}><Skeleton width="256px" height="42px" /></div>
-      <div className={styles.section}>
-        <div className={styles.sectionTitle}><Skeleton width="140px" /></div>
-        {[62, 142, 124, 145, 92].map((width) => (
-          <div key={width} className={styles.row}>
-            <Skeleton width={`${width}px`} /><Skeleton width="28%" />
+      <div className={styles.sections}>
+        <div className={styles.section}>
+          <Skeleton width="94px" height="22px" />
+          <div className={styles.departureFacts}>
+            <Skeleton width="90%" height="43px" />
+            <Skeleton width="80%" height="43px" />
           </div>
-        ))}
-      </div>
-      <div className={styles.section}>
-        <div className={styles.sectionTitle}><Skeleton width="98px" /></div>
-        <div className={styles.row}><Skeleton width="44px" /><Skeleton width="100px" /></div>
-        <div className={styles.row}><Skeleton width="76px" /><Skeleton width="80px" /></div>
-        <div className={styles.balance}><Skeleton width="140px" /><Skeleton width="100px" /></div>
+          <Skeleton width="100%" height="106px" />
+        </div>
+        <div className={styles.section}>
+          <Skeleton width="100px" height="22px" />
+          <div className={styles.departureFacts}><Skeleton width="65%" /><Skeleton width="50%" /></div>
+        </div>
+        <div className={`${styles.section} ${styles.payment}`}>
+          <div className={styles.skeletonLines}>
+            <Skeleton width="68px" height="22px" />
+            <Skeleton width="100%" height="69px" />
+            <Skeleton width="100%" height="48px" />
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -68,7 +80,7 @@ export default function ReservationStatusDetail() {
     const request = new AbortController();
     const token = window.location.hash.slice(1);
     if (!token) {
-      setError('Abrí el enlace completo que recibiste por correo.');
+      setError('Abrí el enlace completo que recibiste por correo o WhatsApp.');
       return;
     }
     fetch('/api/reservas/detalle', {
@@ -112,87 +124,113 @@ export default function ReservationStatusDetail() {
     ? new Intl.NumberFormat('es-AR', { style: 'currency', currency: reservation.currency }).format(amount / 100)
     : 'A confirmar';
   const loading = !reservation && !error;
-  const cancelled = reservation?.status === 'cancelled';
-  const title = error ? 'No pudimos abrir tu reserva'
-    : cancelled ? 'Tu reserva está cancelada'
-    : reservation?.status === 'completed' ? 'Tu reserva está confirmada'
-    : 'Tu reserva está registrada';
-  const HeroIcon = error ? CircleAlert : cancelled ? X : Check;
+  const badge = reservation && statusBadges[reservation.status];
+  const StatusIcon = badge?.icon;
+  const supportUrl = SOCIAL_MEDIA.whatsapp || `mailto:${RESERVATIONS_EMAIL}`;
 
   return (
     <div className={styles.page}>
       {loading && <p role="status" className="sr-only">Consultando tu reserva…</p>}
-      <article className={styles.card} aria-busy={loading}>
-        <header className={styles.top}>
-          <p className={styles.brand}>BAFT</p>
-          {loading ? <span className={styles.codeSkeleton} aria-hidden="true"><Skeleton width="100%" height="36px" /></span> : reservation?.code && (
-            <p className={styles.code}><Link2 aria-hidden="true" size={20} /> Reserva #{reservation.code}</p>
+      <article className={styles.pass} aria-busy={loading}>
+        <header className={styles.brandBar}>
+          <Image className={styles.brand} src="/images/logo.png" width={100} height={36} alt="BAFT" />
+          {loading ? <span aria-hidden="true"><Skeleton width="120px" height="28px" /></span> : reservation?.code && (
+            <p className={styles.code}><span>Código de reserva</span><strong>#{reservation.code}</strong></p>
           )}
         </header>
-        {loading ? <ReservationSkeleton /> : (
-          <div className={styles.content}>
+        {loading ? <ReservationSkeleton /> : error ? (
+          <section className={styles.errorCard}>
+            <span className={styles.errorIcon}><CircleAlert aria-hidden="true" size={23} /></span>
+            <h1>No pudimos abrir tu reserva</h1>
+            <p role="alert">{error}</p>
+            <a className={styles.supportLink} href={`/${locale}/consultar-reserva`}>
+              Consultar con código de reserva <ArrowUpRight aria-hidden="true" size={16} />
+            </a>
+            <p>Para pedir un enlace nuevo, escribinos a <a href={`mailto:${RESERVATIONS_EMAIL}`}>{RESERVATIONS_EMAIL}</a>.</p>
+          </section>
+        ) : reservation && (
+          <>
             <div className={styles.hero}>
-              <span className={`${styles.heroIcon} ${cancelled || error ? styles.heroIconCancelled : ''}`}>
-                <HeroIcon aria-hidden="true" size={38} strokeWidth={3} />
-              </span>
-              <div className={styles.heroCopy}>
-                <h1>{title}</h1>
-                {error ? <p role="alert">{error}</p> : (
-                  <p>{reservation?.title || 'Accedé al detalle de tu salida.'}</p>
-                )}
+              <div>
+                <p className={styles.eyebrow}>Excursión</p>
+                <h1>{reservation.title || 'Tu reserva'}</h1>
               </div>
+              {badge && StatusIcon && (
+                <span className={styles.badge} data-status={reservation.status}><StatusIcon aria-hidden="true" size={16} />{badge.label}</span>
+              )}
             </div>
-            {error ? (
-              <div className={styles.errorLinks}>
-                <a href={`/${locale}/consultar-reserva`}>Consultar con código de reserva</a>
-                <p>Para pedir un enlace nuevo, escribinos a <a href={`mailto:${RESERVATIONS_EMAIL}`}>{RESERVATIONS_EMAIL}</a>.</p>
-              </div>
-            ) : reservation && (
-              <>
-                <div className={styles.statusSlot}>
-                  <p className={`${styles.status} ${cancelled ? styles.statusCancelled : ''}`}>
-                    <CreditCard aria-hidden="true" size={24} /> {reservation.statusLabel}
-                  </p>
-                </div>
-                <section aria-labelledby="reservation-departure" className={styles.section}>
-                  <h2 id="reservation-departure" className={styles.sectionTitle}><Calendar aria-hidden="true" size={26} />Tu salida</h2>
-                  <dl>
-                    <DetailRows rows={[
-                      ['Fecha', /^\d{4}-\d{2}-\d{2}$/.test(reservation.date) ? reservation.date.split('-').reverse().join('/') : 'A coordinar', Calendar],
-                      ['Horario de salida', reservation.departureTime || 'A confirmar', Clock],
-                      ['Lugar de retiro', reservation.pickup || 'A confirmar', MapPin],
-                      ['Horario de retiro', reservation.pickupTime || 'A confirmar', BusFront],
-                      ['Pasajeros', reservation.people, Users],
-                      ...(reservation.seats.length ? [['Butacas', reservation.seats.join(', '), Armchair] as const] : []),
-                      ...(reservation.extras.length ? [[
-                        'Adicionales',
-                        <ul key="extras" className="space-y-1">
-                          {reservation.extras.map((extra, index) => <li key={`${index}-${extra}`}>{extra}</li>)}
-                        </ul>,
-                        Plus,
-                      ] as const] : []),
-                    ]} />
-                  </dl>
-                </section>
-                <section aria-labelledby="reservation-payment" className={styles.section}>
-                  <h2 id="reservation-payment" className={styles.sectionTitle}><CreditCard aria-hidden="true" size={26} />Pago</h2>
-                  <dl className={styles.amounts}>
-                    <DetailRows rows={[['Total', money(reservation.total)], ['Abonado', money(reservation.paid)]]} />
-                    <div className={styles.balance}>
-                      <dt>{reservation.balance < 0 ? 'Saldo a favor' : reservation.balance === 0 ? 'Saldo' : 'Saldo pendiente'}</dt>
-                      <dd>{reservation.balance === 0 ? 'Sin saldo pendiente' : money(Math.abs(reservation.balance))}</dd>
-                    </div>
-                  </dl>
-                </section>
+            <div className={styles.sections}>
+              <section aria-labelledby="reservation-departure" className={styles.section}>
+                <h2 id="reservation-departure" className={styles.sectionTitle}><CalendarDays aria-hidden="true" size={19} />Tu salida</h2>
+                <dl className={styles.departureFacts}>
+                  <DetailItem label="Fecha" icon={CalendarDays}>{reservation.dateFormatted || 'A coordinar'}</DetailItem>
+                  <DetailItem label="Horario de salida" icon={Clock3}>{reservation.departureTime || 'A confirmar'}</DetailItem>
+                </dl>
+                <dl className={styles.meeting}>
+                  <DetailItem label="Horario de encuentro" icon={Clock3}>
+                    {reservation.pickupTime ? <time dateTime={reservation.pickupTime}>{reservation.pickupTime}</time> : 'A confirmar'}
+                  </DetailItem>
+                  <DetailItem label="Punto de encuentro" icon={MapPin}>{reservation.pickup || 'A confirmar'}</DetailItem>
+                </dl>
+              </section>
+              <section aria-labelledby="reservation-travellers" className={styles.section}>
+                <h2 id="reservation-travellers" className={styles.sectionTitle}><UserRound aria-hidden="true" size={19} />Tu reserva</h2>
+                <dl className={styles.travellers}>
+                  <DetailItem label="A nombre de">{reservation.customerName || 'Sin informar'}</DetailItem>
+                  <DetailItem label="Pasajeros">{reservation.people ?? 'Sin informar'}</DetailItem>
+                  {reservation.seats.length > 0 && (
+                    <DetailItem label="Butacas">
+                      <ul role="list" className={styles.tags}>{reservation.seats.map((seat, index) => <li key={`${seat}-${index}`}>{seat}</li>)}</ul>
+                    </DetailItem>
+                  )}
+                  {reservation.extras.length > 0 && (
+                    <DetailItem label="Adicionales incluidos">
+                      <ul role="list" className={styles.extras}>
+                        {reservation.extras.map((extra, index) => <li key={`${extra}-${index}`}><Check aria-hidden="true" size={15} />{extra}</li>)}
+                      </ul>
+                    </DetailItem>
+                  )}
+                </dl>
+              </section>
+              <section aria-labelledby="reservation-payment" className={`${styles.section} ${styles.payment}`}>
+                <h2 id="reservation-payment" className={styles.sectionTitle}><CreditCard aria-hidden="true" size={19} />Pago</h2>
+                <dl className={styles.amounts}>
+                  {reservation.paymentMethods?.length ? (
+                    <DetailItem label="Medio de pago">
+                      <ul role="list" className={styles.tags}>{reservation.paymentMethods.map((method) => <li key={method}>{method}</li>)}</ul>
+                    </DetailItem>
+                  ) : null}
+                  <DetailItem label="Total">{money(reservation.total)}</DetailItem>
+                  <DetailItem label="Abonado">{money(reservation.paid)}</DetailItem>
+                  <div className={styles.balance} data-pending={reservation.balance > 0}>
+                    <dt>{reservation.balance < 0 ? 'Saldo a favor' : reservation.balance === 0 ? 'Saldo' : 'Saldo pendiente'}</dt>
+                    <dd>{reservation.balance === 0 ? 'Sin saldo pendiente' : money(Math.abs(reservation.balance))}</dd>
+                  </div>
+                </dl>
                 {reservation.voucherAvailable && (
                   <button type="button" className={styles.voucherButton} disabled={downloading} onClick={() => void downloadVoucher()}>
                     <Download aria-hidden="true" size={18} /> {downloading ? 'Descargando…' : 'Descargar voucher'}
                   </button>
                 )}
                 {downloadError && <p role="alert" className={styles.downloadError}>{downloadError}</p>}
-              </>
-            )}
-          </div>
+              </section>
+            </div>
+          </>
+        )}
+        {!loading && (
+          <footer className={styles.footer}>
+            <div><strong>Equipo BAFT</strong><p>¿Necesitás ayuda con tu reserva?</p></div>
+            <div className={styles.footerLinks}>
+              <a href={supportUrl} className={styles.supportLink}>
+                <MessageCircle aria-hidden="true" size={17} />{SOCIAL_MEDIA.whatsapp ? 'Contactar por WhatsApp' : 'Contactar por email'}<ArrowUpRight aria-hidden="true" size={15} />
+              </a>
+              {SOCIAL_MEDIA.instagram && SOCIAL_MEDIA.instagramHandle && (
+                <a href={SOCIAL_MEDIA.instagram} className={styles.supportLink} aria-label={`Instagram ${SOCIAL_MEDIA.instagramHandle}`}>
+                  <Instagram aria-hidden="true" size={17} />{SOCIAL_MEDIA.instagramHandle}
+                </a>
+              )}
+            </div>
+          </footer>
         )}
       </article>
     </div>

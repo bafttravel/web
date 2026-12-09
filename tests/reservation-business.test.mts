@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import type { Firestore } from 'firebase-admin/firestore';
@@ -10,7 +10,7 @@ import { reservationBusinessStatus, reservationServiceExecuted } from '../lib/re
 import { repriceItinerary } from '../lib/reservas/itinerary-pricing.ts';
 import { changeReservationItinerary, itinerarySchema } from '../lib/admin/reservation-itinerary.ts';
 import { manualPassengerSchema, optionalReservationEmail, passengerAge, webPassengerSchema } from '../lib/reservas/passengers.ts';
-import { matchesReservationRecipient, readReservationStatusToken, reservationStatusUrl } from '../lib/reservas/status-link.ts';
+import { matchesReservationRecipient, readReservationStatusToken, readShortReservationStatusToken, reservationStatusUrl, shortReservationStatusUrl } from '../lib/reservas/status-link.ts';
 import { computeVentaFinance } from '../lib/sales/finance.ts';
 import { initialReservationStatusError } from '../lib/admin/manual-reservation.ts';
 import { packageOperationsSchema } from '../lib/operations/schemas.ts';
@@ -328,8 +328,7 @@ test('la operación usa únicamente proveedores activos de la excursión y conse
   assert.equal(reservationOperationLabels({ customerHotel: 'Hostería histórica' }).pickup, 'Hostería histórica');
 });
 
-test('el enlace privado cifra la reserva, se puede reintentar y rechaza alteraciones, vencimiento y cambio de contacto', (t) => {
-  t.mock.method(Date, 'now', () => Date.parse('2027-01-02T00:00:00Z'));
+function configureStatusLinkTest(t: TestContext) {
   const previousSecret = process.env.RESERVATION_STATUS_LINK_SECRET;
   const previousSite = process.env.NEXT_PUBLIC_SITE_URL;
   process.env.RESERVATION_STATUS_LINK_SECRET = randomBytes(32).toString('base64url');
@@ -340,7 +339,11 @@ test('el enlace privado cifra la reserva, se puede reintentar y rechaza alteraci
     if (previousSite === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
     else process.env.NEXT_PUBLIC_SITE_URL = previousSite;
   });
+}
 
+test('el enlace privado cifra la reserva, se puede reintentar y rechaza alteraciones, vencimiento y cambio de contacto', (t) => {
+  configureStatusLinkTest(t);
+  t.mock.method(Date, 'now', () => Date.parse('2027-01-02T00:00:00Z'));
   const issue = () => reservationStatusUrl('reserve-123', 'cliente@example.test', 'version-1', Date.now());
   const url = new URL(issue());
   assert.equal(url.pathname, '/consultar-reserva/detalle');
@@ -358,4 +361,56 @@ test('el enlace privado cifra la reserva, se puede reintentar y rechaza alteraci
   assert.equal(readReservationStatusToken(tampered.toString('base64url')), null);
   const expired = reservationStatusUrl('reserve-123', 'cliente@example.test', 'version-1', Date.parse('2025-01-01T00:00:00Z'));
   assert.equal(readReservationStatusToken(new URL(expired).hash.slice(1)), null);
+});
+
+test('WhatsApp comparte un enlace corto privado, reutilizable y con vencimiento', async (t) => {
+  configureStatusLinkTest(t);
+  let now = Date.parse('2027-01-02T00:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  type Link = { id: string; recipient: string; expiresAt: Date };
+  const links = new Map<string, Link>();
+  const db = {
+    collection: (name: string) => {
+      assert.equal(name, 'reservationStatusLinks');
+      return {
+        doc: (hash: string) => ({
+          get: async () => {
+            const link = links.get(hash);
+            return {
+              exists: Boolean(link),
+              data: () => link && { ...link, expiresAt: { toMillis: () => link.expiresAt.getTime() } },
+            };
+          },
+          set: async (link: Link) => { links.set(hash, link); },
+        }),
+      };
+    },
+  } as unknown as Firestore;
+
+  const issue = () => shortReservationStatusUrl(db, 'reserve-123', 'cliente@example.test', 'version-1', now);
+  const url = new URL(await issue());
+  const token = url.hash.slice(1);
+  assert.match(url.href, /^https:\/\/example\.test\/r#[\w-]{22}$/);
+  assert.equal(await issue(), url.href);
+  assert.equal(links.size, 1);
+  assert.doesNotMatch(JSON.stringify([...links.entries()]), new RegExp(`${token}|cliente@example`));
+
+  const text = new URL(reservationWhatsAppUrl({ reservationCode: '000138' }, url.origin, [], url.href)).searchParams.get('text');
+  assert.ok(text);
+  assert.ok(text.includes(url.href));
+  assert.doesNotMatch(text, /\?code=/);
+  const access = await readShortReservationStatusToken(db, token);
+  assert.ok(access);
+  assert.equal(access.id, 'reserve-123');
+  assert.ok(matchesReservationRecipient(access.recipient, 'CLIENTE@example.test', 'version-1'));
+  assert.equal(matchesReservationRecipient(access.recipient, 'otro@example.test', 'version-1'), false);
+  assert.equal(matchesReservationRecipient(access.recipient, 'cliente@example.test', 'version-2'), false);
+  const altered = `${token[0] === 'A' ? 'B' : 'A'}${token.slice(1)}`;
+  assert.equal(await readShortReservationStatusToken(db, altered), null);
+  const [hash, stored] = [...links.entries()][0];
+  links.set(hash, { ...stored, id: 'otra-reserva' });
+  assert.equal(await readShortReservationStatusToken(db, token), null);
+  links.set(hash, stored);
+  now = Date.parse('2028-01-02T00:00:00Z');
+  assert.equal(await readShortReservationStatusToken(db, token), null);
 });

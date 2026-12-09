@@ -1,6 +1,8 @@
-import { createCipheriv, createDecipheriv, createHmac, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import type { Firestore } from 'firebase-admin/firestore';
 
-const lifetimeMs = 365 * 24 * 60 * 60 * 1000;
+const dayMs = 24 * 60 * 60 * 1000;
+const lifetimeMs = 365 * dayMs;
 const context = Buffer.from('baft:reservation-status:v1');
 
 function key(purpose: string) {
@@ -17,10 +19,14 @@ function recipientFingerprint(email: unknown, version: unknown) {
     .digest();
 }
 
-export function reservationStatusUrl(id: string, email: string, version: unknown, issueAtMs: number) {
+function statusUrl(path: string) {
   const site = process.env.NEXT_PUBLIC_SITE_URL;
   if (!site) throw new Error('Configurá NEXT_PUBLIC_SITE_URL para enviar enlaces de reservas.');
-  const url = new URL('/consultar-reserva/detalle', site);
+  return new URL(path, site);
+}
+
+export function reservationStatusUrl(id: string, email: string, version: unknown, issueAtMs: number) {
+  const url = statusUrl('/consultar-reserva/detalle');
   const payload = Buffer.from(JSON.stringify({
     id,
     exp: issueAtMs + lifetimeMs,
@@ -55,4 +61,47 @@ export function readReservationStatusToken(token: string) {
 
 export function matchesReservationRecipient(recipient: Buffer, email: unknown, version: unknown) {
   return Boolean(String(email ?? '').trim()) && timingSafeEqual(recipient, recipientFingerprint(email, version));
+}
+
+export function isShortReservationStatusToken(token: string) {
+  return /^[A-Za-z0-9_-]{22}$/.test(token);
+}
+
+function shortLinkDocument(db: Firestore, token: string) {
+  const hash = createHash('sha256').update(token).digest('hex');
+  return db.collection('reservationStatusLinks').doc(hash);
+}
+
+function shortToken(id: string, recipient: string, expiresAt: number) {
+  return createHmac('sha256', key('short-link'))
+    .update(JSON.stringify([id, recipient, expiresAt]))
+    .digest().subarray(0, 16).toString('base64url');
+}
+
+export async function shortReservationStatusUrl(db: Firestore, id: string, email: string, version: unknown, issueAtMs: number) {
+  const url = statusUrl('/r');
+  const recipient = recipientFingerprint(email, version).toString('base64url');
+  // Reuse the link for the same recipient during the day without extending its expiry.
+  const expiresAt = Math.floor(issueAtMs / dayMs) * dayMs + lifetimeMs;
+  const token = shortToken(id, recipient, expiresAt);
+
+  const ref = shortLinkDocument(db, token);
+  if (!(await ref.get()).exists) {
+    await ref.set({ id, recipient, expiresAt: new Date(expiresAt) });
+  }
+  url.hash = token;
+  return url.toString();
+}
+
+export async function readShortReservationStatusToken(db: Firestore | null, token: string) {
+  if (!isShortReservationStatusToken(token)) return null;
+  if (!db) throw new Error('No se puede consultar el enlace de reserva.');
+  const link = (await shortLinkDocument(db, token).get()).data();
+  if (!link || typeof link.id !== 'string' || !/^[\w-]{1,128}$/.test(link.id) ||
+      typeof link.recipient !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(link.recipient)) return null;
+
+  const expiresAt = link.expiresAt?.toMillis?.();
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return null;
+  if (!timingSafeEqual(Buffer.from(token), Buffer.from(shortToken(link.id, link.recipient, expiresAt)))) return null;
+  return { id: link.id, recipient: Buffer.from(link.recipient, 'base64url') };
 }

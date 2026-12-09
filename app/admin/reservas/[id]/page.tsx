@@ -231,6 +231,7 @@ export default function ReservaDetailPage() {
 
   const [reserva, setReserva] = useState<Reservation | null>(null);
   const [serviceDueAt, setServiceDueAt] = useState<number | null>(null);
+  const [statusLink, setStatusLink] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState<'cancelled' | null>(null);
   const [statusNote, setStatusNote] = useState('');
@@ -286,11 +287,12 @@ export default function ReservaDetailPage() {
         return;
       }
       if (!response.ok) throw new Error('No se pudo cargar la venta');
-      const { reservation: data, payments: movements, serviceDueAt: dueAt } = await response.json() as {
-        reservation: Reservation; payments: ReservaPaymentEvent[]; serviceDueAt: number | null;
+      const { reservation: data, payments: movements, serviceDueAt: dueAt, statusLink: lookupUrl } = await response.json() as {
+        reservation: Reservation; payments: ReservaPaymentEvent[]; serviceDueAt: number | null; statusLink: string | null;
       };
       setReserva(data);
       setServiceDueAt(dueAt);
+      setStatusLink(lookupUrl);
       if (syncStatus) setStatus(null);
       if (syncOperations) setOperationDraft(operationDraftFrom(data));
       setAttachments(data.attachments ?? []);
@@ -1023,6 +1025,7 @@ export default function ReservaDetailPage() {
               <ReservationOperationsPanel
                 reservation={reserva}
                 paymentMethods={finance.accreditedPaymentMethods}
+                statusLink={statusLink}
                 value={operationDraft}
                 onChange={setOperationDraft}
                 onCancel={() => setOperationDraft(operationDraftFrom(reserva))}

@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server';
 import { adminDb } from '@/lib/firebaseAdmin';
+import { paymentMethodLabel } from '@/lib/operations/labels';
 import { reservationBusinessStatus, reservationStatusLabels } from '@/lib/reservas/business-status';
-import { matchesReservationRecipient, readReservationStatusToken } from '@/lib/reservas/status-link';
+import { isShortReservationStatusToken, matchesReservationRecipient, readReservationStatusToken, readShortReservationStatusToken } from '@/lib/reservas/status-link';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { buildReservationVoucher } from '@/lib/vouchers/server';
-import { voucherData, type VoucherSource } from '@/lib/vouchers/model';
+import { reservationCustomerName, voucherData, type VoucherSource } from '@/lib/vouchers/model';
 
 export const runtime = 'nodejs';
 
@@ -22,7 +23,9 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   if (typeof body?.token !== 'string' || body.token.length > 768) return unavailable(404);
   try {
-    const access = readReservationStatusToken(body.token);
+    const access = isShortReservationStatusToken(body.token)
+      ? await readShortReservationStatusToken(adminDb, body.token)
+      : readReservationStatusToken(body.token);
     if (!access) return unavailable(404);
     if (!adminDb) return unavailable(503);
     const snapshot = await adminDb.collection('reservas').doc(access.id).get();
@@ -58,16 +61,19 @@ export async function POST(request: Request) {
     return NextResponse.json({
       ok: true,
       reservation: {
-        code: reservation.reservationCode ?? '',
+        code: display.code === 'Sin código' ? '' : display.code,
         status,
         statusLabel: reservationStatusLabels[status],
-        title: reservation.packageTitle || reservation.experienceTitle || 'Excursión',
+        title: display.service,
+        customerName: reservationCustomerName(display),
         date: reservation.date ?? '',
+        dateFormatted: display.date,
         departureTime: display.departureTime,
         pickup: display.pickup, pickupTime: display.pickupTime,
-        people: reservation.people,
+        people: display.people === 'Sin informar' ? null : Number(display.people),
         seats: display.seats,
         extras: display.extras,
+        paymentMethods: [...new Set(finance.accreditedPaymentMethods.map(paymentMethodLabel))],
         total: finance.billedTotal,
         paid: Math.max(0, finance.totalPaid),
         balance: finance.balance,

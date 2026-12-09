@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { guardAdmin } from '@/lib/vendor-admin';
 import { deleteReservationPermanently } from '@/lib/admin/reservation-deletion';
 import { canCompleteService, SERVICE_COMPLETION_JOB_ID, serviceCompletionDueAt } from '@/lib/reservas/service-completion';
+import { shortReservationStatusUrl } from '@/lib/reservas/status-link';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
 import type { PackageOperations } from '@/lib/operations/types';
 
@@ -28,11 +29,19 @@ export async function GET(request: Request, { params }: RouteContext) {
     const service = reservation as Parameters<typeof serviceCompletionDueAt>[0];
     const packageId = reservation.packageId || reservation.experienceId;
     const checkSchedule = includePayments && canCompleteService(service);
-    const [payments, settings, activation] = await Promise.all([
+    const email = typeof reservation.customerEmail === 'string' ? reservation.customerEmail.trim() : '';
+    const shareLink = includePayments && email && reservation.status !== 'cancelled'
+      ? shortReservationStatusUrl(guard.db, snapshot.id, email, reservation.statusLinkVersion, Date.now()).catch((error) => {
+        console.error('[admin/reservas] No se pudo generar el enlace privado', error);
+        return null;
+      })
+      : null;
+    const [payments, settings, activation, statusLink] = await Promise.all([
       includePayments ? snapshot.ref.collection('payments').get() : null,
       checkSchedule && typeof packageId === 'string' && packageId && !packageId.includes('/')
         ? guard.db.collection('packageOperations').doc(packageId).get() : null,
       checkSchedule ? guard.db.collection('systemJobs').doc(SERVICE_COMPLETION_JOB_ID).get() : null,
+      shareLink,
     ]);
     const firstScheduledDate = activation?.get('firstDate');
     const insideSchedule = typeof firstScheduledDate !== 'string' || String(service.date ?? '') >= firstScheduledDate;
@@ -41,7 +50,7 @@ export async function GET(request: Request, { params }: RouteContext) {
       : null;
     return NextResponse.json(
       { reservation: serializeFirestoreData({ ...reservation, id: snapshot.id }),
-        ...(payments ? { payments: serializeFirestoreData(payments.docs.map((doc) => ({ ...doc.data(), id: doc.id }))), serviceDueAt } : {}) },
+        ...(payments ? { payments: serializeFirestoreData(payments.docs.map((doc) => ({ ...doc.data(), id: doc.id }))), serviceDueAt, statusLink } : {}) },
       { headers: { 'Cache-Control': 'private, no-store' } },
     );
   } catch (error) {

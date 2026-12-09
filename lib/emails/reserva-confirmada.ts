@@ -1,5 +1,6 @@
 import { CONTACT_INFO, RESERVATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
-import { reservationMessageHtml, reservationMessageText, type ReservationMessage } from './reservation-message.ts';
+import { reservationStatusLabels, type ReservationBusinessStatus } from '../reservas/business-status.ts';
+import { reservationMessageHtml, reservationMessageText, reservationSummary, type ReservationMessage } from './reservation-message.ts';
 import { buildVoucherEmail } from './voucher-reminder.ts';
 
 type ReservaEmailData = {
@@ -13,11 +14,12 @@ type ReservaEmailData = {
   peopleLabel: string;
   seatsLabel?: string;
   amountFormatted: string;
+  paymentLabel?: string;
   baseSubtotalLabel?: string;
   extrasItems?: Array<{ label: string; amountFormatted: string }>;
   reservationCode?: string;
   lookupUrl?: string;
-  reservationStatusLabel?: string;
+  reservationStatus?: ReservationBusinessStatus;
   sessionId: string;
   customerEmail: string;
   customerPhone?: string;
@@ -27,20 +29,29 @@ type ReservaEmailData = {
 
 function customerMessage(data: ReservaEmailData): ReservationMessage {
   const code = data.reservationCode || data.sessionId;
-  const status = data.reservationStatusLabel ?? 'Confirmada';
-  const departure = [data.dateFormatted, data.departureTime].filter(Boolean).join(' · ');
+  const status = data.reservationStatus ?? 'completed';
+  const awaitingPayment = status === 'pending' || status === 'reserved';
+  const paymentLabel = data.paymentLabel || ({
+    pending: 'Pendiente',
+    reserved: data.amountFormatted ? `Seña abonada: ${data.amountFormatted}` : 'Seña abonada',
+    completed: data.amountFormatted || 'Confirmado',
+    cancelled: 'Reserva cancelada',
+  })[status];
   return {
     brand: SITE_NAME,
     title: 'Tu reserva',
-    intro: [data.customerName ? `Hola, ${data.customerName}.` : 'Hola,'],
-    status,
+    intro: ['¡Hola! 😊'],
+    status: status === 'completed' ? 'Te confirmamos que tu reserva está OK ✅' : reservationStatusLabels[status],
     details: [
-      [data.experienceTitle, data.peopleLabel].filter(Boolean).join(' · '),
-      `Salida: ${departure || 'A coordinar'}`,
+      ...reservationSummary({ ...data, paymentLabel }),
+      ...(data.peopleLabel ? [`Pasajeros: ${data.peopleLabel}`] : []),
       ...(code ? [`Reserva: ${code}`] : []),
       ...(data.seatsLabel ? [`Butacas: ${data.seatsLabel}`] : []),
       ...priceBreakdown(data),
-      ...(data.amountFormatted ? [`Abonado: ${data.amountFormatted}`] : []),
+    ],
+    outro: status === 'cancelled' ? undefined : [
+      awaitingPayment ? 'Aguardamos comprobante para emitir el voucher' : '¡Ya está todo listo! 🙌',
+      '¡Te esperamos para disfrutar de la Patagonia! 🏔️✨',
     ],
     action: data.lookupUrl ? { label: 'Ver mi reserva', url: data.lookupUrl } : undefined,
     support: { email: RESERVATIONS_EMAIL, whatsapp: CONTACT_INFO.whatsapp },

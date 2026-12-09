@@ -107,7 +107,11 @@ test('reminder renders the voucher copy on a white card, with a safe action on a
   assert.doesNotMatch(html, /<script>|linear-gradient|box-shadow|javascript:/);
   assert.match(html, /<table role="presentation"[^>]+bgcolor="#eef3ef"/);
   assert.match(html, /<table role="presentation"[^>]+bgcolor="#ffffff"[^>]+border-top:5px solid #174c3c/);
-  assert.match(text, /Adjuntamos el voucher de tu excursión/); assert.match(text, /07:30/); assert.match(text, /Punto de encuentro: A confirmar/);
+  assert.match(text, /Adjuntamos el voucher de tu excursión/);
+  assert.match(text, /🏔️ Excursión: Discovery C\/T\n📅 Para el día: 17\/01\/2027\n⏰ A partir de: 07:30\n📍 Pick up: A confirmar/);
+  assert.match(text, /👤 A nombre de: <script>test<\/script>\n💳 Pago: Confirmado/);
+  assert.match(text, /¡Ya está todo listo! 🙌/);
+  assert.doesNotMatch(text, /Aguardamos comprobante/);
   assert.match(text, /BAFT-5806/); assert.match(text, /5492966701907/);
   const privateUrl = 'https://www.example.test/consultar-reserva/detalle#token-de-prueba';
   const { html: linkedHtml, text: linkedText } = buildVoucherEmail({ ...data, lookupUrl: privateUrl }, brand);
@@ -132,8 +136,9 @@ test('all reminder send paths forward generated attachments and ADMIN downloads 
 test('reminder attachment and exported voucher contain the same PDF data, refreshed at delivery', async () => {
   const brand = { name: 'BAFT', email: 'contact@example.test', whatsapp: '5492966701907' };
   const direct = await buildReservationVoucher(source);
-  const reminder = await buildVoucherReminder(source, brand);
+  const reminder = await buildVoucherReminder(source, brand, undefined, '1200.00 ARS');
   assert.equal(reminder.subject, 'Voucher de tu excursión: Discovery C/T');
+  assert.match(reminder.text, /💳 Pago: 1200.00 ARS/);
   assert.equal(reminder.attachments.length, 1);
   assert.equal(reminder.attachments[0].filename, direct.filename);
   assert.equal(streams(reminder.attachments[0].content), streams(direct.bytes));
@@ -149,7 +154,7 @@ test('reminder attachment and exported voucher contain the same PDF data, refres
   const updated = await buildVoucherReminder(updatedSource, brand);
   const updatedPdf = streams(updated.attachments[0].content).replace(/\\([()])/g, '$1');
   assert.match(updated.text, /Otro hotel/); assert.match(updated.text, /08:45/);
-  assert.match(updated.text, /Horario de salida: 09:15\nHorario de encuentro: 08:45/);
+  assert.match(updated.text, /A partir de: 08:45 \(salida: 09:15\)/);
   assert.match(updatedPdf, /Otro hotel/); assert.match(updatedPdf, /08:45/); assert.match(updatedPdf, /09:15/);
   for (const output of [updated.text, updated.html, updatedPdf]) {
     for (const extra of ['Navegación (por pasajero)', 'Lunch (por reserva)', 'Guía (por reserva)', 'Traslado']) {

@@ -56,6 +56,11 @@ export function voucherData(source: VoucherSource): VoucherData {
   };
 }
 
+export function reservationCustomerName({ customer, people }: Pick<VoucherData, 'customer' | 'people'>): string {
+  // Some older reservations include the passenger count in the stored name.
+  return people === 'Sin informar' ? customer : customer.replace(/\s+[x×]\s*\d+$/i, '');
+}
+
 export function voucherFilename(code: string): string {
   return `voucher-${code.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 80) || 'reserva'}.pdf`;
 }

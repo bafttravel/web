@@ -4,9 +4,35 @@ export type ReservationMessage = {
   intro?: string[];
   status?: string;
   details: string[];
+  outro?: string[];
   action?: { label: string; url: string };
   support?: { email: string; whatsapp: string };
 };
+
+export function reservationSummary(data: {
+  experienceTitle: string;
+  dateFormatted: string;
+  customerName: string;
+  paymentLabel: string;
+  pickupTime?: string;
+  departureTime?: string;
+  pickupHotel?: string;
+  pickupAddress?: string;
+}) {
+  const pickup = [data.pickupHotel, data.pickupAddress].filter(Boolean).join(' — ');
+  const time = data.pickupTime || data.departureTime || 'A confirmar';
+  const departure = data.pickupTime && data.departureTime && data.pickupTime !== data.departureTime
+    ? ` (salida: ${data.departureTime})`
+    : '';
+  return [
+    `🏔️ Excursión: ${data.experienceTitle}`,
+    `📅 Para el día: ${data.dateFormatted || 'A coordinar'}`,
+    `⏰ A partir de: ${time}${departure}`,
+    `📍 Pick up: ${pickup || 'A confirmar'}`,
+    `👤 A nombre de: ${data.customerName || 'Sin informar'}`,
+    `💳 Pago: ${data.paymentLabel}`,
+  ];
+}
 
 function escape(value: string) {
   return value.replace(/[&<>"']/g, (character) => ({
@@ -30,6 +56,7 @@ export function reservationMessageText(message: ReservationMessage) {
     [message.brand, message.title].join('\n'),
     [...(message.intro ?? []), message.status].filter(Boolean).join('\n\n'),
     message.details.join('\n'),
+    message.outro?.join('\n'),
     action ? `${message.action!.label}: ${action}` : '',
     email || whatsapp ? `Si necesitás ayuda, escribinos por ${[
       whatsapp ? `WhatsApp (${whatsapp})` : '', email ? `correo a ${email}` : '',
@@ -71,7 +98,8 @@ export function reservationMessageHtml(message: ReservationMessage) {
               <h1 style="margin:0 0 20px;font-size:28px;line-height:1.2">${escape(message.title)}</h1>
               ${(message.intro ?? []).map((line) => `<p style="margin:0 0 14px">${escape(line)}</p>`).join('\n              ')}
               ${message.status ? `<p style="margin:0 0 14px;color:#174c3c;font-weight:700">${escape(message.status)}</p>` : ''}
-              <p style="margin:0${action || contact ? ' 0 22px' : ''}">${paragraphs(message.details)}</p>
+              <p style="margin:0${action || contact || message.outro?.length ? ' 0 22px' : ''}">${paragraphs(message.details)}</p>
+              ${message.outro?.length ? `<p style="margin:0${action || contact ? ' 0 22px' : ''}">${paragraphs(message.outro)}</p>` : ''}
               ${action ? `<p style="margin:0${contact ? ' 0 22px' : ''}"><a href="${escape(action)}" style="display:inline-block;background-color:#174c3c;border:1px solid #174c3c;border-radius:6px;color:#fff;padding:10px 18px;mso-padding-alt:0;font-weight:700;text-decoration:none"><!--[if mso]><i style="mso-font-width:150%;mso-text-raise:18pt" hidden>&emsp;</i><![endif]--><span style="mso-text-raise:9pt">${escape(message.action!.label)}</span><!--[if mso]><i style="mso-font-width:150%" hidden>&emsp;&#8203;</i><![endif]--></a></p>` : ''}
               ${contact ? `<p style="margin:0;color:#535b54;font-size:14px">Si necesitás ayuda, escribinos por ${contact}.</p>` : ''}
             </td>

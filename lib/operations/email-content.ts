@@ -53,24 +53,28 @@ export async function currentReservationEmail(reservationId: string, type: strin
   const status = reservationBusinessStatus({ status: r.status, complimentary: r.complimentary }, finance);
   if (voucher && status !== 'completed') return { suppressed: true };
   const lookupUrl = reservationStatusUrl(reservationId, customerEmail, r.statusLinkVersion, issueAtMs);
+  const amountFormatted = `${(Math.max(0, finance.totalPaid) / 100).toFixed(2)} ${String(r.currency ?? '').toUpperCase()}`.trim();
+  const paymentLabel = r.complimentary && finance.billedTotal === 0 ? 'Cortesía' : undefined;
   if (voucher) {
     return {
       suppressed: false,
       voucherDecision,
       replyTo: RESERVATIONS_EMAIL,
-      ...await buildVoucherReminder(r, { name: SITE_NAME, email: RESERVATIONS_EMAIL, whatsapp: CONTACT_INFO.whatsapp }, lookupUrl),
+      ...await buildVoucherReminder(r, { name: SITE_NAME, email: RESERVATIONS_EMAIL, whatsapp: CONTACT_INFO.whatsapp }, lookupUrl, paymentLabel ?? amountFormatted),
     };
   }
   const data = {
     customerName: String(r.customerName ?? ''),
     experienceTitle: String(r.packageTitle || r.experienceTitle || 'Excursión'),
     dateFormatted: display.date,
-    departureTime: String(r.departureTime ?? ''),
+    departureTime: display.departureTime,
+    pickupTime: display.pickupTime,
+    pickupAddress: display.pickup,
     peopleLabel: Number(r.people) === 1 ? '1 pasajero' : `${r.people} pasajeros`,
     seatsLabel: Array.isArray(r.selectedSeats) ? r.selectedSeats.join(', ') : undefined,
-    amountFormatted: `${(Math.max(0, finance.totalPaid) / 100).toFixed(2)} ${String(r.currency).toUpperCase()}`,
+    amountFormatted, paymentLabel,
     reservationCode: code, lookupUrl, sessionId: reservationId, customerEmail,
-    reservationStatusLabel: reservationStatusLabels[status],
+    reservationStatus: status,
   };
-  return { suppressed: false, replyTo: RESERVATIONS_EMAIL, subject: `${data.reservationStatusLabel}: ${data.experienceTitle}`, html: buildClienteCompraConfirmadaHtml(data), text: buildClienteCompraConfirmadaText(data) };
+  return { suppressed: false, replyTo: RESERVATIONS_EMAIL, subject: `${reservationStatusLabels[status]}: ${data.experienceTitle}`, html: buildClienteCompraConfirmadaHtml(data), text: buildClienteCompraConfirmadaText(data) };
 }

@@ -1,6 +1,6 @@
 import { getCountryDialCode } from '../countries.ts';
 import { paymentMethodLabel } from '../operations/labels.ts';
-import { voucherData, type VoucherSource } from '../vouchers/model.ts';
+import { reservationCustomerName, voucherData, type VoucherSource } from '../vouchers/model.ts';
 
 type ReservationContact = {
   customerPhone?: string | null;
@@ -32,16 +32,20 @@ export function reservationWhatsAppRecipient({ customerPhone, customerCountry }:
   return /^(?:11|[23]\d)\d{8}$/.test(withoutLocalMobilePrefix) ? `549${withoutLocalMobilePrefix}` : '';
 }
 
-export function reservationWhatsAppUrl(reservation: VoucherSource & ReservationContact, siteOrigin: string, paymentMethods: readonly string[] = []) {
+export function reservationWhatsAppUrl(
+  reservation: VoucherSource & ReservationContact,
+  siteOrigin: string,
+  paymentMethods: readonly string[] = [],
+  statusLink?: string | null,
+) {
   const details = voucherData(reservation);
   const hasPeople = details.people !== 'Sin informar';
-  // Some older reservations have the passenger count included in the stored name.
-  const customer = hasPeople ? details.customer.replace(/\s+[x×]\s*\d+$/i, '') : details.customer;
+  const customer = reservationCustomerName(details);
   const greeting = details.customer === 'Sin informar' ? '¡Hola!' : `¡Hola, ${customer}${hasPeople ? ` x ${details.people}` : ''}!`;
   const methods = [...new Set(paymentMethods.map(paymentMethodLabel))];
-  const lookup = new URL('/consultar-reserva', siteOrigin);
+  const lookup = new URL(statusLink || '/consultar-reserva', siteOrigin);
   const hasCode = details.code !== 'Sin código';
-  if (hasCode) lookup.searchParams.set('code', details.code);
+  if (!statusLink && hasCode) lookup.searchParams.set('code', details.code);
   const message = [
     greeting,
     '',

@@ -56,8 +56,8 @@ test('seguridad: bloquea origen no autorizado en MP preference', async ({ reques
 });
 
 test('el enlace de reserva abre el detalle sin formulario y actualiza la información al volver a abrirlo', async ({ page }) => {
+  let token = 'enlace-de-prueba';
   let status = 'reserved';
-  let statusLabel = 'Reservado pendiente con seña';
   let people = 2;
   let balance = 8000;
   let seats: string[] = [];
@@ -68,26 +68,25 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
     expect(route.request().method()).toBe('POST');
     const payload = route.request().postDataJSON();
     if (payload.voucher) {
-      expect(payload).toEqual({ token: 'enlace-de-prueba', voucher: true });
+      expect(payload).toEqual({ token, voucher: true });
       expect(status).toBe('completed');
       await route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF' });
       return;
     }
-    expect(payload).toEqual({ token: 'enlace-de-prueba' });
+    expect(payload).toEqual({ token });
     await initialResponse;
     await route.fulfill({ json: { ok: true, reservation: {
-      code: 'BAFT-001', status, statusLabel, title: 'Excursión de prueba', date: '2027-08-24',
+      code: 'BAFT-001', status, title: 'Excursión de prueba', dateFormatted: '24/08/2027', customerName: 'Ana de Prueba',
       departureTime: '09:00', pickup: 'Hotel de prueba', pickupTime: '08:30',
       people, seats, extras, total: 10000, paid: 10000 - balance, balance,
-      currency: 'ARS', voucherAvailable: status === 'completed',
+      currency: 'ARS', paymentMethods: ['Transferencia'], voucherAvailable: status === 'completed',
     } } });
   });
-  await page.goto('/consultar-reserva/detalle#enlace-de-prueba');
+  await page.goto(`/consultar-reserva/detalle#${token}`);
   const card = page.getByRole('article');
   try {
     await expect(card).toHaveAttribute('aria-busy', 'true');
     await expect(page.getByRole('status')).toHaveText('Consultando tu reserva…');
-    await expect(card).toHaveCSS('border-top-left-radius', '36px');
     const skeleton = card.locator('[class*="skeleton"]').first();
     await expect(skeleton).toHaveCSS('animation-name', /shimmer/);
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -95,32 +94,39 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   } finally {
     releaseInitialResponse();
   }
-  await expect(page.getByRole('heading', { name: 'Tu reserva está registrada' })).toBeVisible();
-  await expect(page.getByText('Excursión de prueba', { exact: true })).toBeVisible();
-  await expect(card.locator('..')).toHaveCSS('background-image', /radial-gradient/);
-  await expect(card.locator('header')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-  await expect(page.getByRole('heading', { name: 'Tu salida' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Pago', exact: true })).toBeVisible();
-  await expect(page.getByText('Reservado pendiente con seña')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Excursión de prueba', level: 1 })).toBeVisible();
+  await expect(card.locator('..')).toHaveCSS('background-image', 'none');
+  await expect(page.getByText('Código de reserva').locator('..')).toContainText('#BAFT-001');
+  const departure = page.getByRole('region', { name: 'Tu salida' });
+  await expect(departure.getByText('Fecha', { exact: true }).locator('..')).toContainText('24/08/2027');
+  await expect(departure.getByText('Horario de salida').locator('..')).toContainText('09:00');
+  await expect(departure.getByText('Horario de encuentro').locator('..')).toContainText('08:30');
+  await expect(departure.getByText('Punto de encuentro').locator('..')).toContainText('Hotel de prueba');
+  const payment = page.getByRole('region', { name: 'Pago', exact: true });
+  await expect(payment.getByText('Medio de pago').locator('..').getByRole('listitem')).toHaveText('Transferencia');
+  await expect(payment.getByText('Saldo pendiente', { exact: true })).toBeVisible();
+  await expect(page.getByText('Con seña', { exact: true })).toBeVisible();
+  await expect(page.getByText('A nombre de').locator('..')).toContainText('Ana de Prueba');
+  await expect(page.getByRole('link', { name: 'Contactar por WhatsApp' })).toHaveAttribute('href', /^https:\/\/wa\.me\//);
   await expect(page.getByRole('button', { name: 'Descargar voucher' })).toHaveCount(0);
   await expect(page.getByRole('textbox')).toHaveCount(0);
   await expect(page.getByText('Butacas', { exact: true })).toHaveCount(0);
-  await expect(page.getByText('Adicionales', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Adicionales incluidos', { exact: true })).toHaveCount(0);
   status = 'completed';
-  statusLabel = 'Confirmada';
   people = 3;
   balance = 0;
   seats = ['A1', 'A2', 'A3'];
   extras = ['Navegación (por pasajero)', 'Lunch (por reserva)'];
-  await page.reload();
-  await expect(page.getByRole('heading', { name: 'Tu reserva está confirmada' })).toBeVisible();
+  token = 'DEMO5806LINKDEPRUEBAAA';
+  await page.goto(`/r#${token}`);
+  await expect(page).toHaveURL(/\/consultar-reserva\/detalle#DEMO5806LINKDEPRUEBAAA$/);
+  await expect(page.getByText('Confirmada', { exact: true })).toBeVisible();
   await expect(page.getByText('Pasajeros', { exact: true }).locator('..')).toContainText('3');
-  await expect(page.getByText('Butacas', { exact: true }).locator('..')).toContainText('A1, A2, A3');
-  await expect(page.getByText('Adicionales', { exact: true }).locator('..').getByRole('listitem')).toHaveText(extras);
+  await expect(page.getByText('Butacas', { exact: true }).locator('..').getByRole('listitem')).toHaveText(seats);
+  await expect(page.getByText('Adicionales incluidos', { exact: true }).locator('..').getByRole('listitem')).toHaveText(extras);
   await expect(page.getByText('Sin saldo pendiente')).toBeVisible();
-  await expect(page.getByText('Sin saldo pendiente').locator('..')).toHaveCSS('background-color', 'rgb(230, 241, 233)');
-  await page.setViewportSize({ width: 375, height: 812 });
-  await expect(card).toHaveCSS('border-top-left-radius', '24px');
+  await page.setViewportSize({ width: 320, height: 790 });
+  await expect(payment).toHaveCSS('grid-column-start', 'auto');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   const [download] = await Promise.all([
     page.waitForEvent('download'),
@@ -128,6 +134,10 @@ test('el enlace de reserva abre el detalle sin formulario y actualiza la informa
   ]);
   expect(download.suggestedFilename()).toBe('voucher-BAFT.pdf');
   expect(await download.failure()).toBeNull();
+  status = 'cancelled';
+  await page.reload();
+  await expect(page.getByText('Cancelada', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Descargar voucher' })).toHaveCount(0);
 });
 
 test('la consulta desde WhatsApp muestra los adicionales y los horarios guardados', async ({ page }) => {
