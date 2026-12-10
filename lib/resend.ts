@@ -23,6 +23,16 @@ export function getFromEmail(branded = true): string {
   return `${brandName} <${val}>`;
 }
 
+export function isValidResendSender(from: string): boolean {
+  if (/\p{Cc}/u.test(from)) return false;
+  const address = from.match(/^[^<>]+<([^<>]+)>$/)?.[1] ?? from;
+  return /^[^\s<>,@]+@[a-z\d](?:[a-z\d-]*[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]*[a-z\d])?)+$/i.test(address);
+}
+
+export function isResendSenderConfigurationError(message: string): boolean {
+  return /\bdomain\b.{0,250}\bnot verified\b|\binvalid\b.{0,40}\bfrom\b|\bfrom\b.{0,40}\binvalid\b/i.test(message);
+}
+
 export function isResendConfigured(): boolean {
   return Boolean(apiKey);
 }

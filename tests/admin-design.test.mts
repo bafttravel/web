@@ -8,7 +8,7 @@ import { paymentSections, paymentKindForView, paymentPartyKind, paymentLimit, pa
 import { createPaymentSearch } from '../lib/admin/payment-search.ts';
 import { fileSizeLabel, fileRejectionLabel, RECEIPT_MAX_SIZE, RECEIPT_ACCEPT } from '../lib/admin/files.ts';
 import { salesChannels, salesChannelLabel } from '../lib/admin/sales-channels.ts';
-import { normalizeEmailSender } from '../lib/resend.ts';
+import { isResendSenderConfigurationError, isValidResendSender, normalizeEmailSender } from '../lib/resend.ts';
 
 test('legacy email senders display BAFT without changing their address', () => {
   const address = 'baft@baftravel.com';
@@ -18,6 +18,18 @@ test('legacy email senders display BAFT without changing their address', () => {
   assert.equal(normalizeEmailSender(`"Baft • Reservas" <${address}>`), `"BAFT • Reservas" <${address}>`);
   assert.equal(normalizeEmailSender(address), address);
   assert.equal(normalizeEmailSender(`Otro remitente <${address}>`), `Otro remitente <${address}>`);
+});
+
+test('email dispatch distinguishes invalid sender configuration from retryable failures', () => {
+  assert.equal(isValidResendSender('BAFT <reply@tucsdigital.app>'), true);
+  assert.equal(isValidResendSender('reply@tucsdigital.app'), true);
+  assert.equal(isValidResendSender('BAFT <reply@\ntucsdigital.app\n>'), false);
+  assert.equal(isValidResendSender('BAFT <reply@tucsdigital>'), false);
+  assert.equal(isValidResendSender('reply@tucsdigital.app,other@example.com'), false);
+  assert.equal(isResendSenderConfigurationError('The tucsdigital.com domain is not verified. Please, add and verify your domain.'), true);
+  assert.equal(isResendSenderConfigurationError('Invalid `from` field.'), true);
+  assert.equal(isResendSenderConfigurationError('Invalid `to` field.'), false);
+  assert.equal(isResendSenderConfigurationError('Too many requests. Please try again later.'), false);
 });
 
 test('a payment can be recorded before noon on the current Argentine date', () => {

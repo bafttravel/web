@@ -28,7 +28,7 @@ const actionSchema = z.discriminatedUnion('action', [
 const pageSize = 30;
 const jobFields = [
   'status', 'type', 'subject', 'to', 'reservationId', 'nextAttemptAt', 'sentAt', 'cancelledAt',
-  'updatedAt', 'createdAt', 'cancelledBy', 'attempts', 'lastError', 'providerMessageId', 'sentMoneyLines',
+  'updatedAt', 'createdAt', 'cancelledBy', 'attempts', 'lastError', 'lastAttemptFrom', 'providerMessageId', 'sentMoneyLines',
 ];
 
 function isoDate(value: unknown) {
@@ -78,6 +78,7 @@ function readJob(doc: DocumentSnapshot, reservationCodes: ReadonlyMap<string, st
     updatedAt: isoDate(data.updatedAt), createdAt: isoDate(data.createdAt), sentAt: isoDate(data.sentAt),
     nextAttemptAt: isoDate(data.nextAttemptAt), cancelledAt: isoDate(data.cancelledAt),
     cancelledBy: text(data.cancelledBy), lastError: text(data.lastError), providerMessageId: text(data.providerMessageId),
+    lastAttemptFrom: text(data.lastAttemptFrom),
     sentMoneyLines: Array.isArray(data.sentMoneyLines) ? data.sentMoneyLines.filter((line: unknown): line is string => typeof line === 'string') : undefined,
     attempts: Number(data.attempts) || 0,
   };

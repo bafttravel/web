@@ -3,7 +3,7 @@ import { adminDb } from '@/lib/firebaseAdmin';
 import { adminCreationTime } from '@/lib/admin/dates';
 import { currentReservationEmail } from '@/lib/operations/email-content';
 import { prepareReservationOperations } from '@/lib/operations/lifecycle';
-import { getFromEmail, normalizeEmailSender, resend } from '@/lib/resend';
+import { getFromEmail, isResendSenderConfigurationError, isValidResendSender, resend } from '@/lib/resend';
 import { canCancelEmailJob } from './email-jobs';
 import { nextEmailRetryAt } from './email-batch';
 import { finishEmailJob, type QueuedEmailJob } from './email-queue-server';
@@ -13,7 +13,7 @@ import { voucherScheduleFields } from '@/lib/vouchers/schedule';
 export type SendEmailJobResult =
   | { ok: true; jobId: string; providerMessageId: string | null }
   | { ok: true; jobId: string; deferred: true; nextAttemptAt: number }
-  | { ok: false; jobId: string; error: string; status: number; outcome?: 'skipped' | 'cancelled' };
+  | { ok: false; jobId: string; error: string; status: number; outcome?: 'skipped' | 'cancelled' | 'configuration' };
 
 /** A scheduled or manual sender must claim the same job before contacting the mail provider. */
 export async function sendEmailJobNow(jobId: string, { scheduled = false } = {}): Promise<SendEmailJobResult> {
@@ -45,7 +45,14 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
   let providerMessageId: string | null;
   let voucherTiming: ReturnType<typeof voucherScheduleFields> | undefined;
   let sentMoneyLines: string[] | undefined;
+  let lastAttemptFrom: string | undefined;
+  let configurationIssue = false;
   try {
+    const from = getFromEmail();
+    if (!isValidResendSender(from)) {
+      configurationIssue = true;
+      throw new Error('RESEND_FROM_EMAIL debe ser un remitente válido, sin saltos de línea.');
+    }
     let attachments: Array<{ filename: string; content: Buffer }> | undefined;
     if (!job.reservationId && job.type.startsWith('cliente_')) {
       throw new Error(job.type === 'cliente_confirmacion_compra' ? 'El correo no tiene una reserva asociada' : 'El recordatorio no tiene una reserva asociada');
@@ -79,8 +86,9 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
       if (content.moneyDetails) sentMoneyLines = reservationMoneyTextLines(content.moneyDetails);
     }
     if (!job.to || !job.subject || !job.html) throw new Error('Falta el destinatario, el asunto o el contenido del correo.');
+    lastAttemptFrom = from;
     const { data, error } = await resend.emails.send({
-      from: normalizeEmailSender(job.from ?? getFromEmail()),
+      from,
       to: job.to,
       subject: job.subject,
       html: job.html,
@@ -88,18 +96,25 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
       replyTo: job.replyTo ?? undefined,
       attachments,
     }, { idempotencyKey: `baft-email-${jobId}` });
-    if (error) throw new Error(error.message || JSON.stringify(error));
+    if (error) {
+      const reason = error.message || JSON.stringify(error);
+      configurationIssue = isResendSenderConfigurationError(reason);
+      throw new Error(reason);
+    }
     providerMessageId = data?.id ?? null;
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+    const message = error instanceof Error ? error.message : String(error);
+    const reason = configurationIssue ? `Error de configuración del remitente: ${message}` : message;
     const attempts = (Number(job.attempts) || 0) + 1;
     const retryAttempts = (Number(job.retryAttempts ?? job.attempts) || 0) + 1;
     const now = Timestamp.now();
-    const retryAt = nextEmailRetryAt(retryAttempts, now.toMillis());
+    const retryAt = configurationIssue ? null : nextEmailRetryAt(retryAttempts, now.toMillis());
     const nextAttemptAt = retryAt === null ? null : Timestamp.fromMillis(retryAt);
     await finishEmailJob(db, jobId, job, {
       status: 'failed', attempts, retryAttempts, nextAttemptAt, lastError: reason,
+      ...(lastAttemptFrom && { lastAttemptFrom }),
     }, { status: 'failed', now, error: reason }).catch((failure) => console.error('[emails] No se pudo registrar el problema', failure));
+    if (configurationIssue) return { ok: false, jobId, error: reason, status: 503, outcome: 'configuration' };
     return { ok: false, jobId, error: 'No se pudo enviar el correo. Podés consultar el motivo en el detalle.', status: 502 };
   }
 
@@ -107,7 +122,7 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
     const now = Timestamp.now();
     await finishEmailJob(db, jobId, job, {
       status: 'sent', attempts: (Number(job.attempts) || 0) + 1, sentAt: now, providerMessageId,
-      nextAttemptAt: null, lastError: null, ...voucherTiming,
+      nextAttemptAt: null, lastError: null, lastAttemptFrom, ...voucherTiming,
       ...(sentMoneyLines ? { sentMoneyLines } : {}),
     }, { status: 'sent', now, providerMessageId });
   } catch (error) {

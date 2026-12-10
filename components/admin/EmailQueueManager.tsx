@@ -284,6 +284,7 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
             <summary className="cursor-pointer font-medium">Información técnica</summary>
             <p className="mt-2">Identificador del correo: {details.id}</p>
             <p>Intentos: {details.attempts}</p>
+             {details.lastAttemptFrom && <p className="break-words">Último remitente usado: {details.lastAttemptFrom}</p>}
              {details.providerMessageId && <p>Identificador de entrega: {details.providerMessageId}</p>}
              {details.receipt?.reason && <p className="mt-2 whitespace-pre-wrap">{details.receipt.reason}</p>}
             {details.lastError && details.status !== 'cancelled' && <p className="mt-2 whitespace-pre-wrap">{details.lastError}</p>}

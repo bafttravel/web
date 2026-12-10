@@ -25,6 +25,7 @@ export type EmailQueueJob = {
   cancelledBy: string | null;
   attempts: number;
   lastError: string | null;
+  lastAttemptFrom?: string | null;
   providerMessageId: string | null;
   sentMoneyLines?: string[];
   receipt?: EmailReceipt;

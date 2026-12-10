@@ -77,7 +77,8 @@ export async function GET(request: Request) {
     const stuckSendingSeen = stuck.docs.filter((doc) => (adminCreationTime(doc.get('updatedAt')) ?? 0) < started - EMAIL_DISPATCH_ALERT_MS).length;
     let queue = { indexFallback: false, readySeen: 0, urgentReadySeen: 0, oldestReadyAgeSeconds: null as number | null };
     const attempted = new Set<string>();
-    for (let batch = 0; batch < 3 && Date.now() - started < 50_000; batch++) {
+    let configurationIssue = false;
+    dispatch: for (let batch = 0; batch < 3 && Date.now() - started < 50_000; batch++) {
       const { jobs, ...metrics } = await fetchEmailBatch(adminDb, Timestamp.now());
       queue = {
         indexFallback: queue.indexFallback || metrics.indexFallback,
@@ -94,8 +95,13 @@ export async function GET(request: Request) {
           const result = await sendEmailJobNow(id, { scheduled: true });
           if (!result.ok && result.outcome === 'skipped') continue;
           processed.push(id);
-          if (!result.ok) counts[result.outcome === 'cancelled' ? 'cancelled' : 'failed']++;
-          else counts['deferred' in result ? 'deferred' : 'sent']++;
+          if (!result.ok) {
+            counts[result.outcome === 'cancelled' ? 'cancelled' : 'failed']++;
+            if (result.outcome === 'configuration') {
+              configurationIssue = true;
+              break dispatch;
+            }
+          } else counts['deferred' in result ? 'deferred' : 'sent']++;
         } catch (error) {
           console.error('[emails] No se pudo procesar el correo', id, error);
           processed.push(id);
@@ -106,11 +112,11 @@ export async function GET(request: Request) {
     }
     const oldestReadyAgeSeconds = queue.oldestReadyAgeSeconds === -1 ? null : queue.oldestReadyAgeSeconds;
     const overdue = (oldestReadyAgeSeconds ?? 0) >= EMAIL_DISPATCH_ALERT_MS / 1000;
-    await health.set({ checkedAt: Timestamp.now(), success: true, overdue, stuckSendingSeen, indexFallback: queue.indexFallback });
+    await health.set({ checkedAt: Timestamp.now(), success: !configurationIssue, overdue, stuckSendingSeen, indexFallback: queue.indexFallback });
     if (overdue || stuckSendingSeen || queue.indexFallback) {
       console.warn('[emails] Cola requiere seguimiento', { ...queue, overdue, stuckSendingSeen });
     }
-    return NextResponse.json({ ok: true, processed: processed.length, ...counts, ids: processed,
+    return NextResponse.json({ ok: !configurationIssue, processed: processed.length, ...counts, ids: processed,
       queue: { ...queue, oldestReadyAgeSeconds, overdue, stuckSendingSeen } });
   } catch (error) {
     console.error('[emails] No se pudo consultar la cola', error);
