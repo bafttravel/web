@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { signInWithEmailAndPassword } from 'firebase/auth';
+import { operationsFetch } from '@/lib/operations/client';
 import {
   AlertTriangle,
   Check,
@@ -144,6 +145,8 @@ export default function LoginPage() {
       const auth = getAuthInstance();
       await configureAuthPersistence(auth, rememberMe);
       const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
+      await operationsFetch('/api/admin/auditoria/sesion', { method: 'POST', body: JSON.stringify({ action: 'login' }) },
+        () => userCredential.user.getIdToken()).catch((error) => console.error('[auditoria] inicio de sesión', error));
 
       sessionManager.recordLoginAttempt(email, true);
       sessionManager.clearLoginAttempts(email);

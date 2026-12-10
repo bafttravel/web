@@ -4,6 +4,8 @@ import { reservationFinancials, type BusinessReservation } from './calculations.
 import { effectiveLedger, hotelMovementLimit, providerPaymentLimit } from './finance.ts';
 import type { HotelMoneyMovement } from './hotel-accounts';
 import type { LedgerEntry, PaymentRecord } from './types';
+import { appendAuditEvent } from '../admin/audit-server.ts';
+import type { AuditActor } from '../admin/audit';
 
 type Batch = {
   requestId: string; kind: 'provider_payment' | HotelMoneyMovement; currency: string;
@@ -13,7 +15,7 @@ type Batch = {
 
 export class SettlementConflict extends Error {}
 
-export async function recordSettlementBatch(db: Firestore, recordedBy: string, batch: Batch, fingerprint: object) {
+export async function recordSettlementBatch(db: Firestore, recordedBy: string, batch: Batch, fingerprint: object, actor?: AuditActor) {
   const { requestId, kind, items, currency, method, note, occurredAt, receiptUrl } = batch;
   const digest = createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex');
   const partyKind = kind === 'provider_payment' ? 'provider' : 'hotel';
@@ -69,6 +71,11 @@ export async function recordSettlementBatch(db: Firestore, recordedBy: string, b
         reservationId, counterpartyId, amount, kind, currency, method, note, occurredAt, receiptUrl, reversalOf: '', pairedReservationId: '',
         batchId: requestId, ...(index === 0 ? { batchDigest: digest } : {}),
         recordedBy, createdAt: FieldValue.serverTimestamp(),
+      });
+      if (actor) appendAuditEvent(db, tx, actor, {
+        module: 'payments', action: 'payment', recordId: entryRefs[index].id,
+        label: byReservation.get(reservationId)?.reservation.reservationCode || reservationId,
+        after: { reservationId, counterpartyId, amount, kind, currency, method, occurredAt, batchId: requestId },
       });
     }
     // Both individual and batch payments update the parent, so concurrent writes revalidate balances.

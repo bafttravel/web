@@ -1,5 +1,3 @@
-import type { Timestamp } from 'firebase/firestore';
-
 export type VentaEmailJobType =
   | 'vendedor_aviso'
   | 'cliente_confirmacion_compra'
@@ -20,7 +18,7 @@ export function emailDeliveryPathForJobType(type: VentaEmailJobType): string {
   return 'emailDelivery.customerVoucher';
 }
 
-export function buildEmailJobDocument(input: {
+export function buildEmailJobDocument<TimestampValue>(input: {
   type: VentaEmailJobType;
   to: string;
   from: string | null;
@@ -29,8 +27,8 @@ export function buildEmailJobDocument(input: {
   html: string;
   text?: string | null;
   reservationId: string;
-  now: Timestamp;
-  nextAttemptAt?: Timestamp;
+  now: TimestampValue;
+  nextAttemptAt?: TimestampValue;
   extra?: Record<string, unknown>;
 }) {
   return {

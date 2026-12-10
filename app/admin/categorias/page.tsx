@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState, useMemo } from 'react';
-import { collection, getDocs, deleteDoc, doc, orderBy, query, getDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, orderBy, query, getDoc } from 'firebase/firestore';
+import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { db } from '@/lib/firebase';
 import { Categoria } from '@/types';
 import { deleteBlobByKey, getBlobKeyFromUrl } from '@/lib/utils/blob';
@@ -88,7 +89,7 @@ export default function CategoriasPage() {
         }
       }
 
-      await deleteDoc(doc(db, 'categorias', deleteId));
+      await writeAdminCatalog('categorias', [{ action: 'delete', id: deleteId }]);
       toast.success('Categoría eliminada correctamente');
       fetchCategorias();
     } catch (error) {

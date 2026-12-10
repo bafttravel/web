@@ -25,4 +25,4 @@ export type SalesDaySummary = {
   hasUnverifiedAmount: boolean;
 };
 
-export type SalesReservation = Reservation & { financialTotal: number | null };
+export type SalesReservation = Reservation & { financialTotal: number | null; hasExtras?: boolean };

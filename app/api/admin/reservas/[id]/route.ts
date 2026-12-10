@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { guardAdmin } from '@/lib/vendor-admin';
-import { deleteReservationPermanently } from '@/lib/admin/reservation-deletion';
+import { archiveReservation, ReservationArchiveConflict } from '@/lib/admin/reservation-deletion';
+import { auditActor } from '@/lib/admin/audit-server';
 import { canCompleteService, SERVICE_COMPLETION_JOB_ID, serviceCompletionDueAt } from '@/lib/reservas/service-completion';
 import { shortReservationStatusUrl } from '@/lib/reservas/status-link';
 import { legacyBaseUnitAmountAt, reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
@@ -69,29 +70,12 @@ export async function DELETE(request: Request, { params }: RouteContext) {
   if (!isValidReservationId(id)) return NextResponse.json({ error: 'Reserva inválida' }, { status: 400 });
 
   try {
-    const reservationRef = guard.db.collection('reservas').doc(id);
-    const reservationSnapshot = await reservationRef.get();
-    if (!reservationSnapshot.exists) return NextResponse.json({ ok: true, alreadyDeleted: true });
-
-    const reservation = reservationSnapshot.data() ?? {};
     const requestBody = await request.json().catch(() => null);
-    const expectedCode = String(reservation.reservationCode ?? id);
     const confirmationCode = typeof requestBody?.confirmationCode === 'string' ? requestBody.confirmationCode.trim() : '';
-    if (confirmationCode !== expectedCode) {
-      return NextResponse.json({ error: 'El código de reserva no coincide' }, { status: 400 });
-    }
-    const authorization = request.headers.get('authorization') ?? '';
-    const actor = authorization.startsWith('Bearer ')
-      ? await guard.auth.verifyIdToken(authorization.slice(7))
-      : null;
-    const result = await deleteReservationPermanently(
-      guard.db,
-      id,
-      String(actor?.email ?? actor?.uid ?? 'admin'),
-    );
-
+    const result = await archiveReservation(guard.db, id, auditActor(request, guard.user), confirmationCode);
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {
+    if (error instanceof ReservationArchiveConflict) return NextResponse.json({ error: error.message }, { status: 409 });
     console.error('[admin/reservas] No se pudo borrar la reserva', error);
     return NextResponse.json({ error: 'No se pudo completar el borrado de la reserva' }, { status: 500 });
   }

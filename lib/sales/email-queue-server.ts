@@ -1,5 +1,7 @@
 import { Timestamp, type DocumentData, type DocumentSnapshot, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { buildEmailDeliveryState, canCancelEmailJob, emailDeliveryPathForJobType, type VentaEmailJobStatus, type VentaEmailJobType } from './email-jobs.ts';
+import { appendAuditEvent } from '../admin/audit-server.ts';
+import type { AuditActor } from '../admin/audit';
 
 export type QueuedEmailJob = {
   status: VentaEmailJobStatus;
@@ -55,6 +57,7 @@ export function updateReservationEmailDelivery(
 export async function finishEmailJob(
   db: Firestore, jobId: string, job: QueuedEmailJob, fields: DocumentData,
   delivery: Parameters<typeof updateReservationEmailDelivery>[4] | null,
+  actor?: AuditActor,
 ) {
   const ref = db.collection('emailJobs').doc(jobId);
   await db.runTransaction(async (tx) => {
@@ -64,10 +67,17 @@ export async function finishEmailJob(
     const reservation = reservationRef ? await tx.get(reservationRef) : undefined;
     tx.update(ref, { ...fields, updatedAt: delivery?.now ?? Timestamp.now() });
     if (delivery) updateReservationEmailDelivery(tx, reservation, jobId, job, delivery);
+    if (actor) appendAuditEvent(db, tx, actor, {
+      module: 'emails', action: fields.status === 'cancelled' ? 'cancel' : fields.status === 'pending' ? 'update' : 'send',
+      recordId: jobId, label: String(reservation?.get('reservationCode') || job.reservationId || jobId),
+      before: { status: current.get('status') }, after: { status: fields.status, recipient: job.to, type: job.type,
+        reservationId: job.reservationId, sender: fields.lastAttemptFrom ?? null, providerMessageId: fields.providerMessageId ?? null,
+        reason: delivery?.error ?? fields.lastError ?? null, nextAttemptAt: fields.nextAttemptAt ?? null },
+    });
   });
 }
 
-export async function cancelQueuedEmails(db: Firestore, jobIds: string[], cancelledBy: string) {
+export async function cancelQueuedEmails(db: Firestore, jobIds: string[], cancelledBy: string, actor?: AuditActor) {
   const ids = [...new Set(jobIds)];
   let cancelled = 0;
   let failed = 0;
@@ -92,6 +102,11 @@ export async function cancelQueuedEmails(db: Firestore, jobIds: string[], cancel
           if (reservationRef) updateReservationEmailDelivery(tx, byPath.get(reservationRef.path), snap.id, job, {
             status: 'cancelled', now, error: administratorCancellationReason,
           });
+          if (actor) appendAuditEvent(db, tx, actor, {
+            module: 'emails', action: 'cancel', recordId: snap.id,
+            label: String((reservationRef && byPath.get(reservationRef.path)?.get('reservationCode')) || job.reservationId || snap.id),
+            before: { status: job.status }, after: { status: 'cancelled', recipient: job.to, type: job.type, reservationId: job.reservationId },
+          });
         }
         return candidates.length;
       });
@@ -103,7 +118,7 @@ export async function cancelQueuedEmails(db: Firestore, jobIds: string[], cancel
   return { cancelled, skipped: ids.length - cancelled - failed, failed };
 }
 
-export async function retryFailedEmail(db: Firestore, jobId: string) {
+export async function retryFailedEmail(db: Firestore, jobId: string, actor?: AuditActor) {
   const ref = db.collection('emailJobs').doc(jobId);
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
@@ -115,6 +130,10 @@ export async function retryFailedEmail(db: Firestore, jobId: string) {
     const now = Timestamp.now();
     tx.update(ref, { status: 'pending', retryAttempts: 0, nextAttemptAt: now, lastError: null, updatedAt: now });
     updateReservationEmailDelivery(tx, reservation, jobId, job, { status: 'queued', now, nextAttemptAt: now });
+    if (actor) appendAuditEvent(db, tx, actor, {
+      module: 'emails', action: 'update', recordId: jobId, label: String(reservation?.get('reservationCode') || job.reservationId || jobId),
+      before: { status: 'failed' }, after: { status: 'pending', recipient: job.to, type: job.type, reservationId: job.reservationId },
+    });
     return 'queued';
   });
 }

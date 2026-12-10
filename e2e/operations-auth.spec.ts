@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 test('new administrative reads never disclose business data without authentication', async ({ request }) => {
-  for (const path of ['/api/admin/reportes', '/api/admin/finanzas', '/api/admin/finanzas/detalle?reserva=test', '/api/admin/counterparties', '/api/admin/package-operations?id=test', '/api/admin/emails?view=queue']) {
+  for (const path of ['/api/admin/reportes', '/api/admin/finanzas', '/api/admin/finanzas/detalle?reserva=test', '/api/admin/counterparties', '/api/admin/package-operations?id=test', '/api/admin/emails?view=queue', '/api/admin/auditoria', '/api/admin/auditoria?archive=test']) {
     const response = await request.get(path);
     expect([401, 403, 500]).toContain(response.status());
     const body = await response.json();
@@ -14,7 +14,7 @@ test('new administrative reads never disclose business data without authenticati
   }
 });
 test('administrative writes reject unauthenticated requests before executing mutations', async ({ request }) => {
-  for (const path of ['/api/admin/finanzas', '/api/admin/finanzas/pagos-proveedores', '/api/admin/finanzas/pagos-hoteles', '/api/admin/reservation-payments', '/api/admin/counterparties', '/api/admin/package-operations', '/api/admin/comprobantes', '/api/admin/emails']) {
+  for (const path of ['/api/admin/finanzas', '/api/admin/finanzas/pagos-proveedores', '/api/admin/finanzas/pagos-hoteles', '/api/admin/reservation-payments', '/api/admin/counterparties', '/api/admin/package-operations', '/api/admin/comprobantes', '/api/admin/emails', '/api/admin/auditoria', '/api/admin/auditoria/sesion', '/api/admin/catalogos']) {
     const response = await request.post(path, { data: {} });
     expect([401, 403, 500]).toContain(response.status());
     expect((await response.json()).error).toBeTruthy();
@@ -59,4 +59,32 @@ test('the sale detail bundle compiles without importing server-only R2', async (
   const response = await request.get('/admin/ventas/test');
   expect(response.status()).toBe(200);
   expect(await response.text()).not.toContain('No se configuró R2_*');
+});
+
+test('the audit page builds and its archive download is protected', async ({ request }) => {
+  const page = await request.get('/admin/auditoria?view=archives');
+  expect(page.status()).toBe(200);
+  expect(await page.text()).not.toContain('No se configuró R2_*');
+  const attachment = await request.get('/api/admin/auditoria?archive=test&attachment=receipt');
+  expect(attachment.status()).toBe(401);
+});
+
+test('el portal de vendedores recupera el acceso por email', async ({ page, request }) => {
+  await page.route('**/api/vendor/password-reset', (route) => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postDataJSON()).toEqual({ email: 'vendedor@example.test' });
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto('/vendedor/login');
+  await page.getByRole('button', { name: '¿Olvidaste tu contraseña?' }).click();
+  await expect(page.getByText('DNI', { exact: true })).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Email de tu cuenta' }).fill('vendedor@example.test');
+  await page.getByRole('button', { name: 'Solicitar enlace' }).click();
+  await expect(page.getByRole('heading', { name: 'Revisá tu correo' })).toBeVisible();
+  await page.getByRole('button', { name: 'Volver al inicio de sesión' }).click();
+  await expect(page.getByRole('button', { name: 'Iniciar sesión' })).toBeVisible();
+
+  const oldRecovery = await request.post('/api/auth/password-recovery/start', { data: { role: 'vendor', dni: '00000000' } });
+  expect(oldRecovery.status()).toBe(400);
+  expect(await oldRecovery.json()).not.toHaveProperty('challengeToken');
 });

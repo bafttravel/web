@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { Timestamp, doc, getDoc, updateDoc } from 'firebase/firestore';
 import { z } from 'zod';
 import { db } from '@/lib/firebase';
-import { adminAuth } from '@/lib/firebaseAdmin';
+import { adminAuth, adminDb } from '@/lib/firebaseAdmin';
 import type { Auth } from 'firebase-admin/auth';
 import {
   PASSWORD_RECOVERY_COLLECTION,
@@ -10,6 +10,7 @@ import {
   validatePasswordStrength,
 } from '@/lib/auth/password-recovery';
 import { hashPasswordRecoveryToken } from '@/lib/auth/password-recovery.server';
+import { auditActor, recordAuditEvent } from '@/lib/admin/audit-server';
 
 export const runtime = 'nodejs';
 
@@ -86,6 +87,9 @@ export async function POST(request: Request) {
   }
 
   const session = sessionSnap.data() as any;
+  if (session.role !== 'admin') {
+    return NextResponse.json({ error: 'Este enlace ya no está disponible. Recuperá el acceso con tu email desde el Portal de Vendedores.' }, { status: 400 });
+  }
   if (session?.usedAt) {
     return NextResponse.json({ error: 'Este enlace ya fue utilizado.' }, { status: 409 });
   }
@@ -118,6 +122,12 @@ export async function POST(request: Request) {
   }
 
   await AUTH.updateUser(uid, { password: parsed.data.newPassword, disabled: false });
+  if (adminDb) {
+    await recordAuditEvent(adminDb, auditActor(request, { uid, email }), {
+      module: 'users', action: 'permissions', recordId: uid,
+      label: 'Restablecimiento de contraseña', after: { recovery: 'Completada' },
+    }).catch((error) => console.error('[auditoria] No se pudo registrar el restablecimiento', error));
+  }
 
   if (String(session?.referenceCollection ?? '').trim() && String(session?.referenceId ?? '').trim()) {
     const sourceRef = doc(
@@ -126,7 +136,6 @@ export async function POST(request: Request) {
       String(session.referenceId).trim()
     );
     await updateDoc(sourceRef, {
-      ...(session.role === 'vendor' ? { mustChangePassword: false } : {}),
       updatedAt: Timestamp.now(),
     }).catch(() => null);
   }
@@ -138,4 +147,3 @@ export async function POST(request: Request) {
 
   return NextResponse.json({ ok: true });
 }
-

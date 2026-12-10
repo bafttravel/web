@@ -11,6 +11,7 @@ import { ruleAmount, type BusinessReservation } from '@/lib/operations/calculati
 import { effectiveLedger, validateReservationProviderRate } from '@/lib/operations/finance';
 import { moneyLabel } from '@/lib/operations/currency';
 import { providerRatesRevision, providerRuleLabel, sameProviderRule } from '@/lib/operations/reservation-provider';
+import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 
 export const runtime = 'nodejs';
 const idSchema = z.string().min(1).max(128).refine((id) => !id.includes('/'));
@@ -121,6 +122,10 @@ export async function PATCH(request: Request) {
           status: current.status, actor: 'admin', createdAt: new Date(),
           note: providerNote || 'Datos operativos actualizados',
         }),
+      });
+      appendAuditEvent(guard.db, tx, auditActor(request, guard.user), {
+        module: 'reservations', action: 'update', recordId: reservationId, label: current.reservationCode || reservationId,
+        before: previous, after: operations,
       });
       return operations;
     });

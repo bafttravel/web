@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
+import { randomBytes } from 'node:crypto';
 import type { Auth } from 'firebase-admin/auth';
 import type { Firestore } from 'firebase-admin/firestore';
 import { adminAuth, adminDb } from '@/lib/firebaseAdmin';
 import { requireAdminToken } from '@/lib/adminAuth';
-import { normalizeDni } from '@/lib/auth/password-recovery';
 import { resend, getFromEmail, isResendConfigured } from '@/lib/resend';
 import { SITE_NAME, SITE_URL } from '@/lib/constants';
 import { siteConfig } from '@/lib/siteConfig';
@@ -11,12 +11,6 @@ import { siteConfig } from '@/lib/siteConfig';
 export const VENDORS_COLLECTION = 'vendors';
 export const REFERRAL_LINKS_COLLECTION = 'referralLinks';
 export const RESERVATIONS_COLLECTION = 'reservas';
-
-export { normalizeDni };
-
-export function isValidDni(dni: string): boolean {
-  return /^\d{7,8}$/.test(dni);
-}
 
 export function adminEmails(): string[] {
   const raw =
@@ -30,7 +24,7 @@ export function adminEmails(): string[] {
     .filter(Boolean);
 }
 
-type GuardOk = { auth: Auth; db: Firestore };
+type GuardOk = { auth: Auth; db: Firestore; user: { email?: string; localId?: string; uid?: string } };
 
 /** Verifica que Firebase Admin esté configurado y que quien llama sea admin. */
 export async function guardAdmin(request: Request): Promise<GuardOk | NextResponse> {
@@ -49,50 +43,59 @@ export async function guardAdmin(request: Request): Promise<GuardOk | NextRespon
     if (!email || !adminEmails().includes(email)) {
       return NextResponse.json({ error: 'No autorizado' }, { status: 403 });
     }
+    return { auth: adminAuth, db: adminDb, user: adminUser };
   } catch {
     return NextResponse.json({ error: 'Autenticación inválida' }, { status: 401 });
   }
-  return { auth: adminAuth, db: adminDb };
 }
 
-export async function sendVendorAccessEmail(to: string, action: 'create' | 'reset') {
-  if (!isResendConfigured() || !resend) {
-    console.warn('[resend] not configured, skipping sendVendorAccessEmail');
-    return;
+export async function findVendorAuthUser(auth: Auth, email: string, uid?: string) {
+  if (uid) {
+    try {
+      return await auth.getUser(uid);
+    } catch (error: unknown) {
+      if ((error as { code?: string })?.code !== 'auth/user-not-found') throw error;
+    }
   }
+  try {
+    return await auth.getUserByEmail(email);
+  } catch (error: unknown) {
+    if ((error as { code?: string })?.code !== 'auth/user-not-found') throw error;
+    return null;
+  }
+}
+
+export function createVendorAuthUser(auth: Auth, vendor: { email: string; name: string; active: boolean }) {
+  return auth.createUser({
+    email: vendor.email, displayName: vendor.name, disabled: !vendor.active,
+    password: `${randomBytes(32).toString('base64url')}aA1!`,
+  });
+}
+
+export async function sendVendorAccessEmail(auth: Auth, to: string, action: 'create' | 'reset'): Promise<boolean> {
+  if (!isResendConfigured() || !resend) return false;
   const fromName = `${SITE_NAME} • Portal de Vendedores`;
   const fromEmail = getFromEmail(false);
-  const replyTo = process.env.SUPPORT_EMAIL || getFromEmail(false);
-  const subject =
-    action === 'create'
-      ? `Tu acceso al Portal de Vendedores — ${SITE_NAME}`
-      : 'Contraseña restablecida — Portal de Vendedores';
-  const loginUrl = `${SITE_URL || process.env.NEXT_PUBLIC_SITE_URL || ''}/vendedor/login`;
-  const lead = action === 'create' ? 'Tu usuario ha sido creado.' : 'Tu contraseña fue restablecida.';
-  const html = `
-    <div style="font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; line-height: 1.6">
-      <h2 style="margin:0 0 12px">${SITE_NAME} — Portal de Vendedores</h2>
-      <p>${lead}</p>
-      <p>
-        Usuario (email): <strong>${to}</strong><br/>
-        Contraseña: <strong>tu número de DNI</strong> (solo números, sin puntos)
-      </p>
-      <p>Ingresá aquí: <a href="${loginUrl}">${loginUrl}</a></p>
-      <hr/>
-      <p style="font-size:12px; color:#666">Si no solicitaste este acceso, ignorá este correo.</p>
-    </div>
-  `;
-  const text =
-    `${lead}\n` +
-    `Usuario (email): ${to}\n` +
-    `Contraseña: tu número de DNI (solo números, sin puntos)\n` +
-    `Ingresá aquí: ${loginUrl}\n` +
-    `Si no solicitaste este acceso, ignorá este correo.`;
+  const subject = action === 'create' ? `Tu acceso al Portal de Vendedores — ${SITE_NAME}`
+    : `Restablecé tu contraseña del Portal de Vendedores — ${SITE_NAME}`;
+  const instructions = action === 'create'
+    ? 'Creá una contraseña para entrar al Portal de Vendedores.'
+    : 'Usá este enlace para elegir una nueva contraseña del Portal de Vendedores.';
   try {
-    const result: any = await resend.emails.send({ from: `${fromName} <${fromEmail}>`, to, subject, html, text, replyTo });
-    if (result?.error) console.error('[resend] sendVendorAccessEmail error', result.error);
+    const link = await auth.generatePasswordResetLink(to, {
+      url: new URL('/vendedor/login', SITE_URL).toString(),
+      handleCodeInApp: false,
+    });
+    const result = await resend.emails.send({
+      from: `${fromName} <${fromEmail}>`, to, subject,
+      text: `${instructions}\n\n${link}\n\nEl enlace es temporal y de un solo uso. Si no lo solicitaste, podés ignorar este correo.`,
+      replyTo: process.env.SUPPORT_EMAIL || fromEmail,
+    });
+    if (result.error) console.error('[vendedores] No se pudo enviar el enlace de acceso', result.error.name);
+    return Boolean(result.data?.id && !result.error);
   } catch (err) {
-    console.error('[resend] sendVendorAccessEmail exception', err instanceof Error ? err.message : String(err));
+    console.error('[vendedores] No se pudo generar o enviar el enlace de acceso', (err as { code?: string })?.code);
+    return false;
   }
 }
 
@@ -101,7 +104,6 @@ export function errorMessage(error: unknown): string {
     const code = String((error as { code: unknown }).code);
     if (code === 'auth/email-already-exists') return 'Ya existe un usuario con ese email.';
     if (code === 'auth/invalid-email') return 'Email inválido.';
-    if (code === 'auth/invalid-password') return 'DNI inválido para usar como contraseña.';
   }
   return error instanceof Error ? error.message : 'Error';
 }

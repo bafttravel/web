@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import { z } from 'zod';
+import { appendAuditEvent } from './audit-server.ts';
+import type { AuditActor } from './audit';
 import type { Reservation } from '@/components/landing-reserva/types';
 import type { Paquete, SeatLayoutTemplate } from '@/types';
 import { getOperationalSalidas, resolveDepartureConfig } from '../packages/resolve-departure.ts';
@@ -43,6 +45,7 @@ export async function changeReservationItinerary(
   input: z.infer<typeof itinerarySchema>,
   actorEmail: string,
   note?: string,
+  actor?: AuditActor,
 ): Promise<ItineraryPreview> {
   const ref = db.collection('reservas').doc(reservation.id);
   const maps = db.collection('seatReservations');
@@ -203,6 +206,11 @@ export async function changeReservationItinerary(
       updatedAt: now,
       statusHistory: FieldValue.arrayUnion({ status: current.status, actor: 'admin', actorEmail, createdAt: now,
         note: history }),
+    });
+    if (actor) appendAuditEvent(db, tx, actor, {
+      module: 'reservations', action: 'update', recordId: ref.id, label: current.reservationCode || ref.id,
+      before: { date: current.date, people: current.people, amountTotal: current.amountTotal },
+      after: { date: input.date, people, amountTotal, note: history },
     });
     return preview;
   });

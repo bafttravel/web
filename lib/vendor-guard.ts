@@ -7,6 +7,7 @@ export type VendorContext = {
   vendorId: string;
   vendor: Record<string, any>;
   email: string;
+  uid: string;
   allowedPackages: string[] | null;
 };
 
@@ -43,6 +44,7 @@ export async function guardVendor(request: Request): Promise<VendorContext | Nex
     vendorId: doc.id,
     vendor,
     email: String(vendor.email ?? email),
+    uid,
     allowedPackages: Array.isArray(allowed) && allowed.length > 0 ? allowed.map(String) : null,
   };
 }

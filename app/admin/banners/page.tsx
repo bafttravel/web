@@ -1,15 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useState } from 'react';
+import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import {
   collection,
   getDocs,
   query,
   orderBy as firestoreOrderBy,
-  writeBatch,
-  doc,
-  deleteDoc,
-  updateDoc,
 } from 'firebase/firestore';
 import { revalidateFrontPaths } from '@/lib/revalidate';
 import {
@@ -164,14 +161,9 @@ export default function BannersPage() {
     if (targetFilter !== 'all') return;
     try {
       setSavingOrder(true);
-      const batch = writeBatch(db);
-
-      banners.forEach((banner, index) => {
-        const ref = doc(db, 'banners', banner.id);
-        batch.update(ref, { orden: index + 1 });
-      });
-
-      await batch.commit();
+      await writeAdminCatalog('banners', banners.map((banner, index) => ({
+        action: 'update', id: banner.id, data: { orden: index + 1 },
+      })));
       await revalidateFrontPaths(['/']);
       toast.success('Orden actualizado');
       setOriginalBanners(banners);
@@ -185,7 +177,7 @@ export default function BannersPage() {
 
   const handleToggleActive = async (banner: BannerItem) => {
     try {
-      await updateDoc(doc(db, 'banners', banner.id), { activa: !banner.activa });
+      await writeAdminCatalog('banners', [{ action: 'update', id: banner.id, data: { activa: !banner.activa } }]);
       await revalidateFrontPaths(['/']);
       setBanners((prev) =>
         prev.map((item) =>
@@ -230,7 +222,7 @@ export default function BannersPage() {
           }
         }
       }
-      await deleteDoc(doc(db, 'banners', bannerId));
+      await writeAdminCatalog('banners', [{ action: 'delete', id: bannerId }]);
       await revalidateFrontPaths(['/']);
       toast.success('Banner eliminado');
       fetchBanners();

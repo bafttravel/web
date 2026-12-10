@@ -11,6 +11,7 @@ export const adminNavigation = [
   { label: 'Administración', items: [
     { label: 'Pagos', href: '/admin/pagos', icon: 'finance' },
     { label: 'Comisiones de vendedores', href: '/admin/referidos', icon: 'providers' },
+    { label: 'Auditoría', href: '/admin/auditoria', icon: 'documentation' },
   ] },
   { label: 'Contenido y comunicación', items: [
     { label: 'Categorías', href: '/admin/categorias', icon: 'categories' },

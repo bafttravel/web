@@ -1,12 +1,14 @@
 import { NextResponse } from 'next/server';
+import { appendAuditEvent, auditActor, recordAuditEvent } from '@/lib/admin/audit-server';
 import { z } from 'zod';
 import { Timestamp } from 'firebase-admin/firestore';
 import {
   VENDORS_COLLECTION,
+  adminEmails,
+  createVendorAuthUser,
   errorMessage,
+  findVendorAuthUser,
   guardAdmin,
-  isValidDni,
-  normalizeDni,
   sendVendorAccessEmail,
 } from '@/lib/vendor-admin';
 
@@ -17,12 +19,6 @@ const schema = z.object({
   vendorId: z.string().min(1),
 });
 
-/**
- * Acciones sobre el acceso de un vendedor ya existente.
- * La contraseña siempre es el DNI guardado en el vendedor.
- * - create: repara/crea el usuario de Auth de un vendedor sin acceso.
- * - reset: vuelve a fijar la contraseña al DNI.
- */
 export async function POST(request: Request) {
   const guard = await guardAdmin(request);
   if (guard instanceof NextResponse) return guard;
@@ -35,39 +31,54 @@ export async function POST(request: Request) {
   const ref = db.collection(VENDORS_COLLECTION).doc(vendorId);
   const snap = await ref.get();
   if (!snap.exists) return NextResponse.json({ error: 'Vendedor no encontrado' }, { status: 404 });
-  const vendor = snap.data() as any;
-  const email = String(vendor.email ?? '').toLowerCase();
-  const dni = normalizeDni(vendor.normalizedDni ?? vendor.dni);
+  const vendor = snap.data()!;
+  const email = String(vendor.email ?? '').trim().toLowerCase();
+  if (!email || adminEmails().includes(email)) {
+    return NextResponse.json({ error: 'Revisá el email de acceso del vendedor.' }, { status: 400 });
+  }
+  const actor = auditActor(request, guard.user);
 
   try {
-    const findUser = async () => {
-      const uid = String(vendor.authUid ?? '').trim();
-      if (uid) {
-        const byUid = await auth.getUser(uid).catch(() => null);
-        if (byUid) return byUid;
-      }
-      return auth.getUserByEmail(email).catch(() => null);
-    };
+    const existing = await findVendorAuthUser(auth, email, vendor.authUid);
+    if (existing && existing.email?.toLowerCase() !== email) {
+      return NextResponse.json({ error: 'La cuenta de acceso tiene otro email. Actualizá el email desde la ficha.' }, { status: 409 });
+    }
 
-    if (action === 'create' || action === 'reset') {
-      if (!isValidDni(dni)) {
-        return NextResponse.json({ error: 'El vendedor no tiene un DNI válido (7 u 8 dígitos). Editalo primero.' }, { status: 400 });
+    if (action === 'reset') {
+      if (!vendor.active || !existing || existing.disabled) {
+        return NextResponse.json({ error: 'El vendedor necesita un acceso activo para recibir el enlace.' }, { status: 409 });
       }
-      let user = await findUser();
-      if (user) {
-        await auth.updateUser(user.uid, { password: dni, disabled: false, emailVerified: true });
-      } else {
-        user = await auth.createUser({ email, password: dni, displayName: vendor.name, emailVerified: true });
-      }
-      await ref.update({ authUid: user.uid, active: true, mustChangePassword: false, updatedAt: Timestamp.now() });
-      await sendVendorAccessEmail(email, action);
-      return NextResponse.json({ ok: true, authUid: user.uid });
+      const inviteSent = await sendVendorAccessEmail(auth, email, 'reset');
+      await recordAuditEvent(db, actor, {
+        module: 'users', action: 'permissions', recordId: vendorId, label: email,
+        after: { action: 'Solicitud de restablecimiento de contraseña', emailSent: inviteSent },
+      }).catch((error) => console.error('[vendedores] No se pudo registrar el envío del enlace', error));
+      return NextResponse.json({ ok: true, inviteSent });
+    }
+
+    if (action === 'create') {
+      const user = existing ?? await createVendorAuthUser(auth, { email, name: vendor.name, active: true });
+      if (existing?.disabled) await auth.updateUser(user.uid, { disabled: false });
+      const batch = db.batch();
+      batch.update(ref, { authUid: user.uid, active: true, updatedAt: Timestamp.now() });
+      appendAuditEvent(db, batch, actor, {
+        module: 'users', action: 'permissions', recordId: vendorId, label: email,
+        before: { active: vendor.active }, after: { active: true, action: 'Alta de acceso' },
+      });
+      await batch.commit();
+      const inviteSent = await sendVendorAccessEmail(auth, email, 'create');
+      return NextResponse.json({ ok: true, authUid: user.uid, inviteSent });
     }
 
     const enable = action === 'enable';
-    const user = await findUser();
-    if (user) await auth.updateUser(user.uid, { disabled: !enable });
-    await ref.update({ active: enable, updatedAt: Timestamp.now() });
+    if (existing) await auth.updateUser(existing.uid, { disabled: !enable });
+    const batch = db.batch();
+    batch.update(ref, { active: enable, updatedAt: Timestamp.now() });
+    appendAuditEvent(db, batch, actor, {
+      module: 'users', action: 'permissions', recordId: vendorId, label: email,
+      before: { active: vendor.active }, after: { active: enable },
+    });
+    await batch.commit();
     return NextResponse.json({ ok: true });
   } catch (error) {
     return NextResponse.json({ error: errorMessage(error) }, { status: 500 });

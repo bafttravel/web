@@ -2,17 +2,15 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { collection, doc, getDocs, limit, query, updateDoc, where } from 'firebase/firestore';
+import { doc, updateDoc } from 'firebase/firestore';
 import { signInWithEmailAndPassword, updatePassword } from 'firebase/auth';
 import {
   Check,
   Eye,
   EyeOff,
-  IdCard,
   KeyRound,
   Loader2,
   Lock,
-  LockKeyhole,
   Mail,
   ShieldCheck,
   AlertTriangle,
@@ -27,9 +25,11 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import AuthPortalShell from '@/components/auth/AuthPortalShell';
-import { normalizeDni, validatePasswordStrength } from '@/lib/auth/password-recovery';
+import { validatePasswordStrength } from '@/lib/auth/password-recovery';
+import { VendorApiError, vendorFetch } from '@/lib/vendor-client';
+import type { VendorProfile } from '@/components/vendor/VendorContext';
 
-type ViewState = 'login' | 'recover-dni' | 'recover-reset' | 'recover-success';
+type ViewState = 'login' | 'recover' | 'recover-success';
 
 export default function VendorLoginPage() {
   const router = useRouter();
@@ -43,12 +43,6 @@ export default function VendorLoginPage() {
   const [loading, setLoading] = useState(false);
 
   const [view, setView] = useState<ViewState>('login');
-  const [dni, setDni] = useState('');
-  const [challengeToken, setChallengeToken] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showNewPassword, setShowNewPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [recoveryLoading, setRecoveryLoading] = useState(false);
 
   const [mustChangeOpen, setMustChangeOpen] = useState(false);
@@ -56,30 +50,27 @@ export default function VendorLoginPage() {
   const [mustChangePasswordConfirm, setMustChangePasswordConfirm] = useState('');
   const [vendorDocId, setVendorDocId] = useState<string | null>(null);
 
-  const passwordHint = useMemo(() => validatePasswordStrength(newPassword), [newPassword]);
   const mustChangePasswordHint = useMemo(
     () => validatePasswordStrength(mustChangePasswordValue),
     [mustChangePasswordValue]
   );
 
   useEffect(() => {
-    const check = async () => {
-      if (!user?.email) return;
-      const q = query(collection(db, 'vendors'), where('email', '==', user.email), limit(1));
-      const snap = await getDocs(q);
-      if (snap.docs[0]) router.replace('/vendedor');
-    };
-    check();
-  }, [router, user]);
+    if (!user || loading || view !== 'login') return;
+    let cancelled = false;
+    vendorFetch<{ vendor: VendorProfile }>(user, '/api/vendor/me').then(({ vendor }) => {
+      if (cancelled) return;
+      if (vendor.mustChangePassword) {
+        setVendorDocId(vendor.id);
+        setMustChangeOpen(true);
+      } else {
+        router.replace('/vendedor');
+      }
+    }).catch(() => null);
+    return () => { cancelled = true; };
+  }, [router, user, loading, view]);
 
-  const resetRecoveryState = () => {
-    setDni('');
-    setChallengeToken('');
-    setNewPassword('');
-    setConfirmPassword('');
-    setRecoveryLoading(false);
-    setView('login');
-  };
+  const backToLogin = () => setView('login');
 
   const handleLogin = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -87,19 +78,11 @@ export default function VendorLoginPage() {
     try {
       const auth = getAuthInstance();
       await configureAuthPersistence(auth, rememberMe);
-      await signInWithEmailAndPassword(auth, email.trim(), password);
-
-      const q = query(collection(db, 'vendors'), where('email', '==', email.trim().toLowerCase()), limit(1));
-      const snap = await getDocs(q);
-      const vendor = snap.docs[0];
-      if (!vendor || !(vendor.data() as any).active) {
-        await auth.signOut().catch(() => null);
-        toast.error('No estás autorizado como vendedor.');
-        return;
-      }
+      const { user } = await signInWithEmailAndPassword(auth, email.trim(), password);
+      const { vendor } = await vendorFetch<{ vendor: VendorProfile }>(user, '/api/vendor/me');
 
       setVendorDocId(vendor.id);
-      if (Boolean((vendor.data() as any).mustChangePassword)) {
+      if (vendor.mustChangePassword) {
         setMustChangeOpen(true);
         toast.message('Necesitás actualizar tu contraseña para continuar.');
         return;
@@ -109,7 +92,10 @@ export default function VendorLoginPage() {
       router.replace('/vendedor');
     } catch (error) {
       let description = 'No se pudo iniciar sesión.';
-      if (error && typeof error === 'object' && 'code' in error) {
+      if (error instanceof VendorApiError) {
+        await getAuthInstance().signOut().catch(() => null);
+        description = error.status === 403 ? 'No estás autorizado como vendedor.' : error.message;
+      } else if (error && typeof error === 'object' && 'code' in error) {
         switch ((error as { code: string }).code) {
           case 'auth/invalid-credential':
           case 'auth/user-not-found':
@@ -132,78 +118,18 @@ export default function VendorLoginPage() {
 
   const handleStartRecovery = async (event: React.FormEvent) => {
     event.preventDefault();
-    const normalized = normalizeDni(dni);
-    if (normalized.length < 7) {
-      toast.error('Ingresá un DNI válido.');
-      return;
-    }
-
     setRecoveryLoading(true);
     try {
-      const response = await fetch('/api/auth/password-recovery/start', {
+      const response = await fetch('/api/vendor/password-reset', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role: 'vendor', dni: normalized }),
+        body: JSON.stringify({ email: email.trim() }),
       });
       const data = await response.json().catch(() => null);
-      if (!response.ok || !data?.challengeToken) {
-        throw new Error(data?.error || 'No pudimos validar tu identidad.');
-      }
-
-      setChallengeToken(String(data.challengeToken));
-      setView('recover-reset');
-      toast.success('Identidad validada', {
-        description: 'Ahora podés crear una nueva contraseña.',
-      });
-    } catch (error) {
-      toast.error('No pudimos continuar', {
-        description: error instanceof Error ? error.message : 'Probá nuevamente.',
-      });
-    } finally {
-      setRecoveryLoading(false);
-    }
-  };
-
-  const handleCompleteRecovery = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!challengeToken) {
-      toast.error('La sesión de recuperación ya no es válida.');
-      setView('recover-dni');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      toast.error('Las contraseñas no coinciden.');
-      return;
-    }
-    if (passwordHint) {
-      toast.error(passwordHint);
-      return;
-    }
-
-    setRecoveryLoading(true);
-    try {
-      const response = await fetch('/api/auth/password-recovery/complete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          challengeToken,
-          newPassword,
-        }),
-      });
-      const data = await response.json().catch(() => null);
-      if (!response.ok) {
-        throw new Error(data?.error || 'No pudimos cambiar tu contraseña.');
-      }
-
+      if (!response.ok || !data?.ok) throw new Error('No se pudo solicitar el enlace.');
       setView('recover-success');
-      setChallengeToken('');
-      setNewPassword('');
-      setConfirmPassword('');
-      toast.success('Contraseña actualizada');
-    } catch (error) {
-      toast.error('No pudimos actualizar la contraseña', {
-        description: error instanceof Error ? error.message : 'Probá nuevamente.',
-      });
+    } catch {
+      toast.error('No se pudo solicitar el enlace. Intentá nuevamente.');
     } finally {
       setRecoveryLoading(false);
     }
@@ -304,7 +230,7 @@ export default function VendorLoginPage() {
 
         <button
           type="button"
-          onClick={() => setView('recover-dni')}
+          onClick={() => { setPassword(''); setView('recover'); }}
           className="font-medium text-[#2354E6] transition hover:text-[#1639A8]"
         >
           ¿Olvidaste tu contraseña?
@@ -322,24 +248,23 @@ export default function VendorLoginPage() {
     </form>
   );
 
-  const renderRecoverDni = () => (
+  const renderRecovery = () => (
     <form onSubmit={handleStartRecovery} className="space-y-5">
-      <div className="rounded-2xl border border-[#E4EAF4] bg-[#F8FAFD] px-4 py-3 text-xs leading-5 text-[#5E6B88]">
-        Usá el DNI cargado en tu perfil de vendedor. Si todavía no está configurado, primero debe actualizarse desde el panel administrador.
-      </div>
       <div className="space-y-2">
-        <Label htmlFor="dni" className="text-sm font-semibold text-[#24335B]">
-          DNI
+        <Label htmlFor="recovery-email" className="text-sm font-semibold text-[#24335B]">
+          Email de tu cuenta
         </Label>
         <div className="relative">
-          <IdCard className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7F8AA5]" />
+          <Mail className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7F8AA5]" />
           <Input
-            id="dni"
-            inputMode="numeric"
-            value={dni}
-            onChange={(event) => setDni(normalizeDni(event.target.value))}
-            placeholder="Ingresá tu número de DNI"
+            id="recovery-email"
+            type="email"
+            autoComplete="email"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            placeholder="Ingresá tu email"
             disabled={recoveryLoading}
+            required
             className="h-12 rounded-2xl border-[#D6DEEC] bg-white px-11 text-[15px] shadow-none"
           />
         </div>
@@ -351,79 +276,7 @@ export default function VendorLoginPage() {
         className="h-12 w-full rounded-2xl bg-[linear-gradient(135deg,#0F1F52_0%,#0B2F7D_100%)] text-sm font-semibold text-white shadow-[0_14px_30px_rgba(15,31,82,0.26)] transition hover:opacity-95"
       >
         {recoveryLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-        Validar identidad
-      </Button>
-    </form>
-  );
-
-  const renderRecoverReset = () => (
-    <form onSubmit={handleCompleteRecovery} className="space-y-5">
-      <div className="space-y-2">
-        <Label htmlFor="newPassword" className="text-sm font-semibold text-[#24335B]">
-          Nueva contraseña
-        </Label>
-        <div className="relative">
-          <KeyRound className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7F8AA5]" />
-          <Input
-            id="newPassword"
-            type={showNewPassword ? 'text' : 'password'}
-            value={newPassword}
-            onChange={(event) => setNewPassword(event.target.value)}
-            placeholder="Creá una contraseña segura"
-            disabled={recoveryLoading}
-            className="h-12 rounded-2xl border-[#D6DEEC] bg-white px-11 pr-11 text-[15px] shadow-none"
-          />
-          <button
-            type="button"
-            onClick={() => setShowNewPassword((value) => !value)}
-            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-xl p-2 text-[#7F8AA5] transition hover:bg-[#F2F5FB] hover:text-[#223460]"
-          >
-            {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-          </button>
-        </div>
-      </div>
-
-      <div className="space-y-2">
-        <Label htmlFor="confirmPassword" className="text-sm font-semibold text-[#24335B]">
-          Confirmar contraseña
-        </Label>
-        <div className="relative">
-          <LockKeyhole className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7F8AA5]" />
-          <Input
-            id="confirmPassword"
-            type={showConfirmPassword ? 'text' : 'password'}
-            value={confirmPassword}
-            onChange={(event) => setConfirmPassword(event.target.value)}
-            placeholder="Repetí la nueva contraseña"
-            disabled={recoveryLoading}
-            className="h-12 rounded-2xl border-[#D6DEEC] bg-white px-11 pr-11 text-[15px] shadow-none"
-          />
-          <button
-            type="button"
-            onClick={() => setShowConfirmPassword((value) => !value)}
-            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-xl p-2 text-[#7F8AA5] transition hover:bg-[#F2F5FB] hover:text-[#223460]"
-          >
-            {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-          </button>
-        </div>
-      </div>
-
-      <div className="rounded-2xl border border-[#E1E7F2] bg-[#F8FAFD] px-4 py-3 text-xs leading-5 text-[#5E6B88]">
-        <p className="font-semibold text-[#24335B]">La nueva contraseña debe incluir:</p>
-        <ul className="mt-1 space-y-1">
-          <li>8 caracteres o más</li>
-          <li>Mayúscula, minúscula, número y símbolo</li>
-          {newPassword ? <li>{passwordHint ?? 'La estructura es válida.'}</li> : null}
-        </ul>
-      </div>
-
-      <Button
-        type="submit"
-        disabled={recoveryLoading}
-        className="h-12 w-full rounded-2xl bg-[linear-gradient(135deg,#0F1F52_0%,#0B2F7D_100%)] text-sm font-semibold text-white shadow-[0_14px_30px_rgba(15,31,82,0.26)] transition hover:opacity-95"
-      >
-        {recoveryLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-        Guardar nueva contraseña
+        Solicitar enlace
       </Button>
     </form>
   );
@@ -431,11 +284,11 @@ export default function VendorLoginPage() {
   const renderRecoverSuccess = () => (
     <div className="space-y-5">
       <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-4 text-sm text-emerald-900">
-        La contraseña fue actualizada correctamente. Ya podés volver a ingresar al portal de vendedores.
+        Si el email corresponde a una cuenta activa, vas a recibir un enlace para elegir una nueva contraseña.
       </div>
       <Button
         type="button"
-        onClick={resetRecoveryState}
+        onClick={backToLogin}
         className="h-12 w-full rounded-2xl bg-[linear-gradient(135deg,#0F1F52_0%,#0B2F7D_100%)] text-sm font-semibold text-white shadow-[0_14px_30px_rgba(15,31,82,0.26)] transition hover:opacity-95"
       >
         Volver al inicio de sesión
@@ -454,33 +307,22 @@ export default function VendorLoginPage() {
         >
           {renderLogin()}
         </AuthPortalShell>
-      ) : view === 'recover-dni' ? (
+      ) : view === 'recover' ? (
         <AuthPortalShell
           roleLabel="Portal de Vendedores"
           title="Recuperar contraseña"
-          subtitle="Validá tu identidad con el DNI registrado para habilitar el cambio de contraseña."
+          subtitle="Ingresá el email que usás para iniciar sesión."
           icon={<ShieldCheck className="h-9 w-9" />}
           backLabel="Volver al login"
-          onBack={resetRecoveryState}
+          onBack={recoveryLoading ? undefined : backToLogin}
         >
-          {renderRecoverDni()}
-        </AuthPortalShell>
-      ) : view === 'recover-reset' ? (
-        <AuthPortalShell
-          roleLabel="Portal de Vendedores"
-          title="Nueva contraseña"
-          subtitle="Definí una nueva clave segura. Este acceso de recuperación es temporal y de un solo uso."
-          icon={<KeyRound className="h-9 w-9" />}
-          backLabel="Volver al login"
-          onBack={resetRecoveryState}
-        >
-          {renderRecoverReset()}
+          {renderRecovery()}
         </AuthPortalShell>
       ) : (
         <AuthPortalShell
           roleLabel="Portal de Vendedores"
-          title="Contraseña actualizada"
-          subtitle="Tu cuenta ya quedó protegida con la nueva contraseña y podés volver a ingresar."
+          title="Revisá tu correo"
+          subtitle="El enlace de recuperación es temporal y de un solo uso."
           icon={<Check className="h-9 w-9" />}
           status="success"
         >

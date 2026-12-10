@@ -1,4 +1,5 @@
-import { Timestamp, addDoc, collection, getDocs, onSnapshot, orderBy, query, where, type QuerySnapshot, type DocumentData } from 'firebase/firestore';
+import { Timestamp, collection, getDocs, onSnapshot, orderBy, query, where, type QuerySnapshot, type DocumentData } from 'firebase/firestore';
+import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { db } from '@/lib/firebase';
 import type { Categoria } from '@/types';
 import {
@@ -135,15 +136,15 @@ export async function createExcursionType(label: string): Promise<ExcursionTypeO
   const existing = existingTypes.find((item) => item.value === normalizedValue);
   if (existing) return existing;
 
-  const ref = await addDoc(collection(db, 'excursionTypes'), {
+  const { ids: [id] } = await writeAdminCatalog('excursionTypes', [{ action: 'create', data: {
     label: normalizedLabel,
     value: normalizedValue,
     active: true,
     createdAt: Timestamp.now(),
-  });
+  } }]);
 
   return {
-    id: ref.id,
+    id,
     label: normalizedLabel,
     value: normalizedValue,
   };

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Reservation } from '@/components/landing-reserva/types';
 import type { Order } from '@/types';
 import { requireAdminToken } from '@/lib/adminAuth';
-import { normalizeSalesReservationCode, salesReservationCodeQuery, salesReservationCodeValues } from '@/lib/admin/sales-search';
+import { matchesSalesExtras, normalizeSalesReservationCode, salesExtrasFilters, salesReservationCodeQuery, salesReservationCodeValues } from '@/lib/admin/sales-search';
 import { orderSalesStatus, reservationSalesChannel, reservationSalesStatus, type SalesDaySummary, type SalesReservation } from '@/lib/admin/sales-page';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
 import { adminDb } from '@/lib/firebaseAdmin';
@@ -12,6 +12,7 @@ import { computeVentaFinance } from '@/lib/sales/finance';
 import { reservationBusinessStatus } from '@/lib/reservas/business-status';
 import { reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
 import { argentinaDateKey } from '@/lib/admin/dates';
+import { formatReservationExtras } from '@/lib/reservas/customer-extras';
 
 export const runtime = 'nodejs';
 
@@ -128,6 +129,10 @@ export async function GET(request: Request) {
   const packageId = params.get('package') || 'all';
   const date = params.get('date') || '';
   const channel = params.get('channel') || 'all';
+  const extras = z.enum(salesExtrasFilters).safeParse(params.get('extras') || 'all');
+  if (!extras.success) return NextResponse.json({ error: 'Filtro de adicionales inválido' }, { status: 400 });
+  const extrasFilter = extras.data;
+  const extraName = (params.get('extraName') ?? '').trim().slice(0, 120);
   const matches = (row: { packageId?: string; date?: string; channel?: string }) =>
     (packageId === 'all' || row.packageId === packageId) && (!date || row.date === date) && (channel === 'all' || row.channel === channel);
 
@@ -154,21 +159,29 @@ export async function GET(request: Request) {
       if (collection === 'orders') {
         const order = { ...doc.data(), id: doc.id } as Order;
         const item = order.items?.[0];
+        const labels = (order.items ?? []).flatMap((entry) => formatReservationExtras(entry.selectedExtras));
+        const hasExtras = labels.length > 0 || Boolean(order.items?.some((entry) => (entry.extrasTotalAmount ?? 0) > 0));
         if (order.reservationIds?.length || !allowedStatus(orderSalesStatus(order)) ||
+            !matchesSalesExtras(extrasFilter, extraName, labels, hasExtras) ||
             !matches({ packageId: item?.packageId, date: item?.date, channel: 'mercadopago' }) ||
             !matchesText(search, [order.id, order.customer?.name, order.customer?.email, order.payment?.paymentId,
-              order.payment?.externalReference, item?.packageTitle, item?.holdId, ...(item?.selectedSeats ?? [])])) return null;
+              order.payment?.externalReference, item?.packageTitle, item?.holdId, ...labels])) return null;
         return { kind: 'order', order } as const;
       }
       const reservation = { ...doc.data(), id: doc.id } as Reservation;
+      const extraLabels = formatReservationExtras(reservation.selectedExtras);
+      if (extraName && !matchesSalesExtras('all', extraName, extraLabels, extraLabels.length > 0)) return null;
       if (!matches({ packageId: reservation.packageId || reservation.experienceId, date: reservation.date, channel: reservationSalesChannel(reservation) }) ||
           (!exactOnly && !matchesText(search, [reservation.reservationCode, reservation.id, reservation.customerName,
-            reservation.customerEmail, reservation.experienceTitle, reservation.mercadoPagoPaymentId, reservation.referredBy?.vendorName])) ||
+            reservation.customerEmail, reservation.experienceTitle, reservation.mercadoPagoPaymentId, reservation.referredBy?.vendorName, ...extraLabels])) ||
           (reservation.status === 'cancelled' && !allowedStatus('cancelled'))) return null;
       const finance = await saleFinance(doc);
+      const hasExtras = extraLabels.length > 0 || (reservation.extrasTotalAmount ?? 0) > 0 ||
+        finance.priceMovements.some((movement) => movement.kind === 'extra');
+      if (!matchesSalesExtras(extrasFilter, '', extraLabels, hasExtras)) return null;
       reservation.businessStatus = reservationBusinessStatus(reservation, finance);
       const financialTotal = verifiedTotal(reservation.amountTotal, finance);
-      return allowedStatus(reservationSalesStatus(reservation)) ? { kind: 'reservation', reservation: { ...reservation, financialTotal } } as const : null;
+      return allowedStatus(reservationSalesStatus(reservation)) ? { kind: 'reservation', reservation: { ...reservation, financialTotal, hasExtras } } as const : null;
     }
 
     let inspected = 0;

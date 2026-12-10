@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { auditGatewayPayment, findGatewayReservationArchive } from '@/lib/sales/payment-audit';
 import { compareGatewayPayment, completedCheckoutStatuses, mercadoPagoEvidence, pendingCheckoutStatuses } from '@/lib/sales/payment-reconciliation';
 import { getPayment, isPaymentApproved, isPaymentRejected, mapPaymentStatusToReservationStatus } from '@/lib/mercadopago';
 import { getFromEmail, isResendConfigured, resend } from '@/lib/resend';
@@ -514,6 +515,7 @@ export async function POST(request: Request) {
           const currentIntent = (await tx.get(intentRef)).data();
           if (!canApplyPayment(currentIntent)) return false;
           const pendingWrites: Array<() => void> = [];
+          const newReservations: Array<{ id: string; code: string }> = [];
           const queueUpdate = (ref: any, data: any) => {
             pendingWrites.push(() => tx.update(ref, data));
           };
@@ -781,6 +783,7 @@ export async function POST(request: Request) {
             const paymentRef = doc(collection(db, 'reservas', reservationId, 'payments'), String(paymentId));
 
             const reservaSnap = await tx.get(reservaRef);
+            if (!reservaSnap.exists() && (await findGatewayReservationArchive(reservationId))?.exists) continue;
             const emailClienteConfirmSnap = await tx.get(emailClienteConfirmRef);
             const emailClienteVoucherSnap = await tx.get(emailClienteVoucherRef);
             const emailAdminSnap = await tx.get(emailAdminRef);
@@ -824,6 +827,7 @@ export async function POST(request: Request) {
               }
 
               const reservationCode = reservedCodes[idx] ?? `TMP-${reservationId.slice(-8).toUpperCase()}`;
+              newReservations.push({ id: reservationId, code: reservationCode });
               const siteUrl = String(process.env.NEXT_PUBLIC_SITE_URL ?? '').trim().replace(/\/+$/, '');
               const lookupUrl = siteUrl
                 ? `${siteUrl}/consultar-reserva?code=${encodeURIComponent(reservationCode)}`
@@ -1277,7 +1281,7 @@ export async function POST(request: Request) {
           }
           flushWrites();
           tx.update(intentRef, intentUpdate(isPixPending));
-          return true;
+          return newReservations;
         });
         if (!applied) return NextResponse.json({ received: true, processed: false });
 
@@ -1290,6 +1294,11 @@ export async function POST(request: Request) {
           status: 'processed',
         });
 
+        await auditGatewayPayment('mercadopago', {
+          paymentId: String(paymentId), orderId: orderId ?? undefined, status: paymentStatus,
+          amount: typeof paymentInfo.transaction_amount === 'number' ? Math.round(paymentInfo.transaction_amount * 100) : null,
+          currency: String(paymentInfo.currency_id ?? ''), newReservations: applied,
+        }, request);
         if (isApproved && orderId) {
           const savedOrder = await getDoc(doc(db, 'orders', orderId));
           const ids = savedOrder.data()?.reservationIds ?? [];
@@ -1424,6 +1433,13 @@ export async function POST(request: Request) {
         const currentIntent = (await tx.get(intentRef)).data();
         if (!canApplyPayment(currentIntent) || reconciliation && !customerEmail) return null;
         const reservaSnap = await tx.get(reservaRef);
+        if (!reservaSnap.exists()) {
+          const archived = await findGatewayReservationArchive(reservationId);
+          if (archived?.exists) {
+            tx.update(intentRef, intentUpdate(isPixPending));
+            return { hadReserva: true, code: String(archived.get('reservationCode') ?? '') };
+          }
+        }
         const emailClienteConfirmSnap = await tx.get(emailClienteConfirmRef);
         const emailClienteVoucherSnap = await tx.get(emailClienteVoucherRef);
         const emailAdminSnap = await tx.get(emailAdminRef);
@@ -1735,12 +1751,19 @@ export async function POST(request: Request) {
         tx.update(intentRef, intentUpdate(isPixPending));
         return {
           hadReserva: reservaSnap.exists(),
+          code: String(reservaSnap.get('reservationCode') ?? reservationCode),
           hadEmailCliente: emailClienteConfirmSnap.exists(),
           hadEmailAdmin: emailAdminSnap.exists(),
         };
       });
 
       if (!txResult) return NextResponse.json({ received: true, processed: false });
+      await auditGatewayPayment('mercadopago', {
+        paymentId: String(paymentId), reservationId, code: txResult.code, status: paymentStatus,
+        amount: typeof paymentInfo.transaction_amount === 'number' ? Math.round(paymentInfo.transaction_amount * 100) : null,
+        currency: String(paymentInfo.currency_id ?? currency ?? ''),
+        newReservations: txResult.hadReserva ? [] : [{ id: reservationId, code: txResult.code }],
+      }, request);
       console.log('[mercadopago-webhook] Reserva procesada', {
         reservationId,
         paymentId,

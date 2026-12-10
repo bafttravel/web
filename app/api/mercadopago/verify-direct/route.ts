@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { auditGatewayPayment, findGatewayReservationArchive } from '@/lib/sales/payment-audit';
 import { compareGatewayPayment, completedCheckoutStatuses, mercadoPagoEvidence } from '@/lib/sales/payment-reconciliation';
 import { z } from 'zod';
 import { db } from '@/lib/firebase';
@@ -435,7 +436,8 @@ export async function POST(request: Request) {
       if (!current || (current.provider && current.provider !== 'mercadopago') || compareGatewayPayment(current, mercadoPagoEvidence(paymentInfo)) ||
           completedCheckoutStatuses.includes(String(current.status)) && String(current.mercadoPagoPaymentId ?? '') !== directPaymentId) return false;
       const reservaSnap = await tx.get(reservaRef);
-      if (reservaSnap.exists()) return true;
+      if (reservaSnap.exists()) return { created: false, code: String(reservaSnap.get('reservationCode') ?? '') };
+      if ((await findGatewayReservationArchive(reservationId))?.exists) return false;
       const emailClienteConfirmSnap = await tx.get(emailClienteConfirmRef);
       const emailClienteVoucherSnap = await tx.get(emailClienteVoucherRef);
       const emailAdminSnap = await tx.get(emailAdminRef);
@@ -609,9 +611,14 @@ export async function POST(request: Request) {
       tx.update(intentRef, {
         status: 'completed', mercadoPagoPaymentId: directPaymentId, mercadoPagoStatus: directPaymentStatus, updatedAt: now,
       });
-      return true;
+      return { created: true, code: reservationCode };
     });
     if (!applied) return NextResponse.json({ error: 'El checkout cambió y requiere revisión.' }, { status: 409 });
+    await auditGatewayPayment('mercadopago', {
+      paymentId: String(directPaymentId), reservationId, code: applied.code, status: String(directPaymentStatus),
+      amount: paidAmount, currency: gatewayCurrency, newReservations: applied.created ? [{ id: reservationId, code: applied.code }] : [],
+    }, request);
+    reservationCode = applied.code;
   } catch (error) {
     console.error('[verify-direct] Error creando reserva:', error);
     return NextResponse.json({ error: 'No se pudo registrar la reserva.' }, { status: 500 });

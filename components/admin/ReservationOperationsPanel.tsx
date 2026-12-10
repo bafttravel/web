@@ -74,7 +74,7 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
       <Button type="button" size="sm" variant="outline" aria-label="Descargar voucher PDF" disabled={downloading} onClick={() => void download()}><FileDown className="h-4 w-4" />{downloading ? 'Generando PDF…' : 'Voucher PDF'}</Button>
       <Button type="button" size="sm" variant="outline" className="admin-sale-whatsapp" disabled={disabled}
         title={whatsappRecipient ? `Chat con +${whatsappRecipient}` : 'Elegí el destinatario en WhatsApp'}
-        onClick={() => window.open(reservationWhatsAppUrl(reservation, window.location.origin, paymentMethods, statusLink, moneyDetails), '_blank', 'noopener,noreferrer')}>
+        onClick={() => window.open(reservationWhatsAppUrl(reservation, paymentMethods, moneyDetails), '_blank', 'noopener,noreferrer')}>
         <SiWhatsapp aria-hidden="true" />{whatsappLabel}
       </Button>
       <Button type="button" size="sm" variant={editing ? 'outline' : 'default'} disabled={disabled} onClick={() => editing ? cancelEditing() : setEditing(true)}>{editing ? 'Cancelar edición' : <><Pencil className="h-4 w-4" />Editar operación</>}</Button>

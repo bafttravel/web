@@ -2,7 +2,8 @@
 import { adminDateLabel, adminTimeLabel } from '@/lib/admin/dates';
 
 import { useEffect, useState } from 'react';
-import { collection, getDocs, updateDoc, doc, orderBy, query } from 'firebase/firestore';
+import { collection, getDocs, orderBy, query } from 'firebase/firestore';
+import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { db } from '@/lib/firebase';
 import { Consulta } from '@/types';
 import ProtectedRoute from '@/components/admin/ProtectedRoute';
@@ -53,9 +54,7 @@ export default function ConsultasPage() {
     // Marcar como leída si no lo está
     if (!consulta.leida && consulta.id) {
       try {
-        await updateDoc(doc(db, 'consultas', consulta.id), {
-          leida: true,
-        });
+        await writeAdminCatalog('consultas', [{ action: 'update', id: consulta.id, data: { leida: true } }]);
         fetchConsultas();
       } catch (error) {
         console.error('Error updating consulta:', error);

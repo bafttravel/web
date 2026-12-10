@@ -14,6 +14,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { adminNavigation, isAdminNavigationActive } from '@/lib/admin/navigation';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { toast } from 'sonner';
+import { operationsFetch } from '@/lib/operations/client';
 
 const icons: Record<string, Icon> = {
   dashboard: SquaresFour, reservations: CalendarBlank, excursions: Compass, hotels: Buildings,
@@ -93,6 +94,17 @@ export function AdminWorkspace({ children, pathname, email, onLogout, loggingOut
 export default function AdminLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname(); const router = useRouter(); const { logout, user } = useAuth();
   const [loggingOut, setLoggingOut] = useState(false);
-  const handleLogout = async () => { if (loggingOut) return; setLoggingOut(true); try { await logout(); router.replace('/admin/login'); } catch { toast.error('No se pudo cerrar la sesión. Intentá nuevamente.'); } finally { setLoggingOut(false); } };
+  const handleLogout = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      const token = await user?.getIdToken().catch(() => null);
+      await logout();
+      if (token) await operationsFetch('/api/admin/auditoria/sesion', { method: 'POST', body: JSON.stringify({ action: 'logout' }) }, async () => token)
+        .catch((error) => console.error('[auditoria] cierre de sesión', error));
+      router.replace('/admin/login');
+    } catch { toast.error('No se pudo cerrar la sesión. Intentá nuevamente.'); }
+    finally { setLoggingOut(false); }
+  };
   return <AdminWorkspace pathname={pathname} email={user?.email} onLogout={() => void handleLogout()} loggingOut={loggingOut}>{children}</AdminWorkspace>;
 }

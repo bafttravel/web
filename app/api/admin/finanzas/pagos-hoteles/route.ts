@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { guardAdmin } from '@/lib/vendor-admin';
 import { hotelPaymentBatchSchema } from '@/lib/operations/payment-schemas';
 import { recordSettlementBatch, SettlementConflict } from '@/lib/operations/settlement-batch-server';
+import { auditActor } from '@/lib/admin/audit-server';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -20,7 +21,7 @@ export async function POST(request: Request) {
     const user = await guard.auth.verifyIdToken((request.headers.get('authorization') ?? '').slice(7));
     await recordSettlementBatch(guard.db, user.email ?? user.uid, {
       ...input, items: items.map((item) => ({ ...item, counterpartyId })),
-    }, parsed.data);
+    }, parsed.data, auditActor(request, guard.user));
     return NextResponse.json({ id: input.requestId, count: items.length });
   } catch (error) {
     if (error instanceof SettlementConflict) return NextResponse.json({ error: error.message }, { status: 409 });

@@ -15,3 +15,13 @@ export function salesReservationCodeValues(code: string): Array<string | number>
   const numeric = Number(unpadded);
   return [...new Set([code, unpadded, ...(Number.isSafeInteger(numeric) ? [numeric] : [])])];
 }
+
+export const salesExtrasFilters = ['all', 'with', 'without'] as const;
+export type SalesExtrasFilter = typeof salesExtrasFilters[number];
+
+export function matchesSalesExtras(filter: SalesExtrasFilter, query: string, labels: string[], hasExtras: boolean) {
+  if ((filter === 'with' && !hasExtras) || (filter === 'without' && hasExtras)) return false;
+  const normalize = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('es').trim();
+  const term = normalize(query);
+  return !term || labels.some((label) => normalize(label).includes(term));
+}

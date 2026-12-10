@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { guardAdmin } from '@/lib/vendor-admin';
 import { packageOperationsSchema } from '@/lib/operations/schemas';
 import { EMPTY_PACKAGE_OPERATIONS } from '@/lib/operations/types';
+import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 
 export const runtime = 'nodejs';
 export async function GET(request: Request) {
@@ -29,8 +30,9 @@ export async function POST(request: Request) {
     const { operations: _private, id: _id, fechaCreacion: _created, ...publicData } = raw;
     void _private; void _id; void _created;
     const ref = id ? guard.db.collection('paquetes').doc(id) : guard.db.collection('paquetes').doc();
+    const operationsRef = guard.db.collection('packageOperations').doc(ref.id);
     await guard.db.runTransaction(async (tx) => {
-      const existing = await tx.get(ref);
+      const [existing, previousOperations] = await tx.getAll(ref, operationsRef);
       if (id && !existing.exists) throw new Error('La excursión no existe');
       const selections = [...operations.hotels.map((p) => ({ id: p.hotelId, kind: 'hotel' })), ...operations.providers.map((p) => ({ id: p.providerId, kind: 'provider' }))];
       for (const selected of selections) {
@@ -38,7 +40,18 @@ export async function POST(request: Request) {
         if (!party.exists || party.data()?.kind !== selected.kind) throw new Error('Revisá los hoteles y proveedores seleccionados');
       }
       tx.set(ref, { ...publicData, updatedAt: FieldValue.serverTimestamp(), ...(!id ? { fechaCreacion: FieldValue.serverTimestamp() } : {}), ...(removeSpecialPrice ? { precioDescuentoPrimerosCupos: FieldValue.delete(), tarifaEspecialFechaLimite: FieldValue.delete() } : {}) }, { merge: true });
-      tx.set(guard.db.collection('packageOperations').doc(ref.id), { ...operations, updatedAt: FieldValue.serverTimestamp() });
+      tx.set(operationsRef, { ...operations, updatedAt: FieldValue.serverTimestamp() });
+      const before = existing.data();
+      const after: Record<string, unknown> = { ...before, ...publicData, operations };
+      if (removeSpecialPrice) {
+        delete after.precioDescuentoPrimerosCupos;
+        delete after.tarifaEspecialFechaLimite;
+      }
+      const actor = auditActor(request, guard.user);
+      appendAuditEvent(guard.db, tx, actor, {
+        module: 'excursions', action: existing.exists ? 'update' : 'create', recordId: ref.id, label: String(publicData.titulo ?? before?.titulo ?? ref.id),
+        before: existing.exists ? { ...before, operations: previousOperations.data() } : null, after,
+      });
     });
     return NextResponse.json({ id: ref.id });
   } catch (e) { return NextResponse.json({ error: e instanceof Error ? e.message : 'No se pudo guardar la excursión' }, { status: 400 }); }

@@ -2,8 +2,8 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { collection, addDoc, Timestamp } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+import { Timestamp } from 'firebase/firestore';
+import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { uploadMultipleImages } from '@/lib/utils/upload';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -112,7 +112,7 @@ export default function NuevoBlogPage() {
         fechaCreacion: Timestamp.now(),
       };
 
-      await addDoc(collection(db, 'blog'), payload);
+      await writeAdminCatalog('blog', [{ action: 'create', data: payload }]);
       await revalidateFrontPaths(['/blog', `/blog/${slug}`]);
       toast.success('✅ Entrada creada correctamente');
       router.push('/admin/blog');

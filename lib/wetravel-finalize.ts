@@ -24,6 +24,7 @@ import { resolveDepartureConfig } from '@/lib/packages/resolve-departure';
 import type { WeTravelNormalizedEvent } from '@/lib/wetravel-events';
 import { calculateVoucherReminderSchedule, voucherScheduleFields } from '@/lib/vouchers/schedule';
 import { canApplyCheckoutObservation, completedCheckoutStatuses } from '@/lib/sales/payment-reconciliation';
+import { auditGatewayPayment, findGatewayReservationArchive } from '@/lib/sales/payment-audit';
 
 function formatAmount(amountTotal: number, currency: string) {
   const value = amountTotal / 100;
@@ -114,6 +115,10 @@ export async function finalizeWeTravelPaidCheckout(input: {
     if (existing.exists()) {
       if (canApplyCheckoutObservation(current.status, 'paid')) completeIntent();
       return { alreadyExists: true, reservationId, reservationCode: String(existing.data()?.reservationCode || '') };
+    }
+    const archived = await findGatewayReservationArchive(reservationId);
+    if (archived?.exists) {
+      return { alreadyExists: true, reservationId, reservationCode: String(archived.get('reservationCode') ?? '') };
     }
     if (!canApplyCheckoutObservation(current.status, 'paid')) throw new Error('El checkout de WeeTravel requiere revisión.');
     const confirmSnap = await tx.get(confirmJobRef);
@@ -218,6 +223,10 @@ export async function finalizeWeTravelPaidCheckout(input: {
     return { alreadyExists: false, reservationId, reservationCode };
   });
 
+  await auditGatewayPayment('wetravel', {
+    paymentId: String(paymentId), reservationId, code: result.reservationCode, amount: amountTotal, currency, status: 'paid',
+    newReservations: result.alreadyExists ? [] : [{ id: reservationId, code: result.reservationCode }],
+  });
   if (!result.alreadyExists) await import('@/lib/operations/lifecycle').then(({ prepareReservationOperations }) => prepareReservationOperations(reservationId)).catch((error) => console.error('[wetravel] operaciones:', error));
   return result;
 }

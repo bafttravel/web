@@ -8,8 +8,11 @@ import { INTERNAL_NOTIFICATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
 import { calculateVoucherReminderSchedule, sentVoucherMatchesDate, voucherScheduleFields } from '@/lib/vouchers/schedule';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { reservationBusinessStatus, reservationServiceExecuted } from '@/lib/reservas/business-status';
+import { appendAuditEvent } from '@/lib/admin/audit-server';
+import type { AuditActor } from '@/lib/admin/audit';
 
 const escape = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+const actor: AuditActor = { uid: 'reservation-workflow', role: 'system', email: null, ip: null, browser: null };
 /** Stable job IDs + transaction: retries never enqueue another sale notification. */
 export async function prepareReservationOperations(reservationId: string, queueCustomer = false) {
   if (!adminDb) throw new Error('Firebase Admin no está configurado');
@@ -68,7 +71,12 @@ export async function prepareReservationOperations(reservationId: string, queueC
     const current = await tx.get(ref);
     const existing = await Promise.all(jobs.map((j) => tx.get(db.collection('emailJobs').doc(j.id))));
     if (!current.exists) return;
-    if (!current.data()?.operations) tx.update(ref, { operations });
+    if (!current.get('operations')) {
+      tx.update(ref, { operations });
+      appendAuditEvent(db, tx, actor, {
+        module: 'reservations', action: 'update', recordId: reservationId, label: code, after: { operations },
+      });
+    }
     if (!['reserved', 'completed'].includes(current.data()?.status)) return;
     jobs.forEach((j, i) => {
       const currentData = current.data()!;
@@ -114,6 +122,11 @@ export async function prepareReservationOperations(reservationId: string, queueC
         [`emailDelivery.${j.path}`]: { status: 'queued', jobId: j.id, provider: 'resend', sentAt: null },
         ...(j.path === 'customerVoucher' ? { voucherScheduledAt: nextAttemptAt, voucherSent: false, voucherSentAt: null } : {}),
         ...(j.path === 'customerConfirmation' ? { confirmationBusinessStatus: businessStatus } : {}),
+      });
+      appendAuditEvent(db, tx, actor, {
+        module: 'emails', action: prior ? 'update' : 'create', recordId: j.id, label: code,
+        before: prior ? { status: prior.status, nextAttemptAt: prior.nextAttemptAt } : null,
+        after: { status: 'pending', nextAttemptAt, type: j.type, recipient: j.to, reservationId },
       });
     });
   });

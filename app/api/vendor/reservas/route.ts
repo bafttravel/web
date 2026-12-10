@@ -8,15 +8,17 @@ import { createReservaCore, patchReservaCore, type ReservaActorContext } from '@
 import { normalizeDigits, normalizeEmail } from '@/lib/reservas/code';
 import { manualPassengerSchema, optionalBirthDate, optionalReservationEmail } from '@/lib/reservas/passengers';
 import { prepareReservationOperations } from '@/lib/operations/lifecycle';
+import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 
 export const runtime = 'nodejs';
 
 const fail = (error: string, status: number) => NextResponse.json({ error }, { status });
 
-function actorOf(ctx: VendorContext): ReservaActorContext {
+function actorOf(ctx: VendorContext, request: Request): ReservaActorContext {
   return {
     email: ctx.email,
     role: 'vendor',
+    audit: auditActor(request, ctx, 'vendor'),
     vendor: { id: ctx.vendorId, name: String(ctx.vendor.name ?? ctx.email), allowedPackages: ctx.allowedPackages },
   };
 }
@@ -90,7 +92,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const ctx = await guardVendor(request);
   if (ctx instanceof NextResponse) return ctx;
-  return createReservaCore(request, actorOf(ctx));
+  return createReservaCore(request, actorOf(ctx, request));
 }
 
 const patchSchema = z.object({
@@ -145,58 +147,67 @@ export async function PATCH(request: Request) {
           note: body.note?.trim() || 'Cancelada por el vendedor',
         }),
       });
-      return patchReservaCore(inner, actorOf(ctx));
+      return patchReservaCore(inner, actorOf(ctx, request));
     }
 
-    const people = Number(data.people) || 1;
-    if (body.passengerDetails && body.passengerDetails.length > Math.max(0, people - 1)) {
-      return fail('La cantidad de pasajeros no coincide con la reserva.', 400);
-    }
-
-    const now = Timestamp.now();
-    const updates: Record<string, any> = { updatedAt: now };
-    if (body.customerName !== undefined) {
-      updates.customerName = body.customerName;
-      updates.customerNameLower = body.customerName.toLowerCase();
-    }
-    if (body.customerEmail !== undefined) {
-      updates.customerEmail = body.customerEmail;
-      updates.customerEmailLower = normalizeEmail(body.customerEmail);
-      if (normalizeEmail(body.customerEmail) !== normalizeEmail(data.customerEmail)) {
-        updates.statusLinkVersion = randomUUID();
-        updates['emailDelivery.customerConfirmation'] = { status: 'not_sent', jobId: null };
-        updates['emailDelivery.customerVoucher'] = { status: 'not_sent', jobId: null };
-        updates.voucherSent = false;
-        updates.voucherSentAt = null;
-        updates.voucherScheduledAt = null;
+    const result = await ctx.db.runTransaction(async (tx) => {
+      const current = await tx.get(ref);
+      const data = current.data();
+      if (!data || data.referredBy?.vendorId !== ctx.vendorId) return { error: 'Reserva no encontrada', status: 404 };
+      if (!isManualReservation(data) || !['pending', 'reserved'].includes(data.status)) {
+        return { error: 'Solo se pueden modificar ventas manuales pendientes o reservadas.', status: 409 };
       }
-    }
-    if (body.customerPhone !== undefined) {
-      updates.customerPhone = body.customerPhone || null;
-      updates.customerPhoneNormalized = normalizeDigits(body.customerPhone);
-    }
-    if (body.customerDocument !== undefined) {
-      updates.customerDocument = body.customerDocument || null;
-      updates.customerDocumentNormalized = normalizeDigits(body.customerDocument);
-    }
-    if (body.customerCountry !== undefined) updates.customerCountry = body.customerCountry || null;
-    if (body.customerBirthDate !== undefined) updates.customerBirthDate = body.customerBirthDate;
-    if (body.customerComments !== undefined) updates.customerComments = body.customerComments || null;
-    if (body.passengerDetails) updates.passengerDetails = body.passengerDetails;
-    if (body.attachments?.length) {
-      updates.attachments = FieldValue.arrayUnion(
-        ...body.attachments.map((a) => ({ id: randomUUID(), ...a, uploadedBy: 'vendor', createdAt: now }))
-      );
-    }
-    updates.statusHistory = FieldValue.arrayUnion({
-      status: data.status,
-      actor: 'vendor',
-      note: body.note?.trim() || 'Datos actualizados por el vendedor',
-      createdAt: now,
-    });
+      const people = Number(data.people) || 1;
+      if (body.passengerDetails && body.passengerDetails.length > Math.max(0, people - 1)) {
+        return { error: 'La cantidad de pasajeros no coincide con la reserva.', status: 400 };
+      }
 
-    await ref.update(updates);
-    if (updates.statusLinkVersion) await prepareReservationOperations(body.reservationId, true).catch((error) => console.error('[vendor/reservas] avisos:', error));
+      const now = Timestamp.now();
+      const updates: Record<string, unknown> = { updatedAt: now };
+      if (body.customerName !== undefined) {
+        updates.customerName = body.customerName;
+        updates.customerNameLower = body.customerName.toLowerCase();
+      }
+      if (body.customerEmail !== undefined) {
+        updates.customerEmail = body.customerEmail;
+        updates.customerEmailLower = normalizeEmail(body.customerEmail);
+        if (normalizeEmail(body.customerEmail) !== normalizeEmail(data.customerEmail)) {
+          updates.statusLinkVersion = randomUUID();
+          updates['emailDelivery.customerConfirmation'] = { status: 'not_sent', jobId: null };
+          updates['emailDelivery.customerVoucher'] = { status: 'not_sent', jobId: null };
+          updates.voucherSent = false;
+          updates.voucherSentAt = null;
+          updates.voucherScheduledAt = null;
+        }
+      }
+      if (body.customerPhone !== undefined) {
+        updates.customerPhone = body.customerPhone || null;
+        updates.customerPhoneNormalized = normalizeDigits(body.customerPhone);
+      }
+      if (body.customerDocument !== undefined) {
+        updates.customerDocument = body.customerDocument || null;
+        updates.customerDocumentNormalized = normalizeDigits(body.customerDocument);
+      }
+      if (body.customerCountry !== undefined) updates.customerCountry = body.customerCountry || null;
+      if (body.customerBirthDate !== undefined) updates.customerBirthDate = body.customerBirthDate;
+      if (body.customerComments !== undefined) updates.customerComments = body.customerComments || null;
+      if (body.passengerDetails) updates.passengerDetails = body.passengerDetails;
+      const attachments = body.attachments?.map((a) => ({ id: randomUUID(), ...a, uploadedBy: 'vendor', createdAt: now })) ?? [];
+      const previousAttachments = Array.isArray(data.attachments) ? data.attachments : [];
+      if (attachments.length) updates.attachments = [...previousAttachments, ...attachments];
+      const note = body.note?.trim() || 'Datos actualizados por el vendedor';
+      updates.statusHistory = FieldValue.arrayUnion({ status: data.status, actor: 'vendor', actorEmail: ctx.email, note, createdAt: now });
+
+      tx.update(ref, updates);
+      appendAuditEvent(ctx.db, tx, auditActor(request, ctx, 'vendor'), {
+        module: 'customers', action: 'update', recordId: ref.id, label: data.reservationCode || ref.id,
+        before: Object.fromEntries(Object.keys(updates).map((field) => [field, current.get(field)])),
+        after: { ...updates, note },
+      });
+      return { emailChanged: Boolean(updates.statusLinkVersion) };
+    });
+    if (result.error) return fail(result.error, result.status);
+    if (result.emailChanged) await prepareReservationOperations(body.reservationId, true).catch((error) => console.error('[vendor/reservas] avisos:', error));
     return NextResponse.json({ ok: true });
   } catch (e) {
     return fail(e instanceof Error ? e.message : 'No se pudo actualizar la reserva', 500);

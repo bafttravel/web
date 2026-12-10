@@ -6,7 +6,6 @@ export type VendorProfile = {
   id: string;
   name: string;
   email: string;
-  dni: string;
   mustChangePassword: boolean;
   defaultCommission: { type: 'percent' | 'fixed'; value: number; currency: string } | null;
   allowedPackages: string[] | null;

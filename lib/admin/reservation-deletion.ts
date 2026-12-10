@@ -1,6 +1,6 @@
-import { FieldValue, type Firestore, type WriteBatch } from 'firebase-admin/firestore';
-import { deleteBlobAsset } from '@/lib/blob';
-import { getOwnedAttachmentKey } from './reservation-attachments';
+import { FieldValue, Timestamp, type DocumentReference, type Firestore } from 'firebase-admin/firestore';
+import { appendAuditEvent } from './audit-server.ts';
+import type { AuditActor } from './audit';
 
 function financialSnapshot(reservation: Record<string, any>) {
   const operations = reservation.operations ?? {};
@@ -50,86 +50,98 @@ function financialSnapshot(reservation: Record<string, any>) {
   };
 }
 
-async function writeInChunks(
-  db: Firestore,
-  operations: Array<(batch: WriteBatch) => void>,
-) {
-  for (let offset = 0; offset < operations.length; offset += 450) {
-    const batch = db.batch();
-    operations.slice(offset, offset + 450).forEach((operation) => operation(batch));
-    await batch.commit();
-  }
+export function deletionArchiveSource(ref: DocumentReference, archive: { snapshotId?: unknown }) {
+  return typeof archive.snapshotId === 'string' && /^[\w-]+$/.test(archive.snapshotId)
+    ? ref.collection('snapshots').doc(archive.snapshotId) : ref;
 }
 
-export async function deleteReservationPermanently(
-  db: Firestore,
-  reservationId: string,
-  deletedBy: string,
-): Promise<{ alreadyDeleted: boolean; fileDeletionWarnings: number }> {
+export async function archiveReservation(db: Firestore, reservationId: string, actor: AuditActor, confirmationCode?: string) {
   const reservationRef = db.collection('reservas').doc(reservationId);
-  const reservationSnapshot = await reservationRef.get();
-  if (!reservationSnapshot.exists) return { alreadyDeleted: true, fileDeletionWarnings: 0 };
-
-  const reservation = reservationSnapshot.data() ?? {};
-  const [paymentsSnapshot, jobsSnapshot, ordersSnapshot] = await Promise.all([
-    reservationRef.collection('payments').get(),
-    db.collection('emailJobs').where('reservationId', '==', reservationId).get(),
-    db.collection('orders').where('reservationIds', 'array-contains', reservationId).get(),
-  ]);
-  const orderRefs = new Map(ordersSnapshot.docs.map((order) => [order.id, order.ref] as const));
-  const linkedOrderId = String(reservation.orderId ?? '').trim();
-  if (linkedOrderId && !orderRefs.has(linkedOrderId)) {
-    const linkedOrder = await db.collection('orders').doc(linkedOrderId).get();
-    if (linkedOrder.exists) orderRefs.set(linkedOrder.id, linkedOrder.ref);
-  }
-
   const archiveRef = db.collection('reservationDeletionArchives').doc(reservationId);
-  await archiveRef.set({
-    reservationId,
-    reservationCode: reservation.reservationCode ?? null,
-    deletedAt: FieldValue.serverTimestamp(),
-    deletedBy,
-    financialSnapshot: financialSnapshot(reservation),
-    paymentEventCount: paymentsSnapshot.size,
-    preservedOperationsLedger: true,
-  }, { merge: true });
-
-  for (let offset = 0; offset < paymentsSnapshot.docs.length; offset += 450) {
-    const batch = db.batch();
-    paymentsSnapshot.docs.slice(offset, offset + 450).forEach((payment) => {
-      batch.set(archiveRef.collection('payments').doc(payment.id), {
-        ...payment.data(),
-        reservationId,
-        archivedFromPaymentId: payment.id,
-      }, { merge: true });
+  const snapshotRef = archiveRef.collection('snapshots').doc();
+  return db.runTransaction(async (tx) => {
+    const reservation = (await tx.get(reservationRef)).data();
+    if (!reservation) return { alreadyDeleted: true };
+    const code = String(reservation.reservationCode || reservationId);
+    if (confirmationCode !== undefined && confirmationCode !== code) throw new ReservationArchiveConflict('El código de reserva no coincide.');
+    const [payments, jobs] = await Promise.all([
+      tx.get(reservationRef.collection('payments')),
+      tx.get(db.collection('emailJobs').where('reservationId', '==', reservationId)),
+    ]);
+    if (jobs.docs.some((job) => job.get('status') === 'sending')) {
+      throw new ReservationArchiveConflict('Hay un correo en proceso de envío. Esperá a que termine antes de eliminar.');
+    }
+    const cancellable = jobs.docs.filter((job) => ['pending', 'failed'].includes(job.get('status')));
+    if (payments.size * 2 + cancellable.length > 450) {
+      throw new ReservationArchiveConflict('La reserva supera el límite de registros para archivarla en una sola operación.');
+    }
+    const deletedAt = FieldValue.serverTimestamp();
+    const deletedBy = actor.email ?? actor.uid;
+    tx.create(snapshotRef, { reservation, deletedAt, deletedBy });
+    tx.set(archiveRef, {
+      reservationId, reservationCode: reservation.reservationCode ?? null,
+      snapshotId: snapshotRef.id, deletedAt, deletedBy, restoredAt: null,
+      financialSnapshot: financialSnapshot(reservation), paymentEventCount: payments.size,
+      preservedOperationsLedger: true,
     });
-    await batch.commit();
-  }
-
-  const firestoreOperations: Array<(batch: WriteBatch) => void> = [
-    ...jobsSnapshot.docs.map((job) => (batch: WriteBatch) => batch.delete(job.ref)),
-    ...[...orderRefs.values()].map((orderRef) => (batch: WriteBatch) => batch.update(orderRef, {
-      reservationIds: FieldValue.arrayRemove(reservationId),
-      updatedAt: FieldValue.serverTimestamp(),
-    })),
-    ...paymentsSnapshot.docs.map((payment) => (batch: WriteBatch) => batch.delete(payment.ref)),
-    (batch) => batch.delete(reservationRef),
-  ];
-  await writeInChunks(db, firestoreOperations);
-
-  const fileKeys = Array.isArray(reservation.attachments)
-    ? [...new Set(reservation.attachments
-        .map((attachment: Record<string, unknown>) => getOwnedAttachmentKey(reservationId, attachment))
-        .filter((key: string | null): key is string => Boolean(key)))]
-    : [];
-  const fileResults = await Promise.allSettled(fileKeys.map((key) => deleteBlobAsset(key)));
-  const fileDeletionWarnings = fileResults.filter((result) => result.status === 'rejected').length;
-  if (fileDeletionWarnings) {
-    console.error('[admin/reservas] Algunos archivos de la reserva no pudieron eliminarse', {
-      reservationId,
-      failedCount: fileDeletionWarnings,
+    for (const payment of payments.docs) {
+      tx.create(snapshotRef.collection('payments').doc(payment.id), payment.data());
+      tx.delete(payment.ref);
+    }
+    for (const job of cancellable) {
+      tx.update(job.ref, {
+        status: 'cancelled', lastError: 'Reserva eliminada', cancelledBy: deletedBy ?? 'admin',
+        cancelledAt: deletedAt, updatedAt: deletedAt, nextAttemptAt: null,
+      });
+    }
+    tx.delete(reservationRef);
+    appendAuditEvent(db, tx, actor, {
+      module: 'reservations', action: 'delete', recordId: reservationId, label: code,
+      before: financialSnapshot(reservation), after: { snapshotId: snapshotRef.id, cancelledEmailCount: cancellable.length },
     });
-  }
+    return { alreadyDeleted: false };
+  });
+}
 
-  return { alreadyDeleted: false, fileDeletionWarnings };
+export class ReservationArchiveConflict extends Error {}
+
+export async function restoreArchivedReservation(db: Firestore, reservationId: string, actor: AuditActor, expectedSnapshotId?: string) {
+  const liveRef = db.collection('reservas').doc(reservationId);
+  const archiveRef = db.collection('reservationDeletionArchives').doc(reservationId);
+  return db.runTransaction(async (tx) => {
+    const [live, archived] = await tx.getAll(liveRef, archiveRef);
+    if (live.exists) throw new ReservationArchiveConflict('La reserva ya está disponible en Ventas.');
+    const archive = archived.data();
+    if (!archive?.snapshotId || archive.restoredAt) throw new ReservationArchiveConflict('No hay una copia completa disponible para restaurar.');
+    if (expectedSnapshotId && archive.snapshotId !== expectedSnapshotId) {
+      throw new ReservationArchiveConflict('La copia cambió. Volvé a abrir el detalle antes de restaurar.');
+    }
+    const source = deletionArchiveSource(archiveRef, archive);
+    const [snapshot, payments] = await Promise.all([tx.get(source), tx.get(source.collection('payments'))]);
+    const reservation = snapshot.get('reservation');
+    if (!reservation?.status || source.path === archiveRef.path || archive.paymentEventCount !== payments.size || payments.size > 450) {
+      throw new ReservationArchiveConflict('La copia de la reserva está incompleta.');
+    }
+    const now = Timestamp.now();
+    const restoredBy = actor.email ?? actor.uid;
+    const status = reservation.status;
+    const emailDelivery = Object.fromEntries(Object.entries(reservation.emailDelivery ?? {}).map(([key, value]) => {
+      const delivery = value as { status?: string };
+      return [key, delivery?.status === 'queued' || delivery?.status === 'failed'
+        ? { ...delivery, status: 'cancelled', error: 'Restaurada sin reactivar correos anteriores' } : value];
+    }));
+    tx.create(liveRef, {
+      ...reservation,
+      emailDelivery, voucherScheduledAt: null, updatedAt: now,
+      statusHistory: [...(Array.isArray(reservation.statusHistory) ? reservation.statusHistory : []),
+        { status, actor: 'admin', actorEmail: restoredBy, createdAt: now, note: 'Reserva restaurada desde Auditoría' }],
+    });
+  for (const payment of payments.docs) tx.create(liveRef.collection('payments').doc(payment.id), payment.data());
+    tx.update(source, { restoredAt: now, restoredBy });
+    tx.update(archiveRef, { restoredAt: now, restoredBy });
+    appendAuditEvent(db, tx, actor, {
+      module: 'reservations', action: 'restore', recordId: reservationId,
+      label: String(reservation.reservationCode || reservationId), after: { status, snapshotId: source.id },
+    });
+  });
 }

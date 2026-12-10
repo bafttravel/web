@@ -2,7 +2,8 @@
 import { adminDateLabel, adminDateTimeLabel } from '@/lib/admin/dates';
 
 import { useEffect, useState, useMemo } from 'react';
-import { collection, getDocs, deleteDoc, doc, orderBy, query, updateDoc, Timestamp } from 'firebase/firestore';
+import { collection, getDocs, orderBy, query, Timestamp } from 'firebase/firestore';
+import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { db } from '@/lib/firebase';
 import { NewsletterSubscriber } from '@/types/newsletter';
 import ProtectedRoute from '@/components/admin/ProtectedRoute';
@@ -67,7 +68,7 @@ export default function NewsletterPage() {
     if (!deleteId) return;
 
     try {
-      await deleteDoc(doc(db, 'newsletter', deleteId));
+      await writeAdminCatalog('newsletter', [{ action: 'delete', id: deleteId }]);
       toast.success('Suscriptor eliminado correctamente');
       fetchSubscribers();
     } catch (error) {
@@ -80,9 +81,7 @@ export default function NewsletterPage() {
 
   const toggleActive = async (id: string, currentStatus: boolean) => {
     try {
-      await updateDoc(doc(db, 'newsletter', id), {
-        activo: !currentStatus
-      });
+      await writeAdminCatalog('newsletter', [{ action: 'update', id, data: { activo: !currentStatus } }]);
       toast.success(`Suscriptor ${!currentStatus ? 'activado' : 'desactivado'} correctamente`);
       fetchSubscribers();
     } catch (error) {

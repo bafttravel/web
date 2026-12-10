@@ -2,7 +2,8 @@
 
 import { use, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { doc, getDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
+import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { revalidateFrontPaths } from '@/lib/revalidate';
 import { db } from '@/lib/firebase';
 import { uploadMultipleImages } from '@/lib/utils/upload';
@@ -129,7 +130,7 @@ export default function EditarCategoriaPage({ params }: { params: Promise<{ id: 
 
       const slug = slugify(data.nombre);
 
-      await updateDoc(doc(db, 'categorias', id), {
+      await writeAdminCatalog('categorias', [{ action: 'update', id, data: {
         nombre: data.nombre,
         slug,
         descripcion: data.descripcion,
@@ -137,7 +138,7 @@ export default function EditarCategoriaPage({ params }: { params: Promise<{ id: 
         activa: data.activa,
         imagen: imagenUrl,
         imagenKey: imagenKeyToSave || undefined,
-      });
+      } }]);
       await revalidateFrontPaths(['/excursiones', `/destinos/${slug}`]);
 
       toast.success('Categoría actualizada correctamente');

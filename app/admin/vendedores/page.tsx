@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import ProtectedRoute from '@/components/admin/ProtectedRoute';
 import AdminLayout from '@/components/admin/AdminLayout';
-import { collection, getDocs, addDoc, deleteDoc, doc, updateDoc, orderBy, query } from 'firebase/firestore';
+import { collection, getDocs, orderBy, query } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import type { Vendor } from '@/types/vendor';
 import { currencyCode } from '@/lib/operations/currency';
@@ -39,7 +39,6 @@ import { toast } from 'sonner';
 import { getAuthInstance } from '@/lib/firebase';
 
 export default function VendedoresPage() {
-  const normalizeDni = (value: string) => value.replace(/\D+/g, '').trim();
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchInput, setSearchInput] = useState('');
@@ -84,7 +83,7 @@ export default function VendedoresPage() {
     return vendors.filter(v =>
       v.name.toLowerCase().includes(t) ||
       v.email.toLowerCase().includes(t) ||
-      String(v.dni ?? '').includes(t)
+      String(v.dni ?? v.normalizedDni ?? '').toLowerCase().includes(t)
     );
   }, [vendors, searchTerm]);
 
@@ -104,7 +103,7 @@ export default function VendedoresPage() {
     setForm({
       name: v.name,
       email: v.email,
-      dni: v.dni ?? '',
+      dni: String(v.dni ?? v.normalizedDni ?? ''),
       active: v.active ? 'true' : 'false',
       type: v.defaultCommission.type,
       value: v.defaultCommission.value,
@@ -133,11 +132,10 @@ export default function VendedoresPage() {
   };
 
   const save = async () => {
-    const dni = normalizeDni(form.dni);
     const payload = {
       name: form.name.trim(),
       email: form.email.trim().toLowerCase(),
-      dni,
+      dni: form.dni,
       active: form.active === 'true',
       defaultCommission: {
         type: form.type,
@@ -145,12 +143,8 @@ export default function VendedoresPage() {
         currency: form.currency,
       },
     };
-    if (!payload.name || !payload.email || !dni || Number.isNaN(payload.defaultCommission.value)) {
-      toast.error('Completá nombre, email, DNI y comisión.');
-      return;
-    }
-    if (!/^\d{7,8}$/.test(dni)) {
-      toast.error('El DNI debe tener 7 u 8 dígitos.');
+    if (!payload.name || !payload.email || Number.isNaN(payload.defaultCommission.value)) {
+      toast.error('Completá nombre, email y comisión.');
       return;
     }
     setSaving(true);
@@ -162,7 +156,9 @@ export default function VendedoresPage() {
       } else {
         const data = await callApi('/api/admin/vendors', 'POST', payload);
         setVendors(prev => [data.vendor as Vendor, ...prev]);
-        toast.success('Vendedor creado. Ingresa con su email y su DNI como contraseña.');
+        toast.success('Vendedor creado');
+        if (data.inviteSent) toast.success('Enlace de acceso enviado al email del vendedor.');
+        else if (payload.active) toast.warning('No se pudo enviar el enlace. Podés reenviarlo desde Acciones.');
       }
       setFormOpen(false);
       setEditing(null);
@@ -188,13 +184,14 @@ export default function VendedoresPage() {
   };
 
   const callVendorAuth = (action: 'create' | 'reset' | 'disable' | 'enable', v: Vendor) =>
-    callApi('/api/admin/vendors/auth', 'POST', { action, vendorId: v.id }) as Promise<{ ok: true; authUid?: string }>;
+    callApi('/api/admin/vendors/auth', 'POST', { action, vendorId: v.id }) as Promise<{ ok: true; authUid?: string; inviteSent?: boolean }>;
 
   const createAuthAndSend = async (v: Vendor) => {
     try {
       const data = await callVendorAuth('create', v);
-      setVendors(prev => prev.map(x => x.id === v.id ? { ...x, active: true, authUid: data.authUid ?? x.authUid, mustChangePassword: false } : x));
-      toast.success('Acceso creado. La contraseña es el DNI del vendedor.');
+      setVendors(prev => prev.map(x => x.id === v.id ? { ...x, active: true, authUid: data.authUid ?? x.authUid } : x));
+      if (data.inviteSent) toast.success('Acceso creado y enlace enviado por email.');
+      else toast.warning('Acceso creado. No se pudo enviar el enlace; podés reenviarlo desde Acciones.');
     } catch (e: any) {
       toast.error(e.message || 'No se pudo crear el usuario');
     }
@@ -202,10 +199,11 @@ export default function VendedoresPage() {
 
   const resetPassword = async (v: Vendor) => {
     try {
-      await callVendorAuth('reset', v);
-      toast.success('Contraseña restablecida al DNI del vendedor');
+      const data = await callVendorAuth('reset', v);
+      if (data.inviteSent) toast.success('Enlace para elegir una contraseña enviado.');
+      else toast.error('No se pudo enviar el enlace. Intentá nuevamente.');
     } catch (e: any) {
-      toast.error(e.message || 'No se pudo blanquear');
+      toast.error(e.message || 'No se pudo enviar el enlace');
     }
   };
 
@@ -345,7 +343,7 @@ export default function VendedoresPage() {
                             </TableCell>
                             <TableCell>
                               <div className="text-sm text-gray-900">
-                                {v.dni || 'Sin cargar'}
+                                {(v.dni ?? v.normalizedDni) || 'Sin cargar'}
                               </div>
                             </TableCell>
                             <TableCell>
@@ -402,13 +400,13 @@ export default function VendedoresPage() {
                                     {!v.authUid ? (
                                       <DropdownMenuItem onClick={() => createAuthAndSend(v)}>
                                         <Mail className="h-4 w-4" />
-                                        Crear acceso (contraseña = DNI)
+                                         Crear acceso y enviar enlace
                                       </DropdownMenuItem>
                                     ) : (
                                       <>
-                                        <DropdownMenuItem onClick={() => resetPassword(v)}>
+                                         <DropdownMenuItem disabled={!v.active} onClick={() => resetPassword(v)}>
                                           <KeyRound className="h-4 w-4" />
-                                          Restablecer contraseña al DNI
+                                           Enviar enlace de contraseña
                                         </DropdownMenuItem>
                                         <DropdownMenuItem onClick={() => toggleActive(v)}>
                                           {v.active ? (
@@ -459,7 +457,7 @@ export default function VendedoresPage() {
             <DialogContent className="sm:max-w-[620px] bg-white dark:bg-white rounded-xl border border-gray-200 dark:border-gray-200 shadow-2xl text-gray-900 dark:text-gray-900">
               <DialogHeader>
                 <DialogTitle>{editing ? 'Editar vendedor' : 'Nuevo vendedor'}</DialogTitle>
-                <DialogDescription>Definí datos básicos y la comisión por defecto. La contraseña de acceso es el DNI.</DialogDescription>
+                 <DialogDescription>Definí los datos de la ficha y la comisión por defecto. El acceso al portal se gestiona por email.</DialogDescription>
               </DialogHeader>
               <div className="grid gap-4 py-2">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -472,12 +470,11 @@ export default function VendedoresPage() {
                     <Input placeholder="Email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
                   </div>
                   <div className="space-y-2">
-                    <Label>DNI</Label>
-                    <Input
-                      inputMode="numeric"
-                      placeholder="30111222"
-                      value={form.dni}
-                      onChange={(e) => setForm({ ...form, dni: normalizeDni(e.target.value) })}
+                     <Label htmlFor="vendor-dni">DNI (opcional)</Label>
+                     <Input
+                       id="vendor-dni"
+                       value={form.dni}
+                       onChange={(e) => setForm({ ...form, dni: e.target.value })}
                     />
                   </div>
                 </div>

@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
+import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 import { z } from 'zod';
 import { Timestamp } from 'firebase-admin/firestore';
-import type { Auth } from 'firebase-admin/auth';
+import type { UpdateRequest } from 'firebase-admin/auth';
 import type { Firestore } from 'firebase-admin/firestore';
 import {
   REFERRAL_LINKS_COLLECTION,
@@ -10,8 +11,8 @@ import {
   adminEmails,
   errorMessage,
   guardAdmin,
-  isValidDni,
-  normalizeDni,
+  createVendorAuthUser,
+  findVendorAuthUser,
   sendVendorAccessEmail,
 } from '@/lib/vendor-admin';
 
@@ -20,7 +21,7 @@ export const runtime = 'nodejs';
 const vendorFields = z.object({
   name: z.string().trim().min(1, 'Ingresá el nombre'),
   email: z.string().trim().toLowerCase().email('Email inválido'),
-  dni: z.string().transform(normalizeDni).refine(isValidDni, 'El DNI debe tener 7 u 8 dígitos'),
+  dni: z.string().optional(),
   active: z.boolean().default(true),
   defaultCommission: z.object({
     type: z.enum(['percent', 'fixed']),
@@ -40,23 +41,8 @@ function zodMessage(error: z.ZodError) {
   return error.errors.map((e) => e.message).join(', ');
 }
 
-async function findDuplicate(db: Firestore, email: string, dni: string, exceptId?: string): Promise<string | null> {
-  const [byEmail, byDni] = await Promise.all([
-    db.collection(VENDORS_COLLECTION).where('email', '==', email).get(),
-    db.collection(VENDORS_COLLECTION).where('normalizedDni', '==', dni).get(),
-  ]);
-  if (byEmail.docs.some((d) => d.id !== exceptId)) return 'Ya existe un vendedor con ese email.';
-  if (byDni.docs.some((d) => d.id !== exceptId)) return 'Ya existe un vendedor con ese DNI.';
-  return null;
-}
-
-async function getAuthUserByEmail(auth: Auth, email: string) {
-  try {
-    return await auth.getUserByEmail(email);
-  } catch (error: any) {
-    if (error?.code === 'auth/user-not-found') return null;
-    throw error;
-  }
+function vendorsByEmail(db: Firestore, email: string) {
+  return db.collection(VENDORS_COLLECTION).where('email', '==', email);
 }
 
 /**
@@ -110,8 +96,8 @@ export async function GET(request: Request) {
         return {
           id: d.id,
           name: String(v.name ?? ''),
-          email: String(v.email ?? ''),
-          dni: String(v.normalizedDni ?? v.dni ?? ''),
+           email: String(v.email ?? ''),
+           dni: String(v.dni ?? v.normalizedDni ?? ''),
           active: Boolean(v.active),
           allowedPackages: Array.isArray(allowed) ? allowed.map(String) : null,
         };
@@ -124,7 +110,7 @@ export async function GET(request: Request) {
   }
 }
 
-/** Alta: usuario de Auth (contraseña = DNI) + documento del vendedor, todo o nada. */
+/** Alta de la ficha y envío del enlace para elegir una contraseña. */
 export async function POST(request: Request) {
   const guard = await guardAdmin(request);
   if (guard instanceof NextResponse) return guard;
@@ -136,66 +122,64 @@ export async function POST(request: Request) {
 
   if (adminEmails().includes(data.email)) return fail('Ese email pertenece a un administrador.', 400);
 
-  let createdUid: string | null = null;
   try {
-    const duplicate = await findDuplicate(db, data.email, data.dni);
-    if (duplicate) return fail(duplicate, 409);
+    const sameEmail = vendorsByEmail(db, data.email);
+    if (!(await sameEmail.get()).empty) return fail('Ya existe un vendedor con ese email.', 409);
 
-    // Si quedó un usuario de Auth huérfano (sin vendedor), se reutiliza y se le fija el DNI.
-    const existing = await getAuthUserByEmail(auth, data.email);
-    let uid: string;
-    if (existing) {
-      await auth.updateUser(existing.uid, { password: data.dni, disabled: !data.active, emailVerified: true });
-      uid = existing.uid;
-    } else {
-      const user = await auth.createUser({
-        email: data.email,
-        password: data.dni,
-        displayName: data.name,
-        emailVerified: true,
-        disabled: !data.active,
-      });
-      uid = user.uid;
-      createdUid = uid;
-    }
+    const existing = await findVendorAuthUser(auth, data.email);
+    const user = existing ?? await createVendorAuthUser(auth, data);
 
     const now = Timestamp.now();
     const ref = db.collection(VENDORS_COLLECTION).doc();
-    await ref.set({
+    const profile = {
       name: data.name,
       email: data.email,
-      dni: data.dni,
-      normalizedDni: data.dni,
+      dni: data.dni ?? '',
       active: data.active,
-      authUid: uid,
+      authUid: user.uid,
       mustChangePassword: false,
       defaultCommission: data.defaultCommission,
       createdAt: now,
       updatedAt: now,
+    };
+    const created = await db.runTransaction(async (tx) => {
+      if (!(await tx.get(sameEmail)).empty) return false;
+      tx.create(ref, profile);
+      appendAuditEvent(db, tx, auditActor(request, guard.user), {
+        module: 'vendors', action: 'create', recordId: ref.id, label: data.name, after: profile,
+      });
+      return true;
     });
+    if (!created) return fail('Ya existe un vendedor con ese email.', 409);
 
-    await sendVendorAccessEmail(data.email, 'create');
+    let inviteSent = false;
+    try {
+      if (existing && existing.disabled === data.active) await auth.updateUser(user.uid, { disabled: !data.active });
+      if (data.active) inviteSent = await sendVendorAccessEmail(auth, data.email, 'create');
+    } catch (error) {
+      console.error('[vendedores] No se pudo preparar el acceso', error);
+    }
     return NextResponse.json({
       ok: true,
+      inviteSent,
       vendor: {
         id: ref.id,
         name: data.name,
         email: data.email,
-        dni: data.dni,
-        normalizedDni: data.dni,
+        dni: profile.dni,
         active: data.active,
-        authUid: uid,
+        authUid: user.uid,
         mustChangePassword: false,
         defaultCommission: data.defaultCommission,
       },
     });
   } catch (error) {
-    if (createdUid) await auth.deleteUser(createdUid).catch(() => null);
-    return fail(errorMessage(error), 500);
+    const status = (error as { code?: string })?.code === 'auth/email-already-exists' ? 409 : 500;
+    return fail(errorMessage(error), status);
   }
 }
 
-/** Edición: mantiene sincronizados Firestore y Auth (email, DNI/contraseña, estado). */
+/** Edición de perfil, incluida la sincronización de email, nombre y estado con Auth. */
 export async function PATCH(request: Request) {
   const guard = await guardAdmin(request);
   if (guard instanceof NextResponse) return guard;
@@ -212,54 +196,52 @@ export async function PATCH(request: Request) {
   if (!snap.exists) return fail('Vendedor no encontrado.', 404);
   const current = snap.data() as any;
 
-  const duplicate = await findDuplicate(db, data.email, data.dni, data.vendorId).catch(() => null);
-  if (duplicate) return fail(duplicate, 409);
-
-  let authUid = String(current.authUid ?? '').trim();
-  const hadUid = Boolean(authUid);
+  let authUid = String(current.authUid ?? '').trim() || null;
   let revert: (() => Promise<unknown>) | null = null;
   try {
     const previousEmail = String(current.email ?? '').toLowerCase();
-    const previousDni = normalizeDni(current.normalizedDni ?? current.dni);
-
-    let user = null as Awaited<ReturnType<Auth['getUser']>> | null;
-    if (authUid) user = await auth.getUser(authUid).catch(() => null);
-    if (!user) user = await getAuthUserByEmail(auth, previousEmail);
-
-    if (user) {
-      authUid = user.uid;
-      const update: Record<string, unknown> = { email: data.email, displayName: data.name, disabled: !data.active };
-      if (data.dni !== previousDni || !hadUid) update.password = data.dni;
-      await auth.updateUser(user.uid, update);
-      revert = () =>
-        auth.updateUser(user!.uid, {
-          email: previousEmail,
-          disabled: user!.disabled,
-          ...(update.password ? { password: previousDni || undefined } : {}),
+    const emailChanged = previousEmail !== data.email;
+    if (emailChanged) {
+      const matching = await vendorsByEmail(db, data.email).get();
+      if (matching.docs.some(({ id }) => id !== data.vendorId)) return fail('Ya existe un vendedor con ese email.', 409);
+    }
+    if (emailChanged || current.name !== data.name || current.active !== data.active) {
+      const user = await findVendorAuthUser(auth, previousEmail, authUid ?? undefined);
+      if (user) {
+        authUid = user.uid;
+        const update: UpdateRequest = {};
+        if (emailChanged) {
+          update.email = data.email;
+          update.emailVerified = false;
+        }
+        if (current.name !== data.name) update.displayName = data.name;
+        if (current.active !== data.active) update.disabled = !data.active;
+        await auth.updateUser(user.uid, update);
+        revert = () => auth.updateUser(user.uid, {
+          ...(update.email ? { email: user.email ?? previousEmail, emailVerified: user.emailVerified } : {}),
+          ...(update.displayName !== undefined ? { displayName: user.displayName ?? null } : {}),
+          ...(update.disabled !== undefined ? { disabled: user.disabled } : {}),
         });
-    } else {
-      const created = await auth.createUser({
-        email: data.email,
-        password: data.dni,
-        displayName: data.name,
-        emailVerified: true,
-        disabled: !data.active,
-      });
-      authUid = created.uid;
-      revert = () => auth.deleteUser(created.uid);
+      } else {
+        authUid = null;
+      }
     }
 
-    await ref.update({
+    const profile = {
       name: data.name,
       email: data.email,
-      dni: data.dni,
-      normalizedDni: data.dni,
+      ...(data.dni !== undefined ? { dni: data.dni, normalizedDni: null } : {}),
       active: data.active,
       authUid,
-      mustChangePassword: false,
       defaultCommission: data.defaultCommission,
       updatedAt: Timestamp.now(),
+    };
+    const batch = db.batch();
+    batch.update(ref, profile);
+    appendAuditEvent(db, batch, auditActor(request, guard.user), {
+      module: 'vendors', action: 'update', recordId: ref.id, label: data.name, before: current, after: { ...current, ...profile },
     });
+    await batch.commit();
 
     return NextResponse.json({
       ok: true,
@@ -268,11 +250,10 @@ export async function PATCH(request: Request) {
         ...current,
         name: data.name,
         email: data.email,
-        dni: data.dni,
-        normalizedDni: data.dni,
+        dni: data.dni ?? String(current.dni ?? current.normalizedDni ?? ''),
+        normalizedDni: data.dni === undefined ? current.normalizedDni ?? null : null,
         active: data.active,
         authUid,
-        mustChangePassword: false,
         defaultCommission: data.defaultCommission,
         createdAt: undefined,
         updatedAt: undefined,
@@ -280,7 +261,8 @@ export async function PATCH(request: Request) {
     });
   } catch (error) {
     if (revert) await Promise.resolve(revert()).catch(() => null);
-    return fail(errorMessage(error), 500);
+    const status = (error as { code?: string })?.code === 'auth/email-already-exists' ? 409 : 500;
+    return fail(errorMessage(error), status);
   }
 }
 
@@ -329,7 +311,12 @@ export async function DELETE(request: Request) {
       .then((s) => s.data().count)
       .catch(() => 0);
 
-    await ref.delete();
+    const batch = db.batch();
+    batch.delete(ref);
+    appendAuditEvent(db, batch, auditActor(request, guard.user), {
+      module: 'vendors', action: 'delete', recordId: ref.id, label: vendor.name || vendorId, before: vendor,
+    });
+    await batch.commit();
     return NextResponse.json({ ok: true, deletedLinks: links.size, keptReservations: sales });
   } catch (error) {
     return fail(errorMessage(error), 500);

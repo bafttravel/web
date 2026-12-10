@@ -3,6 +3,7 @@ import { canCompleteService, SERVICE_COMPLETION_JOB_ID, serviceCompletionDateBou
 import { canCancelEmailJob } from '@/lib/sales/email-jobs';
 import { snapshotOperations } from './server';
 import { EMPTY_RESERVATION_OPERATIONS, type PackageOperations } from './types';
+import { appendAuditEvent } from '@/lib/admin/audit-server';
 
 type ServiceReservation = Parameters<typeof serviceCompletionDueAt>[0] & {
   packageId?: string;
@@ -32,7 +33,8 @@ function packageOperationsRef(db: Firestore, reservation: ServiceReservation) {
 
 async function completeService(db: Firestore, ref: DocumentReference, activeSinceMs: number, nowMs: number) {
   return db.runTransaction(async (tx) => {
-    const current = (await tx.get(ref)).data() as ServiceReservation | undefined;
+    const snapshot = await tx.get(ref);
+    const current = snapshot.data() as ServiceReservation | undefined;
     if (!current || !canCompleteService(current)) return false;
     const packageRef = packageOperationsRef(db, current);
     const packageOps = packageRef ? (await tx.get(packageRef)).data() as PackageOperations | undefined : undefined;
@@ -64,6 +66,10 @@ async function completeService(db: Firestore, ref: DocumentReference, activeSinc
     if (cancelVoucher && jobRef) {
       tx.update(jobRef, { status: 'cancelled', lastError: note, cancelledAt: now, updatedAt: now, nextAttemptAt: null });
     }
+    appendAuditEvent(db, tx, { role: 'system', uid: SERVICE_COMPLETION_JOB_ID, email: null, ip: null, browser: null }, {
+      module: 'reservations', action: 'update', recordId: ref.id, label: String(snapshot.get('reservationCode') || ref.id),
+      before: { serviceExecuted: false }, after: { serviceExecuted: true, serviceExecutedAt: now, note },
+    });
     return true;
   });
 }

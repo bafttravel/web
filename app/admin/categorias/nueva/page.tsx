@@ -2,7 +2,8 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { collection, addDoc, Timestamp, getDocs, writeBatch, doc } from 'firebase/firestore';
+import { collection, Timestamp, getDocs } from 'firebase/firestore';
+import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { db } from '@/lib/firebase';
 import { uploadMultipleImages } from '@/lib/utils/upload';
 import { useForm } from 'react-hook-form';
@@ -87,6 +88,7 @@ export default function NuevaCategoriaPage() {
       // Determinar el orden a usar
       let nuevoOrden: number;
       
+      let reordered: Array<{ action: 'update'; id: string; data: { orden: number } }> = [];
       if (selectedPosition !== null) {
         // Usar posición elegida por el usuario
         nuevoOrden = selectedPosition;
@@ -98,17 +100,9 @@ export default function NuevaCategoriaPage() {
           ...doc.data()
         } as { id: string; orden: number }));
         
-        const batch = writeBatch(db);
-        
-        categoriasData.forEach((categoria) => {
-          if (categoria.orden >= nuevoOrden) {
-            batch.update(doc(db, 'categorias', categoria.id), {
-              orden: categoria.orden + 1
-            });
-          }
-        });
-        
-        await batch.commit();
+        reordered = categoriasData.filter((categoria) => categoria.orden >= nuevoOrden).map((categoria) => ({
+          action: 'update', id: categoria.id, data: { orden: categoria.orden + 1 },
+        }));
       } else {
         // Orden por defecto (al final)
         const categoriasSnapshot = await getDocs(collection(db, 'categorias'));
@@ -118,7 +112,7 @@ export default function NuevaCategoriaPage() {
         nuevoOrden = maxOrden + 1;
       }
 
-      await addDoc(collection(db, 'categorias'), {
+      await writeAdminCatalog('categorias', [...reordered, { action: 'create', data: {
         nombre: data.nombre,
         slug,
         descripcion: data.descripcion,
@@ -128,7 +122,7 @@ export default function NuevaCategoriaPage() {
         imagen: imagenUrl,
         imagenKey: imagenKey || undefined,
         fechaCreacion: Timestamp.now(),
-      });
+      } }]);
       await revalidateFrontPaths(['/excursiones', `/destinos/${slug}`]);
 
       toast.success('✅ Categoría creada correctamente', {

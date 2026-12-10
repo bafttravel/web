@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { deleteReservationPermanently } from '@/lib/admin/reservation-deletion';
+import { archiveReservation, ReservationArchiveConflict } from '@/lib/admin/reservation-deletion';
+import { auditActor } from '@/lib/admin/audit-server';
 import { guardAdmin } from '@/lib/vendor-admin';
 
 export const runtime = 'nodejs';
@@ -35,20 +36,16 @@ export async function POST(request: Request) {
   }
 
   try {
-    const authorization = request.headers.get('authorization') ?? '';
-    const actor = authorization.startsWith('Bearer ')
-      ? await guard.auth.verifyIdToken(authorization.slice(7))
-      : null;
-    const deletedBy = String(actor?.email ?? actor?.uid ?? 'admin');
-    const results: Array<{ id: string; alreadyDeleted?: boolean; fileDeletionWarnings?: number; error?: string }> = [];
+    const actor = auditActor(request, guard.user);
+    const results: Array<{ id: string; alreadyDeleted?: boolean; error?: string }> = [];
 
     // Keep each request bounded; the client sends larger selections in chunks.
     for (const id of ids) {
       try {
-        results.push({ id, ...(await deleteReservationPermanently(guard.db, id, deletedBy)) });
+        results.push({ id, ...(await archiveReservation(guard.db, id, actor)) });
       } catch (error) {
         console.error('[admin/reservas] No se pudo borrar una reserva del lote', { reservationId: id, error });
-        results.push({ id, error: 'No se pudo completar el borrado de esta reserva' });
+        results.push({ id, error: error instanceof ReservationArchiveConflict ? error.message : 'No se pudo eliminar esta reserva' });
       }
     }
 

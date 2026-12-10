@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { guardAdmin } from '@/lib/vendor-admin';
+import { deletionArchiveSource } from '@/lib/admin/reservation-deletion';
 import { sortFinanceRecordsByCreation } from '@/lib/operations/finance';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
 
@@ -19,7 +20,7 @@ export async function GET(request: Request) {
     for (let start = 0; start < archives.docs.length; start += 10) {
       const page = await Promise.all(archives.docs.slice(start, start + 10).map(async (archive) => {
         const [payments, ledger] = await Promise.all([
-          archive.ref.collection('payments').get(),
+          deletionArchiveSource(archive.ref, archive.data()).collection('payments').get(),
           guard.db.collection('operationsLedger').where('reservationId', '==', archive.id).get(),
         ]);
         return {

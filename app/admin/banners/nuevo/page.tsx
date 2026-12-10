@@ -1,7 +1,8 @@
 'use client';
 
 import { useState } from 'react';
-import { collection, addDoc, getDocs, Timestamp } from 'firebase/firestore';
+import { collection, getDocs, Timestamp } from 'firebase/firestore';
+import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { db } from '@/lib/firebase';
 import ProtectedRoute from '@/components/admin/ProtectedRoute';
 import AdminLayout from '@/components/admin/AdminLayout';
@@ -50,18 +51,16 @@ export default function NuevoBannerPage() {
           ? Math.max(...bannersSnapshot.docs.map((doc) => (doc.data().orden || 0)))
           : 0;
 
-      const addPromises = uploads.map((upload, index) =>
-        addDoc(collection(db, 'banners'), {
+      await writeAdminCatalog('banners', uploads.map((upload, index) => ({
+        action: 'create', data: {
           imageUrl: upload.url,
           imageKey: upload.key,
           orden: maxOrden + index + 1,
           activa: true,
           target,
           fechaCreacion: Timestamp.now(),
-        })
-      );
-
-      await Promise.all(addPromises);
+        },
+      })));
       await revalidateFrontPaths(['/']);
       toast.success('Banners guardados');
       setImagesPreview([]);

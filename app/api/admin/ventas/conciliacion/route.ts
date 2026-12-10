@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireAdminToken } from '@/lib/adminAuth';
 import { adminDb } from '@/lib/firebaseAdmin';
+import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
 import type { PaymentReview } from '@/lib/sales/payment-reconciliation';
 
@@ -34,11 +35,16 @@ export async function PATCH(request: Request) {
   if (!adminDb) return NextResponse.json({ error: 'Firestore no disponible' }, { status: 503 });
   const action = body.safeParse(await request.json().catch(() => null));
   if (!action.success) return NextResponse.json({ error: 'Datos inválidos' }, { status: 400 });
-  const review = adminDb.collection('paymentReconciliationReviews').doc(action.data.id);
-  const acknowledged = await adminDb.runTransaction(async (tx) => {
+  const db = adminDb;
+  const review = db.collection('paymentReconciliationReviews').doc(action.data.id);
+  const acknowledged = await db.runTransaction(async (tx) => {
     const snapshot = await tx.get(review);
     if (snapshot.get('status') !== 'open' || snapshot.get('fingerprint') !== action.data.revision) return false;
     tx.update(review, { status: 'acknowledged', reviewedBy: String(admin.localId ?? admin.email), reviewedAt: Timestamp.now() });
+    appendAuditEvent(db, tx, auditActor(request, admin), {
+      module: 'payments', action: 'update', recordId: review.id, label: 'Conciliación de pago',
+      before: { status: 'open' }, after: { status: 'acknowledged', reservationId: snapshot.get('reservationId') ?? null },
+    });
     return true;
   });
   return acknowledged ? NextResponse.json({ ok: true }) : NextResponse.json({ error: 'El caso cambió. Actualizá la bandeja.' }, { status: 409 });

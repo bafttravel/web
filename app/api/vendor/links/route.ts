@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 import { z } from 'zod';
 import { Timestamp } from 'firebase-admin/firestore';
 import { guardVendor } from '@/lib/vendor-guard';
@@ -147,7 +148,8 @@ export async function POST(request: Request) {
     if (!code) return fail('No se pudo generar un código único. Probá nuevamente.', 500);
 
     const now = Timestamp.now();
-    await db.collection(REFERRAL_LINKS_COLLECTION).add({
+    const ref = db.collection(REFERRAL_LINKS_COLLECTION).doc();
+    const created = {
       vendorId,
       code,
       active: true,
@@ -155,7 +157,13 @@ export async function POST(request: Request) {
       experienceId: packageId,
       createdAt: now,
       updatedAt: now,
+    };
+    const batch = db.batch();
+    batch.create(ref, created);
+    appendAuditEvent(db, batch, auditActor(request, ctx, 'vendor'), {
+      module: 'commissions', action: 'create', recordId: ref.id, label: code, after: created,
     });
+    await batch.commit();
     return NextResponse.json({ ok: true, ...(await snapshot(db, vendorId, vendor)) });
   } catch (e) {
     return fail(e instanceof Error ? e.message : 'No se pudo crear el enlace', 500);
@@ -175,9 +183,19 @@ export async function PATCH(request: Request) {
   const parsed = toggleSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return fail('Datos inválidos', 400);
   try {
-    const link = await ownedLink(ctx, parsed.data.linkId);
-    if (!link) return fail('Enlace no encontrado', 404);
-    await link.ref.update({ active: parsed.data.active, updatedAt: Timestamp.now() });
+    const ref = ctx.db.collection(REFERRAL_LINKS_COLLECTION).doc(parsed.data.linkId);
+    const changed = await ctx.db.runTransaction(async (tx) => {
+      const link = (await tx.get(ref)).data();
+      if (!link || link.vendorId !== ctx.vendorId) return false;
+      if (link.active === parsed.data.active) return true;
+      tx.update(ref, { active: parsed.data.active, updatedAt: Timestamp.now() });
+      appendAuditEvent(ctx.db, tx, auditActor(request, ctx, 'vendor'), {
+        module: 'commissions', action: 'update', recordId: ref.id, label: link.code || ref.id,
+        before: { active: link.active }, after: { active: parsed.data.active },
+      });
+      return true;
+    });
+    if (!changed) return fail('Enlace no encontrado', 404);
     return NextResponse.json({ ok: true, ...(await snapshot(ctx.db, ctx.vendorId, ctx.vendor)) });
   } catch (e) {
     return fail(e instanceof Error ? e.message : 'No se pudo desactivar', 500);
@@ -198,7 +216,12 @@ export async function DELETE(request: Request) {
       .limit(1)
       .get();
     if (!sales.empty) return fail('No podés eliminar un enlace con ventas. Podés desactivarlo.', 409);
-    await link.ref.delete();
+    const batch = ctx.db.batch();
+    batch.delete(link.ref);
+    appendAuditEvent(ctx.db, batch, auditActor(request, ctx, 'vendor'), {
+      module: 'commissions', action: 'delete', recordId: link.ref.id, label: link.data.code, before: link.data,
+    });
+    await batch.commit();
     return NextResponse.json({ ok: true, ...(await snapshot(ctx.db, ctx.vendorId, ctx.vendor)) });
   } catch (e) {
     return fail(e instanceof Error ? e.message : 'No se pudo eliminar', 500);

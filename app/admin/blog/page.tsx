@@ -2,7 +2,8 @@
 import { adminDateLabel } from '@/lib/admin/dates';
 
 import { useEffect, useState } from 'react';
-import { collection, getDocs, deleteDoc, doc, orderBy, query } from 'firebase/firestore';
+import { collection, getDocs, orderBy, query } from 'firebase/firestore';
+import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { db } from '@/lib/firebase';
 import { BlogPost } from '@/types';
 import { deleteMultipleImages, extractBlogImageUrls } from '@/lib/utils/deleteImages';
@@ -46,7 +47,7 @@ export default function BlogAdminPage() {
           deleteMultipleImages(imageUrls);
         }
       }
-      await deleteDoc(doc(db, 'blog', id));
+      await writeAdminCatalog('blog', [{ action: 'delete', id }]);
       setPosts((prev) => prev.filter((post) => post.id !== id));
       toast.success('Entrada eliminada');
     } catch (error) {

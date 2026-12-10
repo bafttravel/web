@@ -19,19 +19,18 @@ import {
   PASSWORD_RECOVERY_TTL_MINUTES,
   buildPasswordRecoveryChallenge,
   normalizeDni,
-  type PasswordRecoveryRole,
 } from '@/lib/auth/password-recovery';
 import { generatePasswordRecoveryToken } from '@/lib/auth/password-recovery.server';
 
 export const runtime = 'nodejs';
 
 const schema = z.object({
-  role: z.enum(['admin', 'vendor']),
+  role: z.literal('admin'),
   dni: z.string().min(7).max(16),
 });
 
 type RecoveryProfile = {
-  role: PasswordRecoveryRole;
+  role: 'admin';
   referenceCollection: string;
   referenceId: string;
   email: string;
@@ -143,32 +142,15 @@ async function resolveAdminProfile(normalized: string): Promise<RecoveryProfile 
   return null;
 }
 
-async function resolveVendorProfile(normalized: string): Promise<RecoveryProfile | null> {
-  const snap = await findByDni('vendors', normalized);
-  if (!snap) return null;
-
-  const data = snap.data() as any;
-  if (!data?.active) return null;
-
-  const email = String(data?.email ?? '').trim().toLowerCase();
-  const authUid = String(data?.authUid ?? '').trim();
-  if (!email && !authUid) return null;
-
-  return {
-    role: 'vendor',
-    referenceCollection: 'vendors',
-    referenceId: snap.id,
-    email,
-    authUid,
-  };
-}
-
 export async function POST(request: Request) {
   if (!sameOrigin(request)) {
     return NextResponse.json({ error: 'Origen no autorizado.' }, { status: 403 });
   }
 
   const body = await request.json().catch(() => null);
+  if (body?.role === 'vendor') {
+    return NextResponse.json({ error: 'Recuperá el acceso con tu email desde el Portal de Vendedores.' }, { status: 400 });
+  }
   const parsed = schema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: 'Ingresá un DNI válido.' }, { status: 400 });
@@ -179,10 +161,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Ingresá un DNI válido.' }, { status: 400 });
   }
 
-  const profile =
-    parsed.data.role === 'admin'
-      ? await resolveAdminProfile(normalized)
-      : await resolveVendorProfile(normalized);
+  const profile = await resolveAdminProfile(normalized);
 
   if (!profile) {
     return NextResponse.json({ error: 'No pudimos validar tu identidad con ese DNI.' }, { status: 400 });
@@ -211,4 +190,3 @@ export async function POST(request: Request) {
     challengeToken: buildPasswordRecoveryChallenge(sessionRef.id, tokenData.token),
   });
 }
-

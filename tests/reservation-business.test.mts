@@ -114,26 +114,46 @@ test('no se marca un servicio anterior a la activación, cancelado, ya realizado
   assert.deepEqual(bounds, { firstDate: '2027-01-07', lastDate: '2027-01-21', closedBefore: '2027-01-13' });
 });
 
-test('el aviso de WhatsApp usa la plantilla aprobada y el enlace de la reserva sin exponer datos internos', () => {
+test('el aviso de WhatsApp usa la plantilla corta y calcula mañana en Argentina', () => {
   const message = (data: Parameters<typeof reservationWhatsAppUrl>[0]) =>
-    new URL(reservationWhatsAppUrl(data, 'https://example.test')).searchParams.get('text')!;
-  const full = message({
-    reservationCode: 'BAFT-42', customerName: 'Ana Pérez', packageTitle: 'Glaciares', date: '2027-01-09',
+    new URL(reservationWhatsAppUrl(data)).searchParams.get('text')!;
+  const reservation = {
+    reservationCode: '000042', customerName: 'ANA PÉREZ', packageTitle: 'GLACIARES IDA Y VUELTA', date: '2026-12-11',
     departureTime: '09:00', people: 2, selectedSeats: ['A1', 'A2'],
     selectedExtras: [{ label: 'Navegación', scope: 'per_person', amount: 432100 }, { label: 'Lunch', scope: 'per_booking' }],
-    operations: { pickupTime: '08:15', pickupAddress: 'Avenida del Lago 100', notes: 'NOTA INTERNA' },
-  });
-  assert.match(full, /^¡Hola, Ana Pérez x 2!\n\nGracias por elegirnos para disfrutar de \*Glaciares\*\./);
-  assert.match(full, /\*Fecha:\* 09\/01\/2027\n\*Horario de salida:\* 09:00\n\*Horario de encuentro:\* 08:15\n\*Punto de encuentro:\* Avenida del Lago 100/);
-  assert.match(full, /\*Pasajeros:\* 2\n\*Butacas:\* A1, A2\n\*Código de reserva:\* BAFT-42/);
-  assert.match(full, /\*Adicionales incluidos:\*\n- Navegación \(por pasajero\)\n- Lunch \(por reserva\)/);
-  assert.match(full, /Podés consultar tu reserva en este enlace: https:\/\/example\.test\/consultar-reserva\?code=BAFT-42/);
-  assert.match(full, /Seguinos en nuestras redes sociales: \*@baftravel\*/);
-  assert.match(full, /querés sumar otra excursión/);
-  assert.doesNotMatch(full, /NOTA INTERNA|confirmada|432100|\p{Extended_Pictographic}/iu);
+    operations: { pickupTime: '08:00', pickupAddress: 'TERMINAL', notes: 'NOTA INTERNA' },
+  };
+  const full = new URL(reservationWhatsAppUrl(reservation, ['card'], { incomplete: false, rows: [
+    { label: 'Total', value: 'ARS 100.000', emphasis: 'total' },
+    { label: 'Estado del pago', value: 'Pago completado', emphasis: 'paymentState' },
+  ] }, new Date('2026-12-11T02:59:00Z'))).searchParams.get('text');
+  assert.equal(full, [
+    '¡Hola, ANA PÉREZ x 2!',
+    'Te confirmamos tu excursión para mañana: GLACIARES IDA Y VUELTA.',
+    '',
+    'Fecha: 11/12/2026',
+    'Horario de encuentro: 08:00',
+    'Punto de encuentro: TERMINAL',
+    'Pasajeros: 2',
+    'Medio de pago: Tarjeta',
+    'Código de reserva: 000042',
+    '',
+    'Estado del pago: Pago completado',
+    '',
+    'Seguinos en nuestras redes sociales: @baftravel',
+    '',
+    'Si tenés alguna consulta o querés sumar otra excursión a tu viaje, respondé este mensaje. Con gusto te ayudamos a elegir.',
+    '',
+    '¡Nos vemos pronto!',
+    'BAFT STAFF',
+  ].join('\n'));
+  const afterMidnight = new URL(reservationWhatsAppUrl(reservation, [], null, new Date('2026-12-11T03:00:00Z'))).searchParams.get('text')!;
+  assert.match(afterMidnight, /Te confirmamos tu excursión: GLACIARES IDA Y VUELTA\./);
+  assert.doesNotMatch(afterMidnight, /para mañana|Pago completado/);
   const partial = message({});
   assert.match(partial, /^¡Hola!/);
-  assert.match(partial, /Horario de encuentro:\* A confirmar\n\*Punto de encuentro:\* A confirmar/);
+  assert.match(partial, /Horario de encuentro: A confirmar\nPunto de encuentro: A confirmar/);
+  assert.match(partial, /Estado del pago: A confirmar/);
   assert.doesNotMatch(partial, /Código de reserva|code=|Adicionales incluidos|Horario de salida|Medio de pago/);
   assert.match(message({ customerName: 'Ana Pérez x 2', people: 3 }), /^¡Hola, Ana Pérez x 3!/);
   assert.match(message({ customerName: 'Ana Pérez' }), /^¡Hola, Ana Pérez!/);
@@ -153,8 +173,8 @@ test('WhatsApp muestra solo los medios de cobros acreditados y no duplica sus et
     { ...payment, method: 'card', movementType: 'discount' },
     { ...payment, method: 'card', currency: 'usd' },
   ]).accreditedPaymentMethods;
-  const text = new URL(reservationWhatsAppUrl(reservation, 'https://example.test', methods)).searchParams.get('text')!;
-  assert.match(text, /\*Medio de pago:\* Transferencia, Efectivo\n/);
+  const text = new URL(reservationWhatsAppUrl(reservation, methods)).searchParams.get('text')!;
+  assert.match(text, /Medio de pago: Transferencia, Efectivo\n/);
   assert.doesNotMatch(text, /Tarjeta|Mercado Pago|12345/);
   assert.deepEqual(computeVentaFinance(reservation, [{ ...payment, status: 'pending' }]).accreditedPaymentMethods, []);
   assert.deepEqual(computeVentaFinance({ ...reservation, paidAt: {} }, []).accreditedPaymentMethods, []);
@@ -164,7 +184,7 @@ test('WhatsApp muestra solo los medios de cobros acreditados y no duplica sus et
 test('WhatsApp usa el teléfono guardado más reciente y permite elegir destinatario si el número falta o es ambiguo', () => {
   const reservation = { customerName: 'Ana Pérez', reservationCode: 'BAFT-42' };
   const url = (customerPhone?: string, customerCountry?: string) =>
-    new URL(reservationWhatsAppUrl({ ...reservation, customerPhone, customerCountry }, 'https://example.test'));
+    new URL(reservationWhatsAppUrl({ ...reservation, customerPhone, customerCountry }));
   const share = url();
   const direct = url('+54 9 2966 70-1907');
   assert.equal(share.pathname, '/');
@@ -389,7 +409,7 @@ test('el enlace privado cifra la reserva, se puede reintentar y rechaza alteraci
   assert.equal(readReservationStatusToken(new URL(expired).hash.slice(1)), null);
 });
 
-test('WhatsApp comparte un enlace corto privado, reutilizable y con vencimiento', async (t) => {
+test('el enlace corto de la reserva es privado, reutilizable y con vencimiento', async (t) => {
   configureStatusLinkTest(t);
   let now = Date.parse('2027-01-02T00:00:00Z');
   t.mock.method(Date, 'now', () => now);
@@ -421,10 +441,6 @@ test('WhatsApp comparte un enlace corto privado, reutilizable y con vencimiento'
   assert.equal(links.size, 1);
   assert.doesNotMatch(JSON.stringify([...links.entries()]), new RegExp(`${token}|cliente@example`));
 
-  const text = new URL(reservationWhatsAppUrl({ reservationCode: '000138' }, url.origin, [], url.href)).searchParams.get('text');
-  assert.ok(text);
-  assert.ok(text.includes(url.href));
-  assert.doesNotMatch(text, /\?code=/);
   const access = await readShortReservationStatusToken(db, token);
   assert.ok(access);
   assert.equal(access.id, 'reserve-123');

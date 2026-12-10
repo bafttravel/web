@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState, useMemo } from 'react';
-import { collection, getDocs, deleteDoc, doc, orderBy, query, getDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, orderBy, query, getDoc } from 'firebase/firestore';
+import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { db } from '@/lib/firebase';
 import { Paquete } from '@/types';
 import { deleteBlobByKey, getBlobKeyFromUrl } from '@/lib/utils/blob';
@@ -171,7 +172,7 @@ export default function PaquetesPage() {
         }
       }
 
-      await deleteDoc(doc(db, 'paquetes', deleteId));
+      await writeAdminCatalog('paquetes', [{ action: 'delete', id: deleteId }]);
       toast.success('Paquete eliminado correctamente');
       fetchPaquetes();
     } catch (error) {

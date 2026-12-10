@@ -1,7 +1,8 @@
+import { argentinaDateKey } from '../admin/dates.ts';
 import { getCountryDialCode } from '../countries.ts';
 import { paymentMethodLabel } from '../operations/labels.ts';
 import { reservationCustomerName, voucherData, type VoucherSource } from '../vouchers/model.ts';
-import { reservationMoneyTextLines, type ReservationMoneyDetails } from '../sales/reservation-breakdown.ts';
+import type { ReservationMoneyDetails } from '../sales/reservation-breakdown.ts';
 
 type ReservationContact = {
   customerPhone?: string | null;
@@ -35,44 +36,43 @@ export function reservationWhatsAppRecipient({ customerPhone, customerCountry }:
 
 export function reservationWhatsAppUrl(
   reservation: VoucherSource & ReservationContact,
-  siteOrigin: string,
   paymentMethods: readonly string[] = [],
-  statusLink?: string | null,
   moneyDetails?: ReservationMoneyDetails | null,
+  now = new Date(),
 ) {
   const details = voucherData(reservation);
   const hasPeople = details.people !== 'Sin informar';
   const customer = reservationCustomerName(details);
   const greeting = details.customer === 'Sin informar' ? '¡Hola!' : `¡Hola, ${customer}${hasPeople ? ` x ${details.people}` : ''}!`;
   const methods = [...new Set(paymentMethods.map(paymentMethodLabel))];
-  const lookup = new URL(statusLink || '/consultar-reserva', siteOrigin);
+  const tomorrow = new Date(`${argentinaDateKey(now)}T00:00:00Z`);
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  const forTomorrow = typeof reservation.date === 'string' && reservation.date.trim() === tomorrow.toISOString().slice(0, 10);
   const hasCode = details.code !== 'Sin código';
-  if (!statusLink && hasCode) lookup.searchParams.set('code', details.code);
+  const paymentRows = moneyDetails?.rows ?? [];
+  const paymentStatus = paymentRows.find((row) => row.emphasis === 'paymentState')?.value
+    ?? paymentRows.find((row) => row.emphasis === 'due' || row.emphasis === 'credit')?.label
+    ?? paymentRows.find((row) => row.label === 'Pago en proceso')?.label
+    ?? 'A confirmar';
   const message = [
     greeting,
+    `Te confirmamos tu excursión${forTomorrow ? ' para mañana' : ''}: ${details.service}.`,
     '',
-    `Gracias por elegirnos para disfrutar de *${details.service}*. Acá tenés los datos de tu salida:`,
+    `Fecha: ${details.date}`,
+    `Horario de encuentro: ${details.pickupTime || 'A confirmar'}`,
+    `Punto de encuentro: ${details.pickup}`,
+    ...(hasPeople ? [`Pasajeros: ${details.people}`] : []),
+    ...(methods.length ? [`Medio de pago: ${methods.join(', ')}`] : []),
+    ...(hasCode ? [`Código de reserva: ${details.code}`] : []),
     '',
-    `*Fecha:* ${details.date}`,
-    ...(details.departureTime ? [`*Horario de salida:* ${details.departureTime}`] : []),
-    `*Horario de encuentro:* ${details.pickupTime || 'A confirmar'}`,
-    `*Punto de encuentro:* ${details.pickup}`,
-    ...(hasPeople ? [`*Pasajeros:* ${details.people}`] : []),
-    ...(methods.length ? [`*Medio de pago:* ${methods.join(', ')}`] : []),
-    ...(details.seats.length ? [`*Butacas:* ${details.seats.join(', ')}`] : []),
-    ...(hasCode ? [`*Código de reserva:* ${details.code}`] : []),
-    ...(details.extras.length && (!moneyDetails || moneyDetails.incomplete)
-      ? ['', '*Adicionales incluidos:*', ...details.extras.map((extra) => `- ${extra}`)] : []),
-    ...(moneyDetails ? ['', '*Detalle del importe:*', ...reservationMoneyTextLines(moneyDetails)] : []),
+    `Estado del pago: ${paymentStatus}`,
     '',
-    `Podés consultar tu reserva en este enlace: ${lookup}`,
-    '',
-    'Seguinos en nuestras redes sociales: *@baftravel*',
+    'Seguinos en nuestras redes sociales: @baftravel',
     '',
     'Si tenés alguna consulta o querés sumar otra excursión a tu viaje, respondé este mensaje. Con gusto te ayudamos a elegir.',
     '',
     '¡Nos vemos pronto!',
-    '*Equipo BAFT*',
+    'BAFT STAFF',
   ].join('\n');
   return `https://wa.me/${reservationWhatsAppRecipient(reservation)}?text=${encodeURIComponent(message)}`;
 }

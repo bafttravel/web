@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
-import { Timestamp, doc, getDoc, setDoc } from 'firebase/firestore';
+import { Timestamp } from 'firebase-admin/firestore';
 import { z } from 'zod';
-import { db } from '@/lib/firebase';
-import { requireAdminToken } from '@/lib/adminAuth';
+import { guardAdmin } from '@/lib/vendor-admin';
+import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 import { ADMIN_EMAIL } from '@/lib/constants';
 import { normalizeDni } from '@/lib/auth/password-recovery';
 
@@ -24,11 +24,11 @@ function buildPayload(existing: any, input: { email: string; authUid: string; dn
 }
 
 export async function GET(request: Request) {
+  const guard = await guardAdmin(request); if (guard instanceof NextResponse) return guard;
   try {
-    const adminUser = await requireAdminToken(request);
-    const ref = doc(db, 'config', 'adminAuth');
-    const snap = await getDoc(ref);
-    const data = snap.exists() ? (snap.data() as any) : null;
+    const adminUser = guard.user;
+    const snap = await guard.db.collection('config').doc('adminAuth').get();
+    const data = snap.data();
 
     return NextResponse.json({
       ok: true,
@@ -43,12 +43,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  let adminUser: any;
-  try {
-    adminUser = await requireAdminToken(request);
-  } catch {
-    return NextResponse.json({ error: 'Autenticación inválida' }, { status: 401 });
-  }
+  const guard = await guardAdmin(request); if (guard instanceof NextResponse) return guard;
+  const { db, user: adminUser } = guard;
 
   const body = await request.json().catch(() => null);
   const parsed = schema.safeParse(body);
@@ -61,22 +57,23 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Ingresá un DNI válido.' }, { status: 400 });
   }
 
-  const ref = doc(db, 'config', 'adminAuth');
-  const snap = await getDoc(ref);
-  const existing = snap.exists() ? (snap.data() as any) : {};
-
-  await setDoc(
-    ref,
-    {
+  const ref = db.collection('config').doc('adminAuth');
+  await db.runTransaction(async (tx) => {
+    const existing = (await tx.get(ref)).data() ?? {};
+    const after = {
       ...buildPayload(existing, {
         email: String(adminUser.email ?? ADMIN_EMAIL ?? '').trim().toLowerCase(),
         authUid: String(adminUser.localId ?? '').trim(),
         dni,
       }),
       createdAt: existing?.createdAt ?? Timestamp.now(),
-    },
-    { merge: true }
-  );
+    };
+    tx.set(ref, after, { merge: true });
+    appendAuditEvent(db, tx, auditActor(request, adminUser), {
+      module: 'settings', action: 'permissions', recordId: ref.id, label: 'Perfil de acceso del administrador',
+      before: existing, after,
+    });
+  });
 
   return NextResponse.json({ ok: true, dni });
 }

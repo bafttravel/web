@@ -1,4 +1,5 @@
 'use client';
+import { formatReservationExtras } from '@/lib/reservas/customer-extras';
 
 import { reservationOperationLabels } from '@/lib/admin/reservation-operation-labels';
 import { salesChannelLabel } from '@/lib/admin/sales-channels';
@@ -149,6 +150,9 @@ export default function ReservasPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterPackageId, setFilterPackageId] = useState<string>('all');
   const [filterDate, setFilterDate] = useState('');
+  const [extrasFilter, setExtrasFilter] = useState('all');
+  const [extraName, setExtraName] = useState('');
+  const [extraTerm, setExtraTerm] = useState('');
   const [statusFilters, setStatusFilters] = useState<ReservationDisplayStatus[] | null>(null);
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<(typeof paymentOptions)[number]['value']>('all');
 
@@ -175,13 +179,14 @@ export default function ReservasPage() {
   }, [user]);
 
   useEffect(() => {
-    const timer = setTimeout(() => setSearchTerm(searchInput), 350);
+    const timer = setTimeout(() => { setSearchTerm(searchInput); setExtraTerm(extraName); }, 350);
     return () => clearTimeout(timer);
-  }, [searchInput]);
+  }, [searchInput, extraName]);
 
   const defaultFilters = salesReservationCodeQuery(searchTerm) ? allStatuses : defaultStatuses;
   const effectiveStatusFilters = statusFilters ?? defaultFilters;
-  const params = new URLSearchParams({ q: searchTerm, package: filterPackageId, date: filterDate, channel: paymentMethodFilter, limit: String(itemsPerPage) });
+  const params = new URLSearchParams({ q: searchTerm, package: filterPackageId, date: filterDate, channel: paymentMethodFilter,
+    extras: extrasFilter, extraName: extraTerm, limit: String(itemsPerPage) });
   if (statusFilters) params.set('statuses', statusFilters.join(','));
   const query = params.toString();
   const cursors = pagination.query === query ? pagination.cursors : [];
@@ -285,8 +290,8 @@ export default function ReservasPage() {
     const count = selectedReservationIds.size;
     if (count === 0 || bulkDeleteLoading) return;
     const confirmationMessage = count === 1
-      ? '¿Eliminar definitivamente la reserva seleccionada?'
-      : `¿Eliminar definitivamente las ${count} reservas seleccionadas?`;
+      ? '¿Eliminar la reserva seleccionada? Podrás restaurarla desde Auditoría.'
+      : `¿Eliminar las ${count} reservas seleccionadas? Podrás restaurarlas desde Auditoría.`;
     if (!window.confirm(confirmationMessage)) return;
     void runBulkDelete();
   };
@@ -333,7 +338,7 @@ export default function ReservasPage() {
   const openCancel = (reserva: Reservation) => setDialog({ type: 'cancel', reserva });
   const openDelete = (reserva: Reservation) => {
     const reservationCode = String((reserva as any).reservationCode || reserva.id);
-    if (!window.confirm(`¿Eliminar definitivamente la reserva ${reservationCode}?`)) return;
+    if (!window.confirm(`¿Eliminar la reserva ${reservationCode}? Podrás restaurarla desde Auditoría.`)) return;
     void runDelete(reserva);
   };
 
@@ -399,7 +404,7 @@ export default function ReservasPage() {
       });
       setReload((value) => value + 1);
       toast.success('Reserva eliminada', {
-        description: 'Se conservó la evidencia financiera y contable asociada.',
+        description: 'La copia quedó disponible en Auditoría.',
       });
       if (Number(body?.fileDeletionWarnings) > 0) {
         toast.warning('Algunos archivos no pudieron eliminarse', {
@@ -479,7 +484,7 @@ export default function ReservasPage() {
         });
       } else {
         toast.success(`${completedIds.size} reservas eliminadas`, {
-          description: 'Se conservó la evidencia financiera y contable asociada.',
+            description: 'Las copias quedaron disponibles en Auditoría.',
         });
       }
     } else if (requestError) {
@@ -654,6 +659,13 @@ export default function ReservasPage() {
           </section>
 
           <section className="rounded-2xl bg-white shadow-sm ring-1 ring-black/5 p-4 space-y-3">
+            <nav className="flex flex-wrap gap-2" aria-label="Vistas de reservas">
+              <Button type="button" variant="outline" aria-pressed={statusFilters === null || statusFilters === defaultStatuses}
+                onClick={() => setStatusFilters(defaultStatuses)}>Activas</Button>
+              <Button type="button" variant="outline" aria-pressed={statusFilters?.length === 1 && statusFilters[0] === 'cancelled'}
+                onClick={() => setStatusFilters(['cancelled'])}>Canceladas</Button>
+              <Button asChild variant="outline"><Link href="/admin/auditoria?view=archives">Eliminadas</Link></Button>
+            </nav>
             <div className="flex flex-wrap items-center gap-3">
               <div className="admin-sales-search relative w-full sm:w-72">
                 <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
@@ -690,6 +702,14 @@ export default function ReservasPage() {
                 onValueChange={setFilterDate}
                 className="w-full sm:w-40 bg-white shadow-none ring-1 ring-black/5 rounded-xl"
               />
+              <label className="text-sm">Adicionales<select className="ml-2" value={extrasFilter} onChange={(event) => {
+                setExtrasFilter(event.target.value);
+                if (event.target.value === 'without') { setExtraName(''); setExtraTerm(''); }
+              }}>
+                <option value="all">Todos</option><option value="with">Con adicionales</option><option value="without">Sin adicionales</option>
+              </select></label>
+              {extrasFilter !== 'without' && <Input type="search" aria-label="Buscar por nombre de adicional" placeholder="Nombre del adicional…"
+                className="w-full sm:w-52" value={extraName} maxLength={120} onChange={(event) => setExtraName(event.target.value)} />}
             </div>
 
             <div className="admin-reservation-filters flex flex-wrap gap-2">
@@ -837,11 +857,13 @@ export default function ReservasPage() {
                             <div className="mt-0.5 text-[11px] text-gray-400">
                               {sale.people} persona{sale.people !== 1 ? 's' : ''}
                             </div>
-                            {firstItem?.selectedSeats?.length ? (
-                              <div className="mt-1 text-[11px] text-gray-400 truncate max-w-[220px]">
-                                Butacas: {firstItem.selectedSeats.join(', ')}
-                              </div>
-                            ) : null}
+                            {(() => {
+                              const extras = [...new Set((order.items ?? []).flatMap((item) => formatReservationExtras(item.selectedExtras)))];
+                              const hasExtras = extras.length > 0 || order.items?.some((item) => (item.extrasTotalAmount ?? 0) > 0);
+                              return hasExtras ? <div className="mt-1 max-w-[220px] whitespace-normal break-words text-xs text-slate-600">
+                                Adicionales: {extras.join(' · ') || 'Registrados'}
+                              </div> : null;
+                            })()}
                           </TableCell>
 
                           <TableCell className="w-[220px] px-4 text-center">
@@ -869,7 +891,8 @@ export default function ReservasPage() {
                       );
                     }
 
-                    const r = sale.reservation;
+                     const r = sale.reservation;
+                     const extras = formatReservationExtras(r.selectedExtras);
                     const operation = reservationOperationLabels(r);
                     const isBusy = actionLoadingId === r.id;
                     const ventaStatuses = buildVentaStatuses(r);
@@ -910,7 +933,9 @@ export default function ReservasPage() {
                               <div><dt className="inline font-medium">Hotel vendedor: </dt><dd className="inline">{operation.sellerHotel}</dd></div>
                               <div><dt className="inline font-medium">{operation.pickupLabel}: </dt><dd className="inline">{operation.pickup}{operation.pickupTime ? ` · ${operation.pickupTime}` : ''}</dd></div>
                               <div><dt className="inline font-medium">Proveedor: </dt><dd className="inline">{operation.providers}</dd></div>
-                              {r.operations?.channel && <div><dt className="inline font-medium">Canal: </dt><dd className="inline">{salesChannelLabel(r.operations.channel)}</dd></div>}
+                               {r.operations?.channel && <div><dt className="inline font-medium">Canal: </dt><dd className="inline">{salesChannelLabel(r.operations.channel)}</dd></div>}
+                               {(r.hasExtras || extras.length > 0) && <div><dt className="inline font-medium">Adicionales: </dt>
+                                 <dd className="inline">{extras.join(' · ') || 'Ver en la reserva'}</dd></div>}
                             </dl>
                           </div>
                          </TableCell>
@@ -971,12 +996,12 @@ export default function ReservasPage() {
                               {isBusy && actionLoadingType === 'pdf' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileDown className="h-3.5 w-3.5" />}
                             </Button>
                             {r.status !== 'cancelled' && (
-                              <Button variant="outline" size="icon-sm" className="rounded-lg border-amber-200 text-amber-800 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-900" title="Anular reserva" aria-label="Anular reserva" disabled={isBusy} onClick={() => openCancel(r)}>
-                                <Ban className="h-3.5 w-3.5" />
+                               <Button variant="outline" size="sm" className="rounded-lg border-amber-200 text-amber-800" title="Cancelar reserva" disabled={isBusy} onClick={() => openCancel(r)}>
+                                 Cancelar
                               </Button>
                             )}
-                            <Button variant="outline" size="icon-sm" className="rounded-lg border-rose-200 text-rose-700 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-800" title="Borrar reserva" aria-label="Borrar reserva" disabled={isBusy} onClick={() => openDelete(r)}>
-                              {isBusy && actionLoadingType === 'delete' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                             <Button variant="outline" size="sm" className="rounded-lg border-rose-200 text-rose-700" title="Eliminar reserva" disabled={isBusy} onClick={() => openDelete(r)}>
+                               {isBusy && actionLoadingType === 'delete' && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Eliminar
                             </Button>
                           </div>
                         </TableCell>
@@ -1014,7 +1039,7 @@ export default function ReservasPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>¿Cancelar la venta?</AlertDialogTitle>
             <AlertDialogDescription>
-              La reserva pasará a anulada y se liberarán las butacas asociadas. El registro y su historial permanecerán disponibles.
+              La reserva pasará a Canceladas. La ficha y su historial permanecerán disponibles.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1028,7 +1053,7 @@ export default function ReservasPage() {
               className="bg-amber-700 hover:bg-amber-800"
             >
               {dialog.type === 'cancel' && actionLoadingId === dialog.reserva.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Ban className="h-4 w-4" />}
-              Anular venta
+              Cancelar reserva
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

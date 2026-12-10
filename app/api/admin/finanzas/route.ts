@@ -15,6 +15,7 @@ import { createPaymentSearch, PAYMENT_SEARCH_MAX_LENGTH } from '@/lib/admin/paym
 import { adminDateTimeLabel } from '@/lib/admin/dates';
 import { buildHotelAccounts, hotelAccountFilters, hotelAccountMatchesFilter, hotelReservationsWithoutCurrency, parseHotelAccountFilter } from '@/lib/operations/hotel-accounts';
 import { buildProviderPaymentRows, providerPaymentRowVisible } from '@/lib/operations/provider-payments';
+import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -316,6 +317,10 @@ export async function POST(request: Request) {
         tx.update(pairedRef, { financeVersion: FieldValue.increment(1) });
       }
       if (reservationRef) tx.update(reservationRef, { financeVersion: FieldValue.increment(1) });
+      appendAuditEvent(guard.db, tx, auditActor(request, guard.user), {
+        module: 'payments', action: input.kind === 'reversal' ? 'reversal' : 'payment',
+        recordId: requestId, label: reservation?.data()?.reservationCode || input.reservationId || requestId, after: input,
+      });
     });
     return NextResponse.json({ id: requestId });
   } catch (e) { return NextResponse.json({ error: e instanceof Error ? e.message : 'No se pudo registrar el movimiento' }, { status: 400 }); }

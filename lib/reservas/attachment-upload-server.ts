@@ -4,9 +4,12 @@ import { putReservationBlob } from '@/lib/blob';
 import { buildReservationAttachment } from '@/lib/reservas/attachments';
 import { prepareReservationUpload, uploadAndLinkReservationAttachment } from '@/lib/reservas/attachment-upload';
 import { MAX_MULTIPART_FILE_BYTES } from '@/lib/utils/imageValidation';
+import { appendAuditEvent } from '@/lib/admin/audit-server';
+import type { AuditActor } from '@/lib/admin/audit';
 
 type AttachmentAccess = {
   role: 'admin' | 'vendor';
+  actor?: AuditActor;
   canAttach?: (reservation: DocumentData) => boolean;
 };
 
@@ -44,6 +47,10 @@ export async function uploadReservationAttachment(request: Request, db: Firestor
           tx.update(ref, {
             attachments: FieldValue.arrayUnion(buildReservationAttachment({ ...item, uploadedBy: access.role }, new Date())),
             updatedAt: FieldValue.serverTimestamp(),
+          });
+          if (access.actor) appendAuditEvent(db, tx, access.actor, {
+            module: 'reservations', action: 'update', recordId: id, label: current.reservationCode || id,
+            after: { attachment: item.name, type: item.type },
           });
         }
         return true;

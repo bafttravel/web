@@ -4,6 +4,7 @@ import { Timestamp } from 'firebase-admin/firestore';
 import { guardAdmin } from '@/lib/vendor-admin';
 import { buildReferredByFromCode, isConfirmedPayment, resolvePayoutStatus } from '@/lib/referrals';
 import { getPaqueteById } from '@/lib/paquetes';
+import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 
 export const runtime = 'nodejs';
 
@@ -24,6 +25,7 @@ export async function POST(request: Request) {
   const guard = await guardAdmin(request);
   if (guard instanceof NextResponse) return guard;
   const { db } = guard;
+  const actor = auditActor(request, guard.user);
 
   const parsed = schema.safeParse(await request.json().catch(() => ({})));
   const apply = parsed.success && parsed.data.apply === true;
@@ -70,7 +72,18 @@ export async function POST(request: Request) {
       });
       if (!referredBy) continue;
 
-      if (apply) await found.ref.update({ referredBy, updatedAt: Timestamp.now() });
+      if (apply) {
+        const original = found;
+        const applied = await db.runTransaction(async (tx) => {
+          const current = await tx.get(original.ref);
+          if (!current.exists || !original.updateTime || !current.updateTime?.isEqual(original.updateTime)) return false;
+          tx.update(current.ref, { referredBy, updatedAt: Timestamp.now() });
+          appendAuditEvent(db, tx, actor, { module: 'commissions', action: 'update', recordId: current.id,
+            label: reserva.reservationCode || current.id, after: { referredBy } });
+          return true;
+        });
+        if (!applied) continue;
+      }
       report.push({ reservationId: found.id, code, vendor: referredBy.vendorName, applied: apply });
     }
 
@@ -86,7 +99,17 @@ export async function POST(request: Request) {
         current: from as any,
       });
       if (to === from) continue;
-      if (apply) await d.ref.update({ 'referredBy.payoutStatus': to, updatedAt: Timestamp.now() });
+      if (apply) {
+        const applied = await db.runTransaction(async (tx) => {
+          const current = await tx.get(d.ref);
+          if (!current.updateTime?.isEqual(d.updateTime)) return false;
+          tx.update(d.ref, { 'referredBy.payoutStatus': to, updatedAt: Timestamp.now() });
+          appendAuditEvent(db, tx, actor, { module: 'commissions', action: 'update', recordId: d.id,
+            label: r.reservationCode || d.id, before: { status: from }, after: { status: to } });
+          return true;
+        });
+        if (!applied) continue;
+      }
       reclassified.push({ reservationId: d.id, from, to });
     }
 

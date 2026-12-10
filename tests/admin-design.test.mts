@@ -9,6 +9,106 @@ import { createPaymentSearch } from '../lib/admin/payment-search.ts';
 import { fileSizeLabel, fileRejectionLabel, RECEIPT_MAX_SIZE, RECEIPT_ACCEPT } from '../lib/admin/files.ts';
 import { salesChannels, salesChannelLabel } from '../lib/admin/sales-channels.ts';
 import { isResendSenderConfigurationError, isValidResendSender, normalizeEmailSender } from '../lib/resend.ts';
+import { auditActor, auditChanges } from '../lib/admin/audit-server.ts';
+import { archiveReservation, restoreArchivedReservation } from '../lib/admin/reservation-deletion.ts';
+import type { Firestore } from 'firebase-admin/firestore';
+import { matchesSalesExtras } from '../lib/admin/sales-search.ts';
+
+test('Ventas filters extras by presence and by name, including zero-priced and unlabelled extras', () => {
+  const labels = ['Navegación (por pasajero)', 'Almuerzo'];
+  assert.equal(matchesSalesExtras('all', '', [], false), true);
+  assert.equal(matchesSalesExtras('with', 'navegacion', labels, true), true);
+  assert.equal(matchesSalesExtras('with', '', [], true), true);
+  assert.equal(matchesSalesExtras('without', '', [], true), false);
+  assert.equal(matchesSalesExtras('without', '', [], false), true);
+  assert.equal(matchesSalesExtras('all', 'bicicleta', labels, true), false);
+});
+
+test('audit keeps actual diffs, hides credentials and ignores an untrusted forwarded IP', () => {
+  const actor = auditActor(new Request('https://admin.example.test', {
+    headers: { 'x-forwarded-for': '203.0.113.2', 'user-agent': 'Example browser' },
+  }), { localId: 'user-2', email: 'admin@example.test' });
+  assert.equal(actor.uid, 'user-2');
+  assert.equal(actor.browser, 'Example browser');
+  assert.equal(actor.ip, null);
+  const changes = auditChanges({
+    normalizedDni: 'private-dni', password: 'old-secret', document: { token: 'old-token' }, updatedAt: 1,
+    passengerDetails: [{ firstName: 'Ana', document: 'private-passenger-document', passportNumber: 'private-passport' }],
+    receiptUrl: 'https://storage.example.test/a?signature=old',
+  }, {
+    normalizedDni: 'another-dni', password: 'new-secret', document: { token: 'new-token' }, updatedAt: 2,
+    passengerDetails: [{ firstName: 'Ana', document: 'other-passenger-document', passportNumber: 'other-passport' }],
+    receiptUrl: 'https://storage.example.test/b?signature=new',
+  });
+  assert.doesNotMatch(JSON.stringify(changes), /private-dni|another-dni|old-secret|new-secret|old-token|new-token|updatedAt|signature|(?:private|other)-(?:passenger-document|passport)/);
+  assert.ok(changes.some(({ field, after }) => field === 'receiptUrl' && after === 'https://storage.example.test/b'));
+});
+
+test('reservation archive restores the same record, status, payments and history', async () => {
+  type RecordData = Record<string, unknown>;
+  const state = new Map<string, RecordData>([
+    ['reservas/r1', { reservationCode: '000042', status: 'cancelled', cancelledByOperator: true,
+      customerEmail: 'demo@example.test', attachments: [{ name: 'Comprobante de prueba.pdf' }],
+      statusHistory: [{ status: 'cancelled' }] }],
+    ['reservas/r1/payments/p1', { amount: 1000, currency: 'ARS' }],
+    ['emailJobs/j1', { reservationId: 'r1', status: 'pending' }],
+    ['orders/o1', { reservationIds: ['r1'] }],
+    ['reservationDeletionArchives/old', { financialSnapshot: { reservationCode: '000003' } }],
+  ]);
+  let sequence = 0;
+  const collection = (path: string) => ({
+    path, doc: (id = `id-${++sequence}`) => reference(`${path}/${id}`),
+    where: (key: string, _operator: string, value: unknown) => ({ path, key, value }),
+  });
+  const reference = (path: string) => ({ path, id: path.split('/').at(-1)!, collection: (name: string) => collection(`${path}/${name}`) });
+  const snapshot = (ref: ReturnType<typeof reference>) => ({
+    ref, id: ref.id, exists: state.has(ref.path), data: () => state.get(ref.path),
+    get: (key: string) => state.get(ref.path)?.[key],
+  });
+  const db = {
+    collection,
+    runTransaction: async (run: (tx: unknown) => Promise<unknown>) => {
+      const queued: Array<() => void> = [];
+      const put = (ref: ReturnType<typeof reference>, value: RecordData) => queued.push(() => state.set(ref.path, value));
+      const result = await run({
+        get: async (ref: ReturnType<typeof reference> & { key?: string; value?: unknown }) => ref.id ? snapshot(ref) : (() => {
+          const docs = [...state.keys()].filter((path) => path.startsWith(`${ref.path}/`) && !path.slice(ref.path.length + 1).includes('/') &&
+            (!ref.key || state.get(path)?.[ref.key] === ref.value)).map((path) => snapshot(reference(path)));
+          return { docs, size: docs.length };
+        })(),
+        getAll: async (...refs: Array<ReturnType<typeof reference>>) => refs.map(snapshot),
+        create: (ref: ReturnType<typeof reference>, value: RecordData) => {
+          assert.equal(state.has(ref.path), false, ref.path);
+          put(ref, value);
+        },
+        set: put,
+        update: (ref: ReturnType<typeof reference>, value: RecordData) => put(ref, { ...state.get(ref.path), ...value }),
+        delete: (ref: ReturnType<typeof reference>) => queued.push(() => state.delete(ref.path)),
+      });
+      for (const write of queued) write();
+      return result;
+    },
+  } as unknown as Firestore;
+  const actor = { uid: 'admin-user', email: 'admin@example.test', role: 'admin' as const, ip: null, browser: null };
+  await assert.rejects(archiveReservation(db, 'r1', actor, 'incorrecto'), /código de reserva/);
+  assert.equal(state.has('reservas/r1'), true);
+  assert.deepEqual(await archiveReservation(db, 'r1', actor, '000042'), { alreadyDeleted: false });
+  assert.equal(state.has('reservas/r1'), false);
+  assert.equal(state.get('emailJobs/j1')?.status, 'cancelled');
+  assert.deepEqual(state.get('orders/o1')?.reservationIds, ['r1']);
+  await assert.rejects(restoreArchivedReservation(db, 'r1', actor, 'stale'), /copia cambió/);
+  await restoreArchivedReservation(db, 'r1', actor, String(state.get('reservationDeletionArchives/r1')?.snapshotId));
+  assert.equal(state.get('reservas/r1')?.status, 'cancelled');
+  assert.equal(state.get('reservas/r1')?.cancelledByOperator, true);
+  assert.equal(state.get('reservas/r1')?.reservationCode, '000042');
+  assert.equal(state.get('reservas/r1')?.customerEmail, 'demo@example.test');
+  assert.deepEqual(state.get('reservas/r1/payments/p1'), { amount: 1000, currency: 'ARS' });
+  assert.deepEqual(state.get('reservas/r1')?.attachments, [{ name: 'Comprobante de prueba.pdf' }]);
+  assert.equal(state.get('emailJobs/j1')?.status, 'cancelled');
+  assert.deepEqual([...state.entries()].filter(([path]) => path.startsWith('adminAuditEvents/')).map(([, event]) => event.action), ['delete', 'restore']);
+  await assert.rejects(restoreArchivedReservation(db, 'r1', actor), /ya está disponible/);
+  await assert.rejects(restoreArchivedReservation(db, 'old', actor), /No hay una copia completa/);
+});
 
 test('legacy email senders display BAFT without changing their address', () => {
   const address = 'baft@baftravel.com';

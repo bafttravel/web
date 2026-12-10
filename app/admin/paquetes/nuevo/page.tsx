@@ -3,7 +3,8 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { operationsFetch } from '@/lib/operations/client';
-import { collection, Timestamp, getDocs, writeBatch, doc } from 'firebase/firestore';
+import { collection, Timestamp, getDocs } from 'firebase/firestore';
+import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { db } from '@/lib/firebase';
 import { UploadError, uploadMultipleImages } from '@/lib/utils/upload';
 import { useForm, type FieldErrors } from 'react-hook-form';
@@ -156,17 +157,10 @@ export default function NuevoPaquetePage() {
           } as { id: string; orden: number; destacado?: boolean }))
           .filter(p => p.destacado === true); // Solo destacados
         
-        const batch = writeBatch(db);
-        
-        paquetesData.forEach((paquete) => {
-          if (paquete.orden >= nuevoOrden) {
-            batch.update(doc(db, 'paquetes', paquete.id), {
-              orden: paquete.orden + 1
-            });
-          }
-        });
-        
-        await batch.commit();
+        const reordered = paquetesData.filter((paquete) => paquete.orden >= nuevoOrden);
+        if (reordered.length) await writeAdminCatalog('paquetes', reordered.map((paquete) => ({
+          action: 'update', id: paquete.id, data: { orden: paquete.orden + 1 },
+        })));
       } else {
         // Orden por defecto (al final)
         const paquetesSnapshot = await getDocs(collection(db, 'paquetes'));

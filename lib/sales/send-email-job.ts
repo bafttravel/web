@@ -9,6 +9,7 @@ import { nextEmailRetryAt } from './email-batch';
 import { finishEmailJob, type QueuedEmailJob } from './email-queue-server';
 import { reservationMoneyTextLines } from './reservation-breakdown';
 import { voucherScheduleFields } from '@/lib/vouchers/schedule';
+import type { AuditActor } from '@/lib/admin/audit';
 
 export type SendEmailJobResult =
   | { ok: true; jobId: string; providerMessageId: string | null }
@@ -16,7 +17,7 @@ export type SendEmailJobResult =
   | { ok: false; jobId: string; error: string; status: number; outcome?: 'skipped' | 'cancelled' | 'configuration' };
 
 /** A scheduled or manual sender must claim the same job before contacting the mail provider. */
-export async function sendEmailJobNow(jobId: string, { scheduled = false } = {}): Promise<SendEmailJobResult> {
+export async function sendEmailJobNow(jobId: string, { scheduled = false, actor }: { scheduled?: boolean; actor?: AuditActor } = {}): Promise<SendEmailJobResult> {
   if (!adminDb || !resend) return { ok: false, jobId, error: 'El servicio de correo no está disponible.', status: 503 };
   const db = adminDb;
   const ref = db.collection('emailJobs').doc(jobId);
@@ -42,6 +43,7 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
   }
 
   const { job } = claim;
+  const audit = actor ?? { role: 'system', uid: 'email-dispatch', email: null, ip: null, browser: null };
   let providerMessageId: string | null;
   let voucherTiming: ReturnType<typeof voucherScheduleFields> | undefined;
   let sentMoneyLines: string[] | undefined;
@@ -67,14 +69,14 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
       if (reason) {
         await finishEmailJob(db, jobId, job, {
           status: 'cancelled', lastError: reason, nextAttemptAt: null, cancelledAt: Timestamp.now(),
-        }, content.recipientChanged ? null : { status: 'cancelled', now: Timestamp.now(), error: reason });
+        }, content.recipientChanged ? null : { status: 'cancelled', now: Timestamp.now(), error: reason }, audit);
         return { ok: false, jobId, outcome: 'cancelled', error: reason, status: 409 };
       }
       if (decision?.action === 'defer') {
         const nextAttemptAt = Timestamp.fromMillis(decision.schedule.nextAttemptAtMs);
         await finishEmailJob(db, jobId, job, {
           status: 'pending', nextAttemptAt, ...voucherScheduleFields(decision.schedule), lastError: null,
-        }, { status: 'queued', now: Timestamp.now(), nextAttemptAt });
+        }, { status: 'queued', now: Timestamp.now(), nextAttemptAt }, audit);
         return { ok: true, jobId, deferred: true, nextAttemptAt: nextAttemptAt.toMillis() };
       }
       if (decision?.action === 'send') voucherTiming = voucherScheduleFields(decision.schedule);
@@ -113,7 +115,7 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
     await finishEmailJob(db, jobId, job, {
       status: 'failed', attempts, retryAttempts, nextAttemptAt, lastError: reason,
       ...(lastAttemptFrom && { lastAttemptFrom }),
-    }, { status: 'failed', now, error: reason }).catch((failure) => console.error('[emails] No se pudo registrar el problema', failure));
+    }, { status: 'failed', now, error: reason }, audit).catch((failure) => console.error('[emails] No se pudo registrar el problema', failure));
     if (configurationIssue) return { ok: false, jobId, error: reason, status: 503, outcome: 'configuration' };
     return { ok: false, jobId, error: 'No se pudo enviar el correo. Podés consultar el motivo en el detalle.', status: 502 };
   }
@@ -124,7 +126,7 @@ export async function sendEmailJobNow(jobId: string, { scheduled = false } = {})
       status: 'sent', attempts: (Number(job.attempts) || 0) + 1, sentAt: now, providerMessageId,
       nextAttemptAt: null, lastError: null, lastAttemptFrom, ...voucherTiming,
       ...(sentMoneyLines ? { sentMoneyLines } : {}),
-    }, { status: 'sent', now, providerMessageId });
+    }, { status: 'sent', now, providerMessageId }, audit);
   } catch (error) {
     // The provider already accepted the message. Keep the job claimed instead of retrying delivery.
     console.error('[emails] No se pudo registrar el envío aceptado', error);

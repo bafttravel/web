@@ -5,6 +5,7 @@ import { reservationPaymentSchema } from '@/lib/operations/payment-schemas';
 import { collectorForPayment, signedPayment } from '@/lib/operations/calculations';
 import type { PaymentRecord } from '@/lib/operations/types';
 import { prepareReservationOperations } from '@/lib/operations/lifecycle';
+import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 
 export const runtime = 'nodejs';
 export async function POST(request: Request) {
@@ -25,7 +26,11 @@ export async function POST(request: Request) {
        const collectorPaid = payments.docs.map((d) => d.data() as PaymentRecord).filter((p) => collectorForPayment(String(r.operations?.sellerHotelId ?? ''), p.method) === collector && String(p.currency ?? '').toUpperCase() === input.currency).reduce((s, p) => s + signedPayment(p), 0);
        if (input.movementType === 'refund' && input.amount > collectorPaid) throw new Error('La devolución supera lo que recibió quien realiza el reintegro');
        tx.create(paymentRef, { amount: input.amount, currency: input.currency.toLowerCase(), method: input.method, collectedBy: collector, movementType: input.movementType, status: 'paid', message: input.note, occurredAt: new Date(input.occurredAt), recordedBy: user.email ?? user.uid, createdAt: FieldValue.serverTimestamp() });
-      tx.update(ref, { updatedAt: FieldValue.serverTimestamp(), financeVersion: FieldValue.increment(1) });
+       tx.update(ref, { updatedAt: FieldValue.serverTimestamp(), financeVersion: FieldValue.increment(1) });
+       appendAuditEvent(guard.db, tx, auditActor(request, guard.user), {
+         module: 'payments', action: input.movementType === 'refund' ? 'reversal' : 'payment',
+         recordId: input.requestId, label: r.reservationCode || input.reservationId, after: input,
+       });
     });
     await prepareReservationOperations(input.reservationId, true).catch((error) => console.error('[reservation-payments] avisos:', error));
     return NextResponse.json({ id: input.requestId });

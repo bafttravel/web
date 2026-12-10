@@ -1,5 +1,6 @@
 import { FieldPath, type DocumentData, type DocumentSnapshot, type Firestore, type Query } from 'firebase-admin/firestore';
 import { NextResponse } from 'next/server';
+import { auditActor } from '@/lib/admin/audit-server';
 import { z } from 'zod';
 import { adminCreationTime } from '@/lib/admin/dates';
 import { emailQueueTabs, type EmailQueueJob, type EmailQueueList, type EmailQueueView } from '@/lib/admin/email-queue';
@@ -246,7 +247,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  let actor: { email?: string };
+  let actor: { email?: string; localId?: string };
   try { actor = await requireAdminToken(request); } catch {
     return NextResponse.json({ error: 'Necesitás iniciar sesión como administrador.' }, { status: 401 });
   }
@@ -254,17 +255,18 @@ export async function POST(request: Request) {
   const parsed = actionSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: 'Seleccioná los correos para completar la acción.' }, { status: 400 });
   const input = parsed.data;
+  const audit = auditActor(request, actor);
   try {
     if (input.action === 'cancel') {
-      return NextResponse.json(await cancelQueuedEmails(adminDb, input.jobIds, actor.email || 'admin'));
+      return NextResponse.json(await cancelQueuedEmails(adminDb, input.jobIds, actor.email || 'admin', audit));
     }
     if (input.action === 'retry') {
-      const result = await retryFailedEmail(adminDb, input.jobId);
+      const result = await retryFailedEmail(adminDb, input.jobId, audit);
       if (result === 'missing') return NextResponse.json({ error: 'No encontramos ese correo.' }, { status: 404 });
       if (result !== 'queued') return NextResponse.json({ error: 'Solo se pueden reintentar correos con un problema de envío.' }, { status: 409 });
       return NextResponse.json({ ok: true, queued: true });
     }
-    const result = await sendEmailJobNow(input.jobId);
+    const result = await sendEmailJobNow(input.jobId, { actor: audit });
     if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
     return NextResponse.json('deferred' in result ? { ok: true, deferred: true } : { ok: true, sent: true });
   } catch (error) {

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { guardAdmin } from '@/lib/vendor-admin';
+import { deletionArchiveSource } from '@/lib/admin/reservation-deletion';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
 import { buildFinanceReservationDetail, type FinanceDetailPayment, type FinanceDetailReservation } from '@/lib/operations/finance-detail';
 import type { LedgerEntry } from '@/lib/operations/types';
@@ -37,7 +38,7 @@ export async function GET(request: Request) {
       ]) : [null, null];
       const archive = reservationId && !live?.exists ? await tx.get(archives.doc(reservationId)) : null;
       const archivedDoc = archive?.data();
-      const paymentSource = live?.exists ? live.ref : archive?.exists ? archive.ref : null;
+      const paymentSource = live?.exists ? live.ref : archive?.exists && archivedDoc ? deletionArchiveSource(archive.ref, archivedDoc) : null;
       const rawReservation = live?.data() ?? archivedDoc?.financialSnapshot;
       const reservation = rawReservation ? { ...rawReservation, id: reservationId } as FinanceDetailReservation : null;
       const ledger = (linkedMovements?.docs ?? (requested ? [requested] : []))

@@ -194,7 +194,7 @@ test('la entrega registrada por Resend es idempotente y no retrocede con eventos
   assert.equal(parseResendReceipt({ ...event, data: { email_id: '../unsafe' } }), null);
 });
 
-test('the web, WhatsApp, email and voucher use the same verified reservation breakdown', async () => {
+test('the web, email and voucher share the breakdown while WhatsApp shows only the payment state', async () => {
   const reservation = {
     ...source, status: 'reserved', paymentTrackingVersion: 1, currency: 'ARS',
     amountTotal: 12_500_000, baseSubtotalAmount: 10_000_000, extrasTotalAmount: 2_500_000,
@@ -235,11 +235,12 @@ test('the web, WhatsApp, email and voucher use the same verified reservation bre
   assert.ok(webLines.includes('Navegación (por pasajero) · 2 × $ 10.000: $ 20.000'));
   assert.ok(webLines.includes('Saldo pendiente: $ 70.000'));
   assert.ok(webLines.includes('Pago en proceso: $ 10.000,50'));
-  const whatsapp = new URL(reservationWhatsAppUrl(reservation, 'https://example.test', [], null, details)).searchParams.get('text');
+  const whatsapp = new URL(reservationWhatsAppUrl(reservation, [], details)).searchParams.get('text')!;
+  assert.match(whatsapp, /Estado del pago: Saldo pendiente\n/);
+  assert.doesNotMatch(whatsapp, /Detalle del importe|ARS|\$|Pago completado/);
   const reminder = await buildVoucherReminder(reservation, { name: 'BAFT', email: '', whatsapp: '' }, undefined, undefined, details);
   const pdf = streams(reminder.attachments[0].content).replace(/\\([()])/g, '$1');
   for (const line of lines) {
-    assert.ok(whatsapp?.includes(line), line);
     assert.ok(reminder.text.includes(line), line);
     assert.ok(pdf.includes(line), line);
   }

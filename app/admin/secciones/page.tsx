@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { collection, getDocs, query, orderBy as firestoreOrderBy, writeBatch, doc, deleteDoc } from 'firebase/firestore';
+import { collection, getDocs, query, orderBy as firestoreOrderBy } from 'firebase/firestore';
+import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { db } from '@/lib/firebase';
 import { revalidateFrontPaths } from '@/lib/revalidate';
 import ProtectedRoute from '@/components/admin/ProtectedRoute';
@@ -377,27 +378,9 @@ export default function SeccionesPage() {
     }
     setSaving(true);
     try {
-      const batch = writeBatch(db);
-      items.forEach((item, index) => {
-        if (item.tipo === 'subtitle') {
-          const ref = doc(db, 'secciones', item.id);
-          batch.set(ref, {
-            tipo: 'subtitle',
-            titulo: item.titulo,
-            orden: index + 1,
-          });
-          return;
-        }
-
-        const docId = `${item.tipo}_${item.id}`;
-        const ref = doc(db, 'secciones', docId);
-        batch.set(ref, {
-          paqueteId: item.id,
-          tipo: item.tipo,
-          orden: index + 1,
-        });
-      });
-      await batch.commit();
+      if (items.length) await writeAdminCatalog('secciones', items.map((item, index) => item.tipo === 'subtitle'
+        ? { action: 'set', id: item.id, data: { tipo: 'subtitle', titulo: item.titulo, orden: index + 1 } }
+        : { action: 'set', id: `${item.tipo}_${item.id}`, data: { paqueteId: item.id, tipo: item.tipo, orden: index + 1 } }));
       await revalidateFrontPaths(['/']);
       setOriginalItems(items);
       toast.success('Orden guardado correctamente');
@@ -577,7 +560,7 @@ export default function SeccionesPage() {
                         setItems((current) => current.filter((entry) => entry.id !== id));
                         const existed = originalItems.some((entry) => entry.id === id && entry.tipo === 'subtitle');
                         if (existed) {
-                          deleteDoc(doc(db, 'secciones', id)).catch((error) => {
+                          writeAdminCatalog('secciones', [{ action: 'delete', id }]).catch((error) => {
                             console.error('Error deleting subtitle:', error);
                             toast.error('No pudimos eliminar el subtítulo');
                           });

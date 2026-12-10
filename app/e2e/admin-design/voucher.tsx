@@ -5,6 +5,7 @@ import ReservationSaleHeader from '@/components/admin/ReservationSaleHeader';
 import type { ReservationOperationDraft } from '@/lib/operations/reservation-provider';
 import { reservationBusinessStatus, reservationServiceExecuted } from '@/lib/reservas/business-status';
 import { computeVentaFinance } from '@/lib/sales/finance';
+import { reservationBreakdown, reservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
 import { voucherFixture } from './voucher-fixture';
 
 const downloadPdf = async () => {
@@ -52,6 +53,7 @@ export default function VoucherPreview() {
         finance={finance}
       />
       <ReservationOperationsPanel reservation={reservation} paymentMethods={finance.accreditedPaymentMethods} statusLink={statusLink}
+        moneyDetails={reservationMoneyDetails(reservationBreakdown(reservation, finance))}
         value={operations} onChange={setOperations} onCancel={() => setOperations(savedOperations)}
         downloadPdf={downloadPdf} getProviderToken={getProviderToken} />
       <section>

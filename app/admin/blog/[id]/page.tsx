@@ -2,7 +2,8 @@
 
 import { use, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { doc, getDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
+import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { db } from '@/lib/firebase';
 import { uploadMultipleImages } from '@/lib/utils/upload';
 import { useForm, Controller } from 'react-hook-form';
@@ -142,7 +143,7 @@ export default function EditarBlogPage({ params }: { params: Promise<{ id: strin
       const imagenTarjetaUrl = uploadedCardUrls[0] || existingCardUrls[0] || '';
       const imagenPortadaUrl = uploadedCoverUrls[0] || existingCoverUrls[0] || '';
 
-      await updateDoc(doc(db, 'blog', id), {
+      await writeAdminCatalog('blog', [{ action: 'update', id, data: {
         titulo: data.titulo.trim(),
         slug,
         extracto: data.extracto.trim(),
@@ -152,7 +153,7 @@ export default function EditarBlogPage({ params }: { params: Promise<{ id: strin
         imagenPrincipal: imagenTarjetaUrl,
         visible: Boolean(data.visible),
         destacado: Boolean(data.destacado),
-      });
+      } }]);
       await revalidateFrontPaths(['/blog', `/blog/${slug}`]);
 
       toast.success('✅ Entrada actualizada');

@@ -1,4 +1,5 @@
-import { addDoc, collection, doc, getDoc, getDocs, orderBy, query, Timestamp } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, orderBy, query, Timestamp } from 'firebase/firestore';
+import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { db } from '@/lib/firebase';
 import { slugify } from '@/lib/utils/slugify';
 import { uploadImage, type UploadResult } from '@/lib/utils/upload';
@@ -214,13 +215,13 @@ export async function duplicatePaquete(paqueteId: string): Promise<DuplicatePaqu
   };
 
   const sanitizedDuplicatedData = removeUndefinedFields(duplicatedData) as Omit<Paquete, 'id'>;
-  const createdDoc = await addDoc(collection(db, 'paquetes'), sanitizedDuplicatedData);
+  const { ids: [id] } = await writeAdminCatalog('paquetes', [{ action: 'create', data: sanitizedDuplicatedData }]);
 
   return {
-    id: createdDoc.id,
+    id,
     paquete: {
       ...sanitizedDuplicatedData,
-      id: createdDoc.id,
+      id,
     },
   };
 }

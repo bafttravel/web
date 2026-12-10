@@ -3,24 +3,22 @@ import { reservationOperationsSchema } from '@/lib/operations/schemas';
 import { snapshotOperations } from '@/lib/operations/server';
 import { EMPTY_RESERVATION_OPERATIONS, type PackageOperations } from '@/lib/operations/types';
 import { adminDb } from '@/lib/firebaseAdmin';
+import { FieldValue as AdminFieldValue, Timestamp as AdminTimestamp } from 'firebase-admin/firestore';
 import { prepareReservationOperations } from '@/lib/operations/lifecycle';
 import { collectorForPayment, signedPayment } from '@/lib/operations/calculations';
 import type { PaymentRecord } from '@/lib/operations/types';
 import { z } from 'zod';
-import {
-  addReservaAttachments,
-  getReservaById,
-} from '@/lib/reservas';
+import { getReservaById } from '@/lib/reservas';
 import { getPaqueteById } from '@/lib/paquetes';
 import { randomUUID } from 'crypto';
-import { arrayUnion, collection, doc, getDoc, runTransaction, Timestamp, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, Timestamp } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { getVendorById, getReferralByCode } from '@/lib/vendors';
 import {
   computeCommission,
   reservationHasConfirmedPayment,
   resolvePayoutStatus,
-  syncReservationPayoutStatus,
+  isConfirmedPayment,
 } from '@/lib/referrals';
 import { buildBaseSeatReservationSeats, getSeatDepartureId, seatIdsFromLabels } from '@/lib/seats/server';
 import {
@@ -51,7 +49,7 @@ import {
 } from '@/lib/packages/resolve-departure';
 import { buildReservationPricingSnapshot } from '@/lib/sales/orchestrator';
 import { buildReservationAttachment } from '@/lib/reservas/attachments';
-import { removeReservaAttachmentsById } from '@/lib/admin/reservation-attachments';
+import { linkReservaAttachments, removeReservaAttachmentsById } from '@/lib/admin/reservation-attachments';
 import { manualPassengerSchema, optionalBirthDate, optionalReservationEmail } from '@/lib/reservas/passengers';
 import { changeReservationItinerary, itinerarySchema } from '@/lib/admin/reservation-itinerary';
 import { reservationExtraLineAmount } from '@/lib/reservas/extra-pricing';
@@ -59,15 +57,19 @@ import { computeVentaFinance } from '@/lib/sales/finance';
 import { argentinaDateKey, resolveAdminMovementDate } from '@/lib/admin/dates';
 import { initialReservationStatusError } from '@/lib/admin/manual-reservation';
 import { calculateVoucherReminderSchedule, voucherScheduleFields } from '@/lib/vouchers/schedule';
+import { appendAuditEvent } from './audit-server';
+import type { AuditActor } from './audit';
 
 const COLLECTION = 'reservas';
 
 export type ReservaActorContext = {
   email: string;
   role: 'admin' | 'vendor';
+  audit?: AuditActor;
   /** Solo para role === 'vendor': el vendedor autenticado. */
   vendor?: { id: string; name: string; allowedPackages: string[] | null };
 };
+
 const reservationStatusEnum = z.enum(['pending', 'reserved', 'completed', 'cancelled']);
 const attachmentSchema = z.object({
   url: z.string().url(),
@@ -357,7 +359,10 @@ async function resolveReservationReferralAssignment(params: {
 async function enqueueReservationEmailJob(options: {
   reservationId: string;
   type: 'cliente_confirmacion_compra' | 'cliente_voucher_48hs' | 'admin_aviso';
+  actor?: AuditActor;
 }) {
+  const firestore = adminDb;
+  if (!firestore) throw new Error('Firestore Admin no disponible.');
   const reservation = await getReservaById(options.reservationId);
   if (!reservation) throw new Error('Venta no encontrada');
 
@@ -386,10 +391,11 @@ async function enqueueReservationEmailJob(options: {
     customerComments: reservation.customerComments,
   };
 
-  const now = Timestamp.now();
+  const now = AdminTimestamp.now();
   const jobId = `${options.reservationId}_${options.type}_${Date.now()}`;
-  const emailJobRef = doc(db, 'emailJobs', jobId);
-  const reservationRef = doc(db, COLLECTION, options.reservationId);
+  const jobs = firestore.collection('emailJobs');
+  const emailJobRef = jobs.doc(jobId);
+  const reservationRef = firestore.collection(COLLECTION).doc(options.reservationId);
   const voucherEmail = options.type === 'cliente_voucher_48hs' ? buildClienteVoucherEmail(emailData) : null;
   const isConfirmation = options.type === 'cliente_confirmacion_compra';
   const subject = voucherEmail?.subject ?? (isConfirmation
@@ -400,18 +406,18 @@ async function enqueueReservationEmailJob(options: {
   const deliveryPath = emailDeliveryPathForJobType(options.type);
   const deliveryKey = deliveryPath.split('.')[1];
 
-  return runTransaction(db, async (tx) => {
+  return firestore.runTransaction(async (tx) => {
     const [existing, current] = await Promise.all([tx.get(emailJobRef), tx.get(reservationRef)]);
-    if (existing.exists()) return jobId;
-    if (!current.exists() || current.data().status === 'cancelled') throw new Error('La reserva ya no está disponible para este envío.');
+    if (existing.exists) return jobId;
     const record = current.data();
+    if (!record || record.status === 'cancelled') throw new Error('La reserva ya no está disponible para este envío.');
     const isCustomerEmail = options.type !== 'admin_aviso';
     const to = isCustomerEmail ? normalizeEmail(record.customerEmail) : INTERNAL_NOTIFICATIONS_EMAIL;
     if (!to) throw new Error('La reserva no tiene un destinatario para este correo.');
     const version = record.statusLinkVersion ?? null;
     const activeId = record.emailDelivery?.[deliveryKey]?.jobId;
     const active = typeof activeId === 'string' && activeId && !activeId.includes('/')
-      ? (await tx.get(doc(db, 'emailJobs', activeId))).data()
+      ? (await tx.get(jobs.doc(activeId))).data()
       : undefined;
     if (active && (active.type === options.type || voucherEmail && active.type === 'cliente_confirmacion') &&
         normalizeEmail(active.to) === normalizeEmail(to) && (!isCustomerEmail || (active.statusLinkVersion ?? null) === version) &&
@@ -426,7 +432,7 @@ async function enqueueReservationEmailJob(options: {
         timeZone: record.timeZone ?? record.timezone, nowMs: now.toMillis(),
       });
       if (schedule.kind !== 'scheduled') throw new Error('La reserva necesita una salida futura para programar el voucher.');
-      nextAttemptAt = Timestamp.fromMillis(schedule.nextAttemptAtMs);
+      nextAttemptAt = AdminTimestamp.fromMillis(schedule.nextAttemptAtMs);
       voucherFields = voucherScheduleFields(schedule);
     }
     tx.set(emailJobRef, buildEmailJobDocument({
@@ -448,6 +454,10 @@ async function enqueueReservationEmailJob(options: {
       [deliveryPath]: buildEmailDeliveryState({ status: 'queued', now, jobId }),
       ...(voucherFields ? { voucherScheduledAt: nextAttemptAt, voucherSent: false, voucherSentAt: null } : {}),
       updatedAt: now,
+    });
+    if (options.actor) appendAuditEvent(firestore, tx, options.actor, {
+      module: 'emails', action: 'create', recordId: jobId, label: reservationCode,
+      after: { reservationId: reservationRef.id, type: options.type, to, status: 'pending', nextAttemptAt },
     });
     return jobId;
   });
@@ -594,7 +604,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
       return NextResponse.json({ error: 'Este paquete no tiene configurado un valor de reserva válido.' }, { status: 400 });
     }
     const currency = payload.initialStatus ? manualReservationCurrency(paquete, repriced) : repriced.currency ?? 'ars';
-    const now = Timestamp.now();
+    const now = AdminTimestamp.now();
     const { initialPayment } = payload;
     if (payload.initialStatus) {
       const today = argentinaDateKey(now.toDate());
@@ -612,7 +622,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
     const paidOn = payload.initialStatus ? initialPayment?.occurredOn : undefined;
     const initialDate = paidOn ? resolveAdminMovementDate(paidOn, now.toDate()) : { date: now.toDate() };
     if ('error' in initialDate) return NextResponse.json({ error: initialDate.error }, { status: 400 });
-    const paymentDate = Timestamp.fromDate(initialDate.date);
+    const paymentDate = AdminTimestamp.fromDate(initialDate.date);
 
     const referredBy = await resolveReservationReferralAssignment({
       packageId: paquete.id,
@@ -647,36 +657,42 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
     } catch (error) {
       return NextResponse.json({ error: getErrorMessage(error, 'No se pudo validar la operación de la reserva') }, { status: 400 });
     }
-    const reservaRef = payload.requestId ? doc(db, COLLECTION, payload.requestId) : doc(collection(db, COLLECTION));
+    const firestore = adminDb;
+    if (!firestore) return NextResponse.json({ error: 'Firestore Admin no disponible.' }, { status: 503 });
+    const reservas = firestore.collection(COLLECTION);
+    const reservaRef = payload.requestId ? reservas.doc(payload.requestId) : reservas.doc();
     const seatsNeeded = Boolean(status !== 'cancelled' && seatsEnabled && seatLayoutId && payload.date !== 'sin-fecha');
     const departureId = getSeatDepartureId(paquete.id, payload.date);
-    const seatResRef = doc(db, 'seatReservations', departureId);
+    const seatResRef = firestore.collection('seatReservations').doc(departureId);
 
     try {
-      await runTransaction(db, async (tx) => {
+      await firestore.runTransaction(async (tx) => {
         // Todas las lecturas primero.
         const existingRequest = await tx.get(reservaRef);
-        if (existingRequest.exists()) {
-          if (existingRequest.data().createdByEmail !== ctx.email) throw new Error('La solicitud ya fue utilizada');
+        if (existingRequest.exists) {
+          if (existingRequest.get('createdByEmail') !== ctx.email) throw new Error('La solicitud ya fue utilizada');
           return;
         }
-        const templateSnap = seatsNeeded ? await tx.get(doc(db, 'seatLayouts', seatLayoutId)) : null;
+        if (payload.requestId && (await tx.get(firestore.collection('reservationDeletionArchives').doc(reservaRef.id))).exists) {
+          throw new Error('La solicitud corresponde a una reserva archivada.');
+        }
+        const templateSnap = seatsNeeded ? await tx.get(firestore.collection('seatLayouts').doc(seatLayoutId)) : null;
         const seatResSnap = seatsNeeded ? await tx.get(seatResRef) : null;
 
         if (seatsNeeded) {
-          if (!templateSnap?.exists()) {
+          if (!templateSnap?.exists) {
             throw new Error('Plantilla de micro no encontrada.');
           }
           const template = { id: templateSnap.id, ...(templateSnap.data() as any) } as SeatLayoutTemplate;
           const baseSeats = buildBaseSeatReservationSeats(template);
-          const seatResData: any = seatResSnap?.exists() ? seatResSnap.data() : null;
+          const seatResData: any = seatResSnap?.exists ? seatResSnap.data() : null;
           const currentLayoutId = seatResData ? String(seatResData?.seatLayoutId ?? '') : '';
           const seatsMap: Record<string, any> =
-            seatResSnap?.exists() && currentLayoutId === seatLayoutId
+            seatResSnap?.exists && currentLayoutId === seatLayoutId
               ? { ...(seatResData?.seats ?? {}) }
               : { ...baseSeats };
 
-          if (!seatResSnap?.exists() || currentLayoutId !== seatLayoutId) {
+          if (!seatResSnap?.exists || currentLayoutId !== seatLayoutId) {
             tx.set(
               seatResRef,
               {
@@ -725,7 +741,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
         const customerPhoneNormalized = normalizeDigits(payload.customerPhone);
         const customerDocumentNormalized = normalizeDigits(payload.customerDocument);
 
-        tx.set(reservaRef, {
+        const created = {
           operations,
           paymentTrackingVersion: 1,
           packageId: paquete.id,
@@ -813,13 +829,19 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
           createdAt: now,
           updatedAt: now,
           ...(referredBy ? { referredBy } : {}),
+        };
+        tx.create(reservaRef, created);
+        if (ctx.audit) appendAuditEvent(firestore, tx, ctx.audit, {
+          module: 'reservations', action: 'create', recordId: reservaRef.id,
+          label: `${reservationCode} · ${payload.customerName}`,
+          after: { reservationCode, packageId: paquete.id, excursion: paquete.titulo, date: payload.date, people,
+            status, amountTotal: created.amountTotal, currency, customerName: created.customerName,
+            selectedExtras: created.selectedExtras, referredBy, note: created.statusHistory[0].note },
         });
 
         if (status === 'reserved' && initialPaymentAmount > 0 && initialPayment) {
-          const paymentRef = doc(collection(db, COLLECTION, reservaRef.id, 'payments'), `admin_${reservaRef.id}`);
-          tx.set(
-            paymentRef,
-            {
+          const paymentRef = reservaRef.collection('payments').doc(`admin_${reservaRef.id}`);
+          const payment = {
               method: initialPayment.method,
               collectedBy: collectorForPayment(operations.sellerHotelId, initialPayment.method),
               movementType: 'payment',
@@ -830,9 +852,11 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
               occurredAt: paymentDate,
               createdAt: now,
               updatedAt: now,
-            },
-            { merge: true }
-          );
+          };
+          tx.set(paymentRef, payment, { merge: true });
+          if (ctx.audit) appendAuditEvent(firestore, tx, ctx.audit, {
+            module: 'payments', action: 'payment', recordId: paymentRef.id, label: reservationCode, after: { ...payment, reservationId: reservaRef.id },
+          });
         }
       });
     } catch (error) {
@@ -883,7 +907,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
     if (itinerary) {
       if (!adminDb || ctx.role !== 'admin') return NextResponse.json({ error: 'No se pudo verificar el acceso' }, { status: 403 });
       try {
-        const preview = await changeReservationItinerary(adminDb, reservation, itinerary, ctx.email, payload.note);
+        const preview = await changeReservationItinerary(adminDb, reservation, itinerary, ctx.email, payload.note, ctx.audit);
         if (!itinerary.preview) {
           await prepareReservationOperations(reservation.id, true).catch((error) => console.error('[reservas] actualización de avisos:', error));
         }
@@ -897,25 +921,27 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         return NextResponse.json({ error: 'El estado de cobro y la realización del servicio se actualizan automáticamente.' }, { status: 400 });
       }
       const status = payload.status;
-      const ref = doc(db, COLLECTION, reservation.id);
-      await runTransaction(db, async (tx) => {
+      const firestore = adminDb;
+      if (!firestore) return NextResponse.json({ error: 'Firestore Admin no disponible.' }, { status: 503 });
+      const ref = firestore.collection(COLLECTION).doc(reservation.id);
+      await firestore.runTransaction(async (tx) => {
         const snapshot = await tx.get(ref);
-        if (!snapshot.exists()) throw new Error('La reserva no existe.');
         const current = snapshot.data();
+        if (!current) throw new Error('La reserva no existe.');
         if (current.status === 'cancelled') return;
         if (ctx.role === 'vendor' && (current.referredBy?.vendorId !== ctx.vendor?.id ||
             !current.createdByAdmin || !['pending', 'reserved'].includes(current.status))) {
           throw new Error('La reserva no se puede cancelar desde el portal del vendedor.');
         }
         const mapRef = current.date !== 'sin-fecha' && current.seatLayoutId
-          ? doc(db, 'seatReservations', getSeatDepartureId(current.packageId ?? current.experienceId, current.date)) : null;
+          ? firestore.collection('seatReservations').doc(getSeatDepartureId(current.packageId ?? current.experienceId, current.date)) : null;
         const seatMap = mapRef ? await tx.get(mapRef) : null;
         const jobId = current.emailDelivery?.customerVoucher?.jobId;
-        const jobRef = jobId ? doc(db, 'emailJobs', jobId) : null;
+        const jobRef = typeof jobId === 'string' && jobId && !jobId.includes('/') ? firestore.collection('emailJobs').doc(jobId) : null;
         const job = jobRef ? await tx.get(jobRef) : null;
-        const now = Timestamp.now();
-        if (mapRef && seatMap?.exists()) {
-          const seats = { ...seatMap.data().seats };
+        const now = AdminTimestamp.now();
+        if (mapRef && seatMap?.exists) {
+          const seats = { ...seatMap.get('seats') };
           for (const [id, seat] of Object.entries(seats)) {
             if ((seat as { reservationId?: string })?.reservationId !== reservation.id) continue;
             seats[id] = { status: 'available', reservationId: null, holdId: null, cartId: null, cartItemId: null, orderId: null, expiresAt: null, blockedBy: null, updatedAt: now };
@@ -923,12 +949,16 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
           tx.update(mapRef, { seats, updatedAt: now });
         }
         const note = 'Reserva cancelada';
-        const cancelVoucher = job?.exists() && canCancelEmailJob(job.data().status);
+        const cancelVoucher = job?.exists && canCancelEmailJob(job.get('status'));
         if (cancelVoucher && jobRef) tx.update(jobRef, { status: 'cancelled', lastError: note, updatedAt: now });
         tx.update(ref, {
           status, updatedAt: now, cancelledByOperator: true,
           ...(cancelVoucher ? { 'emailDelivery.customerVoucher.status': 'cancelled', 'emailDelivery.customerVoucher.error': note, voucherScheduledAt: null } : {}),
-          statusHistory: arrayUnion({ status, actor: ctx.role, actorEmail: ctx.email, note: payload.note?.trim() || note, createdAt: now }),
+          statusHistory: AdminFieldValue.arrayUnion({ status, actor: ctx.role, actorEmail: ctx.email, note: payload.note?.trim() || note, createdAt: now }),
+        });
+        if (ctx.audit) appendAuditEvent(firestore, tx, ctx.audit, {
+          module: 'reservations', action: 'cancel', recordId: reservation.id, label: current.reservationCode || reservation.id,
+          before: { status: current.status }, after: { status, note: payload.note?.trim() || note },
         });
       });
     }
@@ -936,22 +966,21 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
       const customer = payload.updateCustomer;
       const customerEmail = normalizeEmail(customer.customerEmail) ?? '';
       const customerName = customer.customerName.trim();
-      const ref = doc(db, COLLECTION, reservation.id);
+      const firestore = adminDb;
+      if (!firestore) throw new Error('Firestore Admin no disponible.');
+      const ref = firestore.collection(COLLECTION).doc(reservation.id);
       try {
-        await runTransaction(db, async (tx) => {
+        await firestore.runTransaction(async (tx) => {
           const current = (await tx.get(ref)).data();
           if (!current || current.createdByAdmin === false && (!customerEmail || !customerName) ||
               (customer.passengerDetails?.length ?? 0) > current.people - 1) {
             throw new Error('Revisá los datos del cliente y la cantidad de acompañantes.');
           }
-          const now = Timestamp.now();
+          const now = AdminTimestamp.now();
           const emailChanged = customerEmail !== (normalizeEmail(current.customerEmail) ?? '');
           const emailDelivery = buildDefaultEmailDelivery();
-          tx.update(ref, {
+          const changes = {
             customerName, customerNameLower: customerName.toLowerCase(), customerEmail, customerEmailLower: customerEmail,
-            ...(emailChanged ? { statusLinkVersion: randomUUID(), voucherSent: false, voucherSentAt: null, voucherScheduledAt: null,
-              'emailDelivery.customerConfirmation': emailDelivery.customerConfirmation,
-              'emailDelivery.customerVoucher': emailDelivery.customerVoucher } : {}),
             customerPhone: customer.customerPhone?.trim() ?? '',
             customerPhoneNormalized: normalizeDigits(customer.customerPhone),
             customerCountry: customer.customerCountry?.trim() ?? '',
@@ -960,9 +989,19 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
             customerBirthDate: customer.customerBirthDate?.trim() ?? '',
             customerComments: customer.customerComments?.trim() ?? '',
             ...(customer.passengerDetails ? { passengerDetails: customer.passengerDetails } : {}),
+          };
+          tx.update(ref, {
+            ...changes,
+            ...(emailChanged ? { statusLinkVersion: randomUUID(), voucherSent: false, voucherSentAt: null, voucherScheduledAt: null,
+              'emailDelivery.customerConfirmation': emailDelivery.customerConfirmation,
+              'emailDelivery.customerVoucher': emailDelivery.customerVoucher } : {}),
             updatedAt: now,
-            statusHistory: arrayUnion({ status: current.status, actor: ctx.role, actorEmail: ctx.email,
+            statusHistory: AdminFieldValue.arrayUnion({ status: current.status, actor: ctx.role, actorEmail: ctx.email,
               note: 'Datos del cliente y pasajeros actualizados en esta reserva.', createdAt: now }),
+          });
+          if (ctx.audit) appendAuditEvent(firestore, tx, ctx.audit, {
+            module: 'customers', action: 'update', recordId: ref.id, label: current.reservationCode || ref.id,
+            before: Object.fromEntries(Object.keys(changes).map((field) => [field, current[field]])), after: changes,
           });
         });
       } catch (error) {
@@ -971,9 +1010,10 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
     }
     if (payload.complimentary) {
       if (!adminDb || ctx.role !== 'admin') return NextResponse.json({ error: 'No autorizado' }, { status: 403 });
-      const ref = adminDb.collection(COLLECTION).doc(reservation.id);
+      const firestore = adminDb;
+      const ref = firestore.collection(COLLECTION).doc(reservation.id);
       try {
-        await adminDb.runTransaction(async (tx) => {
+        await firestore.runTransaction(async (tx) => {
           const current = (await tx.get(ref)).data();
           if (!current || current.status === 'cancelled') throw new Error('La reserva no está activa.');
           if (current.complimentary) return;
@@ -985,6 +1025,10 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
           const now = Timestamp.now();
           tx.update(ref, { complimentary: true, updatedAt: now.toDate(), statusHistory: [...(current.statusHistory ?? []),
             { status: current.status, actor: ctx.role, actorEmail: ctx.email, createdAt: now.toDate(), note: 'Cortesía registrada' }] });
+          if (ctx.audit) appendAuditEvent(firestore, tx, ctx.audit, {
+            module: 'reservations', action: 'update', recordId: ref.id, label: current.reservationCode || ref.id,
+            before: { complimentary: false }, after: { complimentary: true },
+          });
         });
       } catch (error) {
         return NextResponse.json({ error: getErrorMessage(error, 'No se pudo registrar la cortesía') }, { status: 409 });
@@ -992,7 +1036,8 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
     }
     if (payload.attachments?.length) {
       try {
-        await addReservaAttachments(payload.reservationId, payload.attachments);
+        if (!adminDb) throw new Error('Firestore Admin no disponible.');
+        await linkReservaAttachments(adminDb, payload.reservationId, payload.attachments, ctx.audit);
       } catch (error) {
         console.error('[admin/reservas] Error vinculando adjuntos a la reserva:', error);
         return NextResponse.json({ error: 'Los archivos se subieron, pero no se pudieron vincular a la reserva.' }, { status: 500 });
@@ -1003,20 +1048,15 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
       fileDeletionWarnings = await removeReservaAttachmentsById(
         adminDb,
         payload.reservationId,
-        payload.removeAttachments.map((item) => item.id)
+        payload.removeAttachments.map((item) => item.id),
+        ctx.audit,
       );
     }
 
-    if (payload.clearReferredBy) {
-      if (reservation.referredBy?.payoutStatus === 'paid') {
-        return NextResponse.json({ error: 'No se puede cambiar el vendedor de una comisión ya liquidada.' }, { status: 409 });
-      }
-      await updateDoc(doc(db, COLLECTION, payload.reservationId), {
-        referredBy: null,
-        updatedAt: Timestamp.now(),
-      });
-    } else if (payload.vendorId || payload.referralCode) {
-      const referredBy = await resolveReservationReferralAssignment({
+    if (payload.clearReferredBy || payload.vendorId || payload.referralCode) {
+      const firestore = adminDb;
+      if (!firestore) throw new Error('Firestore Admin no disponible.');
+      const referredBy = payload.clearReferredBy ? null : await resolveReservationReferralAssignment({
         packageId: String(reservation.packageId ?? reservation.experienceId ?? ''),
         amountTotal: reservation.amountTotal ?? 0,
         people: reservation.people ?? 0,
@@ -1027,18 +1067,27 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         hasConfirmedPayment: await reservationHasConfirmedPayment(payload.reservationId),
       });
 
-      if (referredBy) {
-        await updateDoc(doc(db, COLLECTION, payload.reservationId), {
-          referredBy,
-          updatedAt: Timestamp.now(),
+      if (referredBy || payload.clearReferredBy) {
+        const ref = firestore.collection(COLLECTION).doc(reservation.id);
+        const changed = await firestore.runTransaction(async (tx) => {
+          const current = (await tx.get(ref)).data();
+          if (!current) throw new Error('La reserva no existe.');
+          if (current.referredBy?.payoutStatus === 'paid') return false;
+          tx.update(ref, { referredBy, updatedAt: AdminTimestamp.now() });
+          if (ctx.audit) appendAuditEvent(firestore, tx, ctx.audit, {
+            module: 'commissions', action: 'update', recordId: ref.id, label: current.reservationCode || ref.id,
+            before: { referredBy: current.referredBy }, after: { referredBy },
+          });
+          return true;
         });
+        if (!changed) return NextResponse.json({ error: 'No se puede cambiar el vendedor de una comisión ya liquidada.' }, { status: 409 });
       }
     }
 
     if (payload.addPaymentEvent) {
       const now = Timestamp.now();
       const movement = payload.addPaymentEvent;
-      const paymentRef = doc(collection(db, COLLECTION, payload.reservationId, 'payments'), `manual_${randomUUID()}`);
+      const paymentId = `manual_${randomUUID()}`;
       const movementDate = movement.occurredOn !== undefined
         ? resolveAdminMovementDate(movement.occurredOn, now.toDate())
         : { date: movement.occurredAt ? new Date(movement.occurredAt) : now.toDate() };
@@ -1077,19 +1126,20 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
           const collectorPaid = prior.docs.map((d) => d.data() as PaymentRecord).filter((p) => collectorForPayment(sellerHotelId, p.method) === collector && String(p.currency ?? movementCurrency).toLowerCase() === movementCurrency).reduce((sum, p) => sum + signedPayment(p), 0);
           if (movement.amount > collectorPaid) throw new Error(collector === 'hotel' ? 'El reintegro supera lo que recibió el hotel' : 'La devolución supera lo cobrado por BAFT');
         }
-        tx.create(ref.collection('payments').doc(paymentRef.id), { ...movementData, ...(collector ? { collectedBy: collector } : {}) });
-        tx.update(ref, { financeVersion: (Number(current.data()?.financeVersion) || 0) + 1 });
+        const payment = { ...movementData, ...(collector ? { collectedBy: collector } : {}) };
+        tx.create(ref.collection('payments').doc(paymentId), payment);
+        tx.update(ref, {
+          financeVersion: (Number(current.get('financeVersion')) || 0) + 1,
+          updatedAt: now.toDate(),
+          statusHistory: AdminFieldValue.arrayUnion({ status: current.get('status') ?? reservation.status, actor: ctx.role,
+            actorEmail: ctx.email, note: `Movimiento financiero registrado: ${movement.message}`, createdAt: now.toDate() }),
+        });
+        if (ctx.audit) appendAuditEvent(privateDb, tx, ctx.audit, {
+          module: 'payments', action: movement.movementType === 'refund' ? 'reversal' : 'payment',
+          recordId: paymentId, label: current.get('reservationCode') || ref.id,
+          after: { ...payment, reservationId: ref.id },
+        });
       });
-
-      await updateDoc(doc(db, COLLECTION, payload.reservationId), {
-        updatedAt: now,
-        statusHistory: arrayUnion({
-          status: reservation.status,
-          actor: 'admin',
-          note: `Movimiento financiero registrado: ${movement.message}`,
-          createdAt: now,
-        }),
-      }).catch(() => null);
     }
 
     if (payload.correctPaymentEvent) {
@@ -1178,6 +1228,12 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
           updatedAt: now.toDate(),
         });
         tx.create(replacementRef, nextMovement);
+        if (ctx.audit) appendAuditEvent(privateDb, tx, ctx.audit, {
+          module: 'payments', action: 'update', recordId: originalRef.id,
+          label: reservationData.reservationCode || reservationRef.id,
+          before: { movement: original },
+          after: { movement: nextMovement, originalStatus: 'voided', replacementId: replacementRef.id, reservationId: reservationRef.id },
+        });
         const history = Array.isArray(reservationData.statusHistory) ? reservationData.statusHistory : [];
         tx.update(reservationRef, {
           financeVersion: (Number(reservationData.financeVersion) || 0) + 1,
@@ -1266,6 +1322,12 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
           });
         }
         const history = Array.isArray(current.statusHistory) ? current.statusHistory : [];
+        if (ctx.audit) appendAuditEvent(privateDb, tx, ctx.audit, {
+          module: 'extras', action: payload.updateAddonExtra ? 'update' : 'delete',
+          recordId: reservationRef.id, label: current.reservationCode || reservationRef.id,
+          before: { extra: selected }, after: { extra: payload.updateAddonExtra ? nextExtras[edit.index] : null,
+            voidedMovementId: matchingExtraMovement?.id, replacementId: replacementMovementRef?.id },
+        });
         tx.update(reservationRef, {
           selectedExtras: nextExtras,
           amountTotal: Math.max(0, (Number(current.amountTotal) || 0) + delta),
@@ -1344,21 +1406,40 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
           createdAt: nowAddon.toDate(),
           updatedAt: nowAddon.toDate(),
         });
+        if (ctx.audit) appendAuditEvent(privateDb, tx, ctx.audit, {
+          module: 'extras', action: 'create', recordId: reservationRef.id, label: current.reservationCode || reservationRef.id,
+          after: { extra: nextExtras.at(-1), movementId: paymentRef.id },
+        });
       });
     }
 
     // La comisión siempre refleja el estado actual de la venta y sus pagos.
-    await syncReservationPayoutStatus(payload.reservationId).catch(() => null);
+    const firestore = adminDb;
+    if (firestore) await firestore.runTransaction(async (tx) => {
+      const ref = firestore.collection(COLLECTION).doc(reservation.id);
+      const current = (await tx.get(ref)).data();
+      if (!current?.referredBy) return;
+      const payments = await tx.get(ref.collection('payments'));
+      const previous = current.referredBy.payoutStatus;
+      const next = resolvePayoutStatus({ status: current.status, current: previous,
+        hasConfirmedPayment: payments.docs.some((payment) => isConfirmedPayment(payment.data())) });
+      if (previous === next) return;
+      tx.update(ref, { 'referredBy.payoutStatus': next, updatedAt: AdminTimestamp.now() });
+      appendAuditEvent(firestore, tx, { role: 'system', uid: 'reservation-commission', email: null, ip: null, browser: null }, {
+        module: 'commissions', action: 'update', recordId: ref.id, label: current.reservationCode || ref.id,
+        before: { payoutStatus: previous }, after: { payoutStatus: next },
+      });
+    }).catch((error) => console.error('[reservas] No se pudo actualizar la comisión:', error));
     await prepareReservationOperations(payload.reservationId, true).catch((error) => console.error('[reservas] preparación de avisos:', error));
 
     const emailResults: Array<{ type: string; sent: boolean; deferred?: boolean; error?: string }> = [];
     const queueEmail = async (type: 'cliente_confirmacion_compra' | 'cliente_voucher_48hs' | 'admin_aviso') => {
-      const jobId = await enqueueReservationEmailJob({ reservationId: payload.reservationId, type });
+      const jobId = await enqueueReservationEmailJob({ reservationId: payload.reservationId, type, actor: ctx.audit });
       if (!payload.sendEmailNow) {
         emailResults.push({ type, sent: false });
         return;
       }
-      const result = await sendEmailJobNow(jobId);
+      const result = await sendEmailJobNow(jobId, { actor: ctx.audit });
       if (!result.ok) emailResults.push({ type, sent: false, error: result.error });
       else if ('deferred' in result && result.deferred) emailResults.push({ type, sent: false, deferred: true });
       else emailResults.push({ type, sent: true });

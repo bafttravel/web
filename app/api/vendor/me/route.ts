@@ -14,7 +14,6 @@ export async function GET(request: Request) {
       id: vendorId,
       name: String(vendor.name ?? ''),
       email,
-      dni: String(vendor.normalizedDni ?? vendor.dni ?? ''),
       mustChangePassword: Boolean(vendor.mustChangePassword),
       defaultCommission: vendor.defaultCommission ?? null,
       allowedPackages,
