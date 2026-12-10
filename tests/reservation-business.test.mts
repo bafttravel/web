@@ -328,7 +328,7 @@ test('la operación usa únicamente proveedores activos de la excursión y conse
   } as unknown as Firestore;
   const options = { selectProvider: true, db };
   assert.deepEqual(await listReservationProviders(db, 'excursion'), [
-    { id: 'norte', name: 'Operador Norte' }, { id: 'sur', name: 'Operador Sur' },
+    { id: 'norte', name: 'Operador Norte', rule }, { id: 'sur', name: 'Operador Sur', rule },
   ]);
   await assert.rejects(snapshotOperations(EMPTY_RESERVATION_OPERATIONS, packageOps, options), /Seleccioná un proveedor/);
   for (const providerId of ['inactivo', 'otro']) {

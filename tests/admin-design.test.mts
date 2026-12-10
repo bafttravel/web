@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { adminNavigation, canonicalAdminPath, isAdminNavigationActive } from '../lib/admin/navigation.ts';
 import { referralDateLabel, referralStatus, referralStatuses } from '../lib/admin/referrals.ts';
-import { adminTimeLabel, adminDateTimeLabel, dateOnly, dateOnlyKey, adminReportDate, resolveAdminMovementDate } from '../lib/admin/dates.ts';
+import { adminTimeLabel, adminDateTimeLabel, adminDateTimeOrDateLabel, dateOnly, dateOnlyKey, adminReportDate, resolveAdminMovementDate } from '../lib/admin/dates.ts';
 import { paymentSections, paymentKindForView, paymentPartyKind, paymentLimit, parsePaymentView } from '../lib/admin/payments.ts';
 import { createPaymentSearch } from '../lib/admin/payment-search.ts';
 import { fileSizeLabel, fileRejectionLabel, RECEIPT_MAX_SIZE, RECEIPT_ACCEPT } from '../lib/admin/files.ts';
@@ -184,6 +184,8 @@ test('admin datepickers preserve date-only values and reject impossible dates', 
   for (const key of ['2026-02-29', '2026-02-31', '06/11/2026', '', 'sin-fecha']) assert.equal(dateOnly(key), undefined);
 });
 test('admin times are always 24-hour Argentine time, including midnight', () => {
+  assert.equal(adminDateTimeOrDateLabel('2026-11-06'), '06/11/2026');
+  assert.equal(adminDateTimeOrDateLabel('2026-11-06T03:00:00Z'), '06/11/2026 00:00');
   assert.equal(adminTimeLabel('2026-11-06T03:00:00Z'), '00:00');
   assert.equal(adminTimeLabel('2026-11-06T18:45:00Z'), '15:45');
   assert.equal(adminTimeLabel('23:59'), '23:59');
@@ -209,14 +211,15 @@ test('all administrative date and time controls use shared pickers, not native d
   check('app/admin'); check('components/admin');
 });
 
-test('payments use the familiar five tasks and keep operations separate', () => {
-  assert.deepEqual(paymentSections.map((s) => s.label), ['Pagos a proveedores', 'Pagos a hoteles', 'Pagos de hoteles a BAFT', 'Balance Hoteles', 'Liquidaciones BAFT']);
+test('payments group the hotel tasks and keep previous section links working', () => {
+  assert.deepEqual(paymentSections.map((s) => s.label), ['Pagos a proveedores', 'Cuentas de hoteles', 'Liquidaciones BAFT']);
   assert.equal(paymentKindForView('proveedores'), 'provider_payment');
   assert.equal(paymentPartyKind('proveedores'), 'provider');
   assert.equal(paymentKindForView('hoteles'), 'hotel_payment');
   assert.equal(paymentKindForView('cobros-hoteles'), 'hotel_receipt');
   assert.equal(paymentPartyKind('liquidaciones'), 'hotel');
   assert.equal(paymentKindForView('balance'), null);
+  for (const section of ['hoteles', 'cobros-hoteles', 'balance', 'cuentas-hoteles']) assert.equal(parsePaymentView(section), 'cuentas-hoteles');
   assert.equal(parsePaymentView('caja'), 'proveedores');
   assert.equal(parsePaymentView('liquidaciones'), 'liquidaciones');
   for (const value of [undefined, '', 'invalid', ['hoteles']]) assert.equal(parsePaymentView(value), 'proveedores');

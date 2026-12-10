@@ -2,28 +2,29 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
+import { ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { adminDateLabel, adminDateTimeLabel } from '@/lib/admin/dates';
+import { adminDateLabel, adminDateTimeOrDateLabel as dateTimeLabel } from '@/lib/admin/dates';
 import { salesChannelLabel } from '@/lib/admin/sales-channels';
-import { moneyLabel } from '@/lib/operations/currency';
+import { currencyCode } from '@/lib/operations/currency';
+import { fractionDigitsForCents } from '@/lib/utils/currency';
 import { paymentMethodLabel } from '@/lib/operations/labels';
 import type { FinanceDetailTarget, FinanceReservationDetail } from '@/lib/operations/finance-detail';
+import { hotelAccountStatusLabels } from '@/lib/operations/hotel-accounts';
+import HotelAccountDetail, { FinanceAmountCard, type HotelAccountDetailProps } from './HotelAccountDetail';
+import { HotelPaymentAlias } from './HotelAccountsList';
 
 export type FinanceDetailLoader = (target: FinanceDetailTarget, signal: AbortSignal) => Promise<FinanceReservationDetail>;
 
 function amountLabel(amount: number | null, currency: string) {
-  const label = moneyLabel(amount, currency);
-  return label === 'Por completar' ? 'Por revisar' : label;
+  const code = currencyCode(currency);
+  if (!code || amount === null || !Number.isSafeInteger(amount)) return 'Por revisar';
+  return `${(amount / 100).toLocaleString('es-AR', fractionDigitsForCents(amount))} ${code}`;
 }
 
-function dateTimeLabel(value: unknown) {
-  const label = adminDateTimeLabel(value);
-  return label === 'Sin fecha' ? adminDateLabel(value) : label;
-}
-
-function DetailFields({ fields }: { fields: Array<[string, ReactNode]> }) {
-  return <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+function DetailFields({ fields, compact = false }: { fields: Array<[string, ReactNode]>; compact?: boolean }) {
+  return <dl className={`grid grid-cols-2 gap-x-4 gap-y-3 ${compact ? '' : 'sm:grid-cols-3'}`}>
     {fields.map(([label, value]) => <div key={label} className="min-w-0">
       <dt className="text-xs text-slate-600">{label}</dt>
       <dd className="mt-0.5 text-sm font-semibold text-slate-900 [overflow-wrap:anywhere]">{value}</dd>
@@ -32,6 +33,7 @@ function DetailFields({ fields }: { fields: Array<[string, ReactNode]> }) {
 }
 
 type Movement = FinanceReservationDetail['passengerMovements'][number] | FinanceReservationDetail['movements'][number];
+type ProviderDetailActions = { paymentIds: ReadonlySet<string>; busy: boolean; reversePayment: (id: string) => void };
 
 function MovementContent({ movement }: { movement: Movement }) {
   let subtitle: string | null;
@@ -72,20 +74,56 @@ function MovementContent({ movement }: { movement: Movement }) {
   </>;
 }
 
-function FinanceDetailBody({ detail, movementId }: { detail: FinanceReservationDetail; movementId?: string }) {
+function HotelReservationBalance({ hotel, amount }: { hotel: NonNullable<FinanceReservationDetail['hotel']>; amount: (value: number | null) => string }) {
+  return <section aria-labelledby="finance-detail-hotel" className="finance-detail-hotel-breakdown space-y-3">
+    <h3 id="finance-detail-hotel">Hotel · {hotel.name}</h3>
+    <dl className="finance-detail-amounts" data-columns="two">
+      <FinanceAmountCard label="Saldo por recibir del hotel" value={amount(hotel.receivable)} tone="receivable" />
+      <FinanceAmountCard label="Saldo por pagar al hotel" value={amount(hotel.payable)} tone="payable" />
+    </dl>
+    {(hotel.receivable === null || hotel.payable === null) && <p className="finance-detail-review">
+      Algún saldo no se puede calcular con los datos disponibles. Revisá la comisión y los movimientos de la reserva.
+    </p>}
+    <div className="finance-detail-breakdown-grid">
+      <section aria-label="Comisión del hotel" className="finance-detail-breakdown-group">
+        <h4>Comisión del hotel</h4>
+        <DetailFields compact fields={[
+          ['Medio para la comisión', hotel.commissionMethod ? paymentMethodLabel(hotel.commissionMethod) : 'Sin definir'],
+          ['Comisión calculada', amount(hotel.commission)], ['Comisión retenida', amount(hotel.retained)],
+        ]} />
+      </section>
+      <section aria-label="Recepciones y pagos" className="finance-detail-breakdown-group">
+        <h4>Recepciones y pagos</h4>
+        <DetailFields compact fields={[
+          ['Cobrado por el hotel', amount(hotel.collected)], ['Entregado a BAFT', amount(hotel.received)], ['Pagado al hotel', amount(hotel.paid)],
+          ...(hotel.compensatedReceivable ? [['Compensado por recibir', amount(hotel.compensatedReceivable)] as [string, string]] : []),
+          ...(hotel.compensatedPayable ? [['Compensado por pagar', amount(hotel.compensatedPayable)] as [string, string]] : []),
+        ]} />
+      </section>
+    </div>
+  </section>;
+}
+
+function FinanceDetailBody({ detail, movementId, fromHotelAccount, providerDetail }: {
+  detail: FinanceReservationDetail; movementId?: string; fromHotelAccount: boolean; providerDetail?: ProviderDetailActions;
+}) {
   const { reservation, sale, providers, hotel, referral } = detail;
   const selected = useRef<HTMLLIElement>(null);
   const originals = new Set(detail.movements.map(({ id }) => id));
   const movements = detail.movements.filter((entry) => entry.id === movementId || !entry.reversalOf || !originals.has(entry.reversalOf));
   const hasSelectedMovement = movementId && movements.some(({ id }) => id === movementId);
   const amount = (value: number | null) => amountLabel(value, reservation?.currency ?? '');
+  const hotelBalance = hotel && <HotelReservationBalance hotel={hotel} amount={amount} />;
   return <div className="min-w-0 space-y-5">
     {detail.archived && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
       Reserva archivada. Eliminada el {dateTimeLabel(detail.archived.deletedAt)}{detail.archived.deletedBy ? ` por ${detail.archived.deletedBy}` : ''}. Se muestra la información conservada en el archivo.
     </p>}
     {!reservation && !detail.archived && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">No hay una reserva disponible para este movimiento.</p>}
-    {reservation && <section aria-labelledby="finance-detail-reservation" className="space-y-3">
-      <h3 id="finance-detail-reservation" className="text-base font-semibold text-slate-900">Reserva · {reservation.code}</h3>
+    {reservation && <section aria-labelledby="finance-detail-reservation" className="finance-detail-reservation space-y-3">
+      <header className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id="finance-detail-reservation">Reserva · {reservation.code}</h3>
+        {reservation.currency && <span className="finance-detail-currency">{reservation.currency}</span>}
+      </header>
       <DetailFields fields={[
         ['Excursión', reservation.excursion], ['Salida', reservation.date === 'sin-fecha' ? 'A coordinar' : adminDateLabel(reservation.date)],
         ['Titular', reservation.customer], ['Pasajeros', reservation.people ?? 'Sin informar'],
@@ -101,6 +139,7 @@ function FinanceDetailBody({ detail, movementId }: { detail: FinanceReservationD
       selected.current?.focus({ preventScroll: true });
       selected.current?.scrollIntoView({ block: 'nearest' });
     }}>Ir al movimiento seleccionado</Button>}
+    {fromHotelAccount && hotelBalance}
     {(reservation || detail.passengerMovements.length > 0) && <section aria-labelledby="finance-detail-passenger" className="space-y-3 border-t border-slate-200 pt-4">
       <h3 id="finance-detail-passenger" className="text-base font-semibold text-slate-900">Cobros del pasajero</h3>
       {sale && <div className="rounded-xl bg-slate-50 p-3">
@@ -125,18 +164,7 @@ function FinanceDetailBody({ detail, movementId }: { detail: FinanceReservationD
         {provider.servicePending && <p className="text-xs text-slate-600">El pago se habilita cuando el servicio figure como realizado.</p>}
       </li>)}</ul> : <p className="text-sm text-slate-600">No hay proveedores asociados.</p>}
     </section>}
-    {hotel && <section aria-labelledby="finance-detail-hotel" className="space-y-3 border-t border-slate-200 pt-4">
-      <h3 id="finance-detail-hotel" className="text-base font-semibold text-slate-900">Hotel · {hotel.name}</h3>
-      <DetailFields fields={[
-        ['Medio para la comisión', hotel.commissionMethod ? paymentMethodLabel(hotel.commissionMethod) : 'Sin definir'],
-        ['Comisión del hotel', amount(hotel.commission)], ['Comisión retenida', amount(hotel.retained)],
-        ['Cobrado por el hotel', amount(hotel.collected)], ['Pagado al hotel', amount(hotel.paid)],
-        ['Entregado a BAFT', amount(hotel.received)], ['Saldo por pagar al hotel', amount(hotel.payable)],
-        ['Saldo por recibir del hotel', amount(hotel.receivable)],
-        ...(hotel.compensatedPayable ? [['Compensado por pagar', amount(hotel.compensatedPayable)] as [string, string]] : []),
-        ...(hotel.compensatedReceivable ? [['Compensado por recibir', amount(hotel.compensatedReceivable)] as [string, string]] : []),
-      ]} />
-    </section>}
+    {!fromHotelAccount && hotelBalance}
     {referral && <section aria-labelledby="finance-detail-referral" className="space-y-3 border-t border-slate-200 pt-4">
       <h3 id="finance-detail-referral" className="text-base font-semibold text-slate-900">Comisión de vendedor</h3>
       <DetailFields fields={[
@@ -152,6 +180,8 @@ function FinanceDetailBody({ detail, movementId }: { detail: FinanceReservationD
           className={`space-y-1 rounded-xl border p-3 ${highlighted ? 'border-blue-400 bg-blue-50' : 'border-slate-200'}`}>
           {highlighted && <p className="text-xs font-semibold text-blue-900">Movimiento seleccionado</p>}
           <MovementContent movement={movement} />
+          {providerDetail?.paymentIds.has(movement.id) && !movement.reversal && !detail.archived &&
+            <Button size="sm" variant="ghost" disabled={providerDetail.busy} onClick={() => providerDetail.reversePayment(movement.id)}>Anular pago</Button>}
         </li>;
       })}</ul> : <p className="text-sm text-slate-600">No hay movimientos de hoteles ni proveedores registrados.</p>}
     </section>
@@ -165,14 +195,21 @@ function FinanceDetailBody({ detail, movementId }: { detail: FinanceReservationD
   </div>;
 }
 
-export default function FinanceDetailDialog({ target, loader, onClose, restoreFocus }: {
+export default function FinanceDetailDialog({ target, hotelDetail, providerDetail, loader, onClose, restoreFocus, suspended = false }: {
   target: FinanceDetailTarget | null;
+  hotelDetail?: HotelAccountDetailProps & { currency: string; excursion?: string; onBack: () => void; viewLiquidation: () => void };
+  providerDetail?: ProviderDetailActions;
   loader: FinanceDetailLoader;
   onClose: () => void;
   restoreFocus: () => void;
+  suspended?: boolean;
 }) {
   const [result, setResult] = useState<{ target: FinanceDetailTarget; detail?: FinanceReservationDetail; error?: string }>();
   const [attempt, setAttempt] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const account = hotelDetail?.account;
+  const accountId = account?.id;
+  const atAccount = !!hotelDetail && !target;
   useEffect(() => {
     if (!target) return;
     const controller = new AbortController();
@@ -183,24 +220,40 @@ export default function FinanceDetailDialog({ target, loader, onClose, restoreFo
     });
     return () => controller.abort();
   }, [target, attempt, loader]);
+  useEffect(() => {
+    if (accountId && !suspended) heading.current?.focus({ preventScroll: true });
+  }, [accountId, target, suspended]);
   const current = result?.target === target ? result : undefined;
   const reservation = current?.detail?.reservation;
 
-  return <Dialog open={!!target} onOpenChange={(open) => { if (!open) onClose(); }}>
-    <DialogContent showCloseButton={false} className="max-h-[90dvh] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-4 sm:max-w-4xl sm:p-6"
-      onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(); }}>
-      <DialogHeader className="text-left">
-        <DialogTitle className="text-lg">Detalle financiero</DialogTitle>
-        <DialogDescription className="text-sm">Reserva, cobros y movimientos asociados.</DialogDescription>
+  return <Dialog open={!suspended && (!!target || !!account)} onOpenChange={(open) => { if (!open) onClose(); }}>
+    <DialogContent showCloseButton={false} className={`finance-detail-dialog ${account ? 'finance-detail-dialog-hotel' : ''}`}
+      onOpenAutoFocus={(event) => { event.preventDefault(); heading.current?.focus({ preventScroll: true }); }}
+      onCloseAutoFocus={(event) => { event.preventDefault(); if (!suspended) restoreFocus(); }}>
+      <DialogHeader className="finance-detail-header text-left">
+        <DialogTitle ref={heading} tabIndex={-1}>Detalle financiero</DialogTitle>
+        <DialogDescription>{account ? <>Cuenta de <strong>{account.name}</strong></> : 'Reserva, cobros y movimientos asociados.'}</DialogDescription>
+        {atAccount && account && <div className="finance-detail-account-meta">
+          <span className="finance-detail-currency">{hotelDetail.currency}</span>
+          <span className="admin-hotel-account-status" data-status={account.status}>{hotelAccountStatusLabels[account.status]}</span>
+          {hotelDetail.excursion && <span className="finance-detail-caption">Excursión: <strong>{hotelDetail.excursion}</strong></span>}
+          {account.paymentAlias && <div className="finance-detail-alias">
+            <span>Alias</span><HotelPaymentAlias alias={account.paymentAlias} hotelName={account.name} />
+          </div>}
+        </div>}
       </DialogHeader>
-      <div key={target?.reservationId || target?.movementId} className="min-h-0 overflow-y-auto overscroll-contain px-1 py-1">
-        {current?.detail ? <FinanceDetailBody detail={current.detail} movementId={target?.movementId} />
+      <div key={target?.reservationId || target?.movementId || accountId} className="finance-detail-scroll">
+        {atAccount ? <HotelAccountDetail {...hotelDetail} />
+          : current?.detail ? <FinanceDetailBody detail={current.detail} movementId={target?.movementId} fromHotelAccount={!!account} providerDetail={providerDetail} />
           : current?.error ? <div role="alert" className="space-y-3 text-sm text-rose-800">
             <p>{current.error}</p>
             <Button variant="outline" onClick={() => { setResult(undefined); setAttempt((value) => value + 1); }}>Reintentar</Button>
           </div> : <p role="status" className="text-sm text-slate-600">Cargando detalle financiero…</p>}
       </div>
-      <DialogFooter className="border-t border-slate-200 pt-3">
+      <DialogFooter className="finance-detail-footer">
+        {hotelDetail && (atAccount
+          ? <Button className="finance-detail-footer-context" variant="ghost" onClick={hotelDetail.viewLiquidation}>Ver liquidación</Button>
+          : <Button className="finance-detail-footer-context" variant="ghost" onClick={hotelDetail.onBack}><ArrowLeft size={16} aria-hidden="true" />Volver a la cuenta</Button>)}
         <DialogClose asChild><Button variant="outline">Cerrar</Button></DialogClose>
         {reservation && !current?.detail?.archived && <Button asChild><Link href={`/admin/ventas/${reservation.id}`}>Abrir reserva</Link></Button>}
       </DialogFooter>

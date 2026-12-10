@@ -1,0 +1,77 @@
+import { createHash } from 'node:crypto';
+import { FieldValue, type Firestore } from 'firebase-admin/firestore';
+import { reservationFinancials, type BusinessReservation } from './calculations.ts';
+import { effectiveLedger, hotelMovementLimit, providerPaymentLimit } from './finance.ts';
+import type { HotelMoneyMovement } from './hotel-accounts';
+import type { LedgerEntry, PaymentRecord } from './types';
+
+type Batch = {
+  requestId: string; kind: 'provider_payment' | HotelMoneyMovement; currency: string;
+  method: string; note: string; occurredAt: string; receiptUrl: string;
+  items: Array<{ counterpartyId: string; reservationId: string; amount: number; expectedBalance?: number }>;
+};
+
+export class SettlementConflict extends Error {}
+
+export async function recordSettlementBatch(db: Firestore, recordedBy: string, batch: Batch, fingerprint: object) {
+  const { requestId, kind, items, currency, method, note, occurredAt, receiptUrl } = batch;
+  const digest = createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex');
+  const partyKind = kind === 'provider_payment' ? 'provider' : 'hotel';
+  const ledgerRef = db.collection('operationsLedger');
+  const entryRefs = items.map((_, index) => ledgerRef.doc(`${requestId}_${partyKind}_${index}`));
+  const parties = [...new Set(items.map((item) => item.counterpartyId))].map((id) => db.collection('counterparties').doc(id));
+  const reservations = [...new Set(items.map((item) => item.reservationId))].map((id) => db.collection('reservas').doc(id));
+
+  await db.runTransaction(async (tx) => {
+    const previous = await tx.get(entryRefs[0]);
+    if (previous.exists) {
+      if (previous.data()?.batchDigest !== digest) throw new SettlementConflict('El lote ya fue registrado con otros datos. Actualizá la lista.');
+      return;
+    }
+
+    const documents = await tx.getAll(...reservations, ...parties);
+    const snapshots = new Map(documents.map((document) => [document.ref.path, document]));
+    const availableParties = new Map(parties.map((ref) => [ref.id, snapshots.get(ref.path)?.data()]));
+    const byReservation = new Map<string, { reservation: BusinessReservation; finance: ReturnType<typeof reservationFinancials>; ledger: LedgerEntry[] }>();
+    // Read in bounded groups so a large selection doesn't fan out all its queries at once.
+    for (let start = 0; start < reservations.length; start += 20) {
+      await Promise.all(reservations.slice(start, start + 20).map(async (ref) => {
+        const snapshot = snapshots.get(ref.path);
+        if (!snapshot?.exists) throw new SettlementConflict('Una de las reservas ya no está disponible. No se guardó el lote.');
+        const reservation = { ...snapshot.data(), id: ref.id } as BusinessReservation;
+        const [movements, payments] = await Promise.all([
+          tx.get(ledgerRef.where('reservationId', '==', ref.id)), tx.get(ref.collection('payments')),
+        ]);
+        const ledger = movements.docs.map((doc) => ({ ...doc.data(), id: doc.id })) as LedgerEntry[];
+        const records = payments.docs.map((doc) => ({ ...doc.data(), id: doc.id, reservationId: ref.id })) as PaymentRecord[];
+        byReservation.set(ref.id, { reservation, finance: reservationFinancials(reservation, records, ledger), ledger: effectiveLedger(ledger) });
+      }));
+    }
+
+    for (const item of items) {
+      const { reservation, finance, ledger } = byReservation.get(item.reservationId)!;
+      const party = availableParties.get(item.counterpartyId);
+      const context = `${reservation.reservationCode || 'Reserva sin código'} · ${party?.name || 'Contraparte no disponible'}`;
+      try {
+        if (party?.kind !== partyKind) throw new Error(partyKind === 'hotel' ? 'El hotel ya no está disponible' : 'El proveedor ya no está disponible');
+        const balance = kind === 'provider_payment'
+          ? providerPaymentLimit(reservation, finance, ledger, item.counterpartyId, currency)
+          : hotelMovementLimit(reservation, finance, kind, item.counterpartyId, currency);
+        const expected = kind === 'provider_payment' ? item.amount : item.expectedBalance;
+        if (balance !== expected || item.amount > balance) throw new Error('El saldo cambió');
+      } catch (error) {
+        throw new SettlementConflict(`${context}: ${error instanceof Error ? error.message : 'no se pudo validar el saldo'}. No se guardó el lote.`);
+      }
+    }
+
+    for (const [index, { reservationId, counterpartyId, amount }] of items.entries()) {
+      tx.create(entryRefs[index], {
+        reservationId, counterpartyId, amount, kind, currency, method, note, occurredAt, receiptUrl, reversalOf: '', pairedReservationId: '',
+        batchId: requestId, ...(index === 0 ? { batchDigest: digest } : {}),
+        recordedBy, createdAt: FieldValue.serverTimestamp(),
+      });
+    }
+    // Both individual and batch payments update the parent, so concurrent writes revalidate balances.
+    for (const ref of reservations) tx.update(ref, { financeVersion: FieldValue.increment(1) });
+  });
+}

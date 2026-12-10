@@ -1,9 +1,11 @@
 import { adminDateLabel } from './dates.ts';
-import { hotelReceiptExplanation, paymentEntryLabels, type PaymentEntryKind, type PaymentView } from './payments.ts';
+import { hotelReceiptExplanation, paymentEntryLabels, type PaymentEntryKind, type PaymentReportView } from './payments.ts';
 import { salesChannelLabel } from './sales-channels.ts';
 import { paymentMethodLabel } from '../operations/labels.ts';
 import type { BaftravelLiquidationData, HotelBalanceObligation } from '../operations/finance';
 import type { LedgerEntry } from '../operations/types';
+import { hotelAccountStatusLabels, type HotelAccount } from '../operations/hotel-accounts.ts';
+import { providerPaymentStatusLabels, type ProviderPaymentRow } from '../operations/provider-payments.ts';
 
 export const PAYMENT_SEARCH_MAX_LENGTH = 160;
 
@@ -32,7 +34,24 @@ export function createPaymentSearch(query: string, currency: string) {
   };
 
   return {
-    obligation(view: PaymentView, row: HotelBalanceObligation) {
+    provider(row: ProviderPaymentRow) {
+      const fields = [row.name, row.excursion, row.customer, row.reservationCode, row.date, adminDateLabel(row.date), providerPaymentStatusLabels[row.status]];
+      const amounts = [row.pending, row.paid];
+      return matches(fields, amounts) || row.movements.some(({ payment, reversal }) =>
+        matches([...fields, payment.note, payment.recordedBy, adminDateLabel(payment.occurredAt), paymentMethodLabel(payment.method),
+          reversal ? 'Anulado' : 'Registrado', reversal?.note, payment.receiptUrl ? 'Comprobante' : undefined], [...amounts, payment.amount]));
+    },
+    hotelAccount(account: HotelAccount) {
+      const fields = [account.name, account.paymentAlias, hotelAccountStatusLabels[account.status]];
+      const amounts = [
+        account.receivable, account.payable,
+        account.status === 'review' ? null : account.receivable - account.payable,
+      ];
+      return matches(fields, amounts)
+        || account.reservations.some((row) => matches([...fields, row.reservationCode, row.excursion, row.customer, row.date, adminDateLabel(row.date)], amounts))
+        || account.missingCurrency.some((row) => matches([...fields, row.reservationCode, row.excursion, row.date, adminDateLabel(row.date)], amounts));
+    },
+    obligation(view: PaymentReportView, row: HotelBalanceObligation) {
       const fields = [row.name, row.excursion, row.customer, row.reservationCode, row.date, adminDateLabel(row.date)];
       if (view === 'balance') {
         const receiptNeedsReview = row.receiptStatus === 'review';
@@ -71,7 +90,7 @@ export function createPaymentSearch(query: string, currency: string) {
         row.date, adminDateLabel(row.date), row.reservationCode, row.customerName,
         ...row.pax, row.pax.length ? null : 'Sin informar', `${row.people} ${row.people === 1 ? 'pasajero' : 'pasajeros'}`,
         row.excursion, salesChannelLabel(row.channel), row.commissionReviewReason, ...row.providers.map((provider) => provider.name),
-      ], [row.total, row.commission]);
+      ], [row.total, row.providerCost, row.commission]);
     },
   };
 }

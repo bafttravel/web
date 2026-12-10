@@ -243,46 +243,238 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
 .admin-finance-tabs, .dash-tabs { display: flex; gap: 26px; overflow-x: auto; }
 .admin-finance-tabs > button, .dash-tabs > button { cursor: pointer; border: 0; padding: 0 0 14px; font-size: var(--admin-text-body); color: var(--admin-muted); white-space: nowrap; }
 .admin-finance-tabs > button[aria-current='page'], .dash-tabs > button[aria-current='page'] { box-shadow: inset 0 -2px var(--admin-primary); color: var(--admin-primary); font-weight: 500; }
-.admin-payment-tasks { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
-.admin-payment-tasks > button { min-width: 0; min-height: 68px; padding: 16px; border: 0; border-radius: 10px; background: white; color: var(--admin-muted); font-size: var(--admin-text-body); line-height: 1.5; text-align: left; cursor: pointer; }
-.admin-payment-tasks > button:hover { background: var(--admin-accent-soft); }
-.admin-payment-tasks > button[aria-current='page'] { background: var(--admin-primary); color: white; font-weight: 500; }
+.admin-payment-tasks {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: min(100%, 630px);
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--admin-border);
+  border-radius: 12px;
+  background: var(--admin-surface);
+}
+.admin-payment-tasks > button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--admin-muted);
+  font-size: var(--admin-text-body);
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: center;
+  cursor: pointer;
+}
+.admin-payment-tasks svg { flex: none; }
+.admin-payment-tasks > button > span { overflow-wrap: anywhere; }
+.admin-payment-tasks > button:hover { background: var(--admin-canvas); color: var(--admin-primary); }
+.admin-payment-tasks > button[aria-current='page'] { border-color: #dce5f9; background: var(--admin-accent-soft); color: var(--admin-primary); font-weight: 600; }
+.admin-payment-tasks > button:focus-visible { outline-offset: 0; }
 .admin-payment-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .admin-payment-tools > span { color: var(--admin-caption); font-size: var(--admin-text-caption); }
 .admin-payment-tools > button { min-height: 36px; padding: 7px 10px; border-radius: 7px; color: var(--admin-muted); font-size: var(--admin-text-body); cursor: pointer; }
 .admin-payment-tools > button[aria-current='page'] { color: var(--admin-primary); background: var(--admin-accent-soft); }
 .admin-payment-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; }
 .admin-payment-heading p { margin-top: 6px; color: var(--admin-muted); }
-.admin-payment-filters { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 14px; }
+.admin-payment-filter-panel { display: grid; gap: 16px; padding: 16px 20px; border: 1px solid #c9d6e8; border-radius: 12px; background: var(--admin-surface); }
+.admin-payment-filter-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding-bottom: 12px; border-bottom: 1px solid var(--admin-border); }
+.admin-payment-filter-header > div { display: flex; align-items: center; gap: 9px; }
+.admin-content .admin-payment-filter-header h3 { font-size: var(--admin-text-section); line-height: 1.3; }
+.admin-payment-filter-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; background: #e7eefc; color: #254684; }
+.admin-workspace .admin-payment-filter-header > .admin-payment-export[data-variant='outline'] { border: 1px solid #c9d6e8; background: #f1f5ff; color: #243f76; white-space: normal; }
+.admin-workspace .admin-payment-filter-header > .admin-payment-export[data-variant='outline']:hover:not(:disabled) { background: #e3ebff; }
+.admin-payment-filter-body { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.admin-payment-filters {
+  display: grid;
+  flex: 3 1 min(100%, 680px);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+  align-items: end;
+  gap: 12px;
+  min-width: 0;
+}
 .admin-payment-filters > label, body[data-admin-ui='true'] .admin-finance-dialog form label { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
-.admin-payment-filters > label { min-width: 170px; max-width: 100%; }
-.admin-payment-filter-row { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
-.admin-payment-filter-row > .admin-payment-filters { flex: 1 1 600px; min-width: 0; }
-.admin-payment-filter-actions { display: flex; flex: 0 0 auto; align-items: flex-end; gap: 10px; margin-left: auto; }
-.admin-payment-filter-actions > label { display: flex; flex-direction: column; gap: 7px; min-width: 110px; color: #4d5a78; font-weight: 500; }
-.admin-payment-filter-actions > button { white-space: nowrap; }
-.admin-payment-filter-row .admin-datepicker-range { min-width: 170px; }
-.admin-payment-search { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px 16px; }
-.admin-payment-search > div { display: grid; gap: 7px; width: min(100%, 430px); min-width: 0; }
-.admin-payment-search input { padding-right: 36px; }
+@media (min-width: 701px) {
+  .admin-payment-filters-accounts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(208px, 1.1fr) minmax(90px, .58fr); }
+}
+.admin-content .admin-payment-filter-panel label { color: #263a58; font-weight: 600; }
+.admin-content .admin-payment-filter-panel :is(input:not(.admin-date-validation), select, .admin-datepicker-trigger) {
+  min-height: 42px;
+  border: 1px solid #b9c9df;
+  background-color: var(--admin-surface);
+  color: var(--admin-ink);
+  font-weight: 500;
+}
+.admin-content .admin-payment-filter-panel :is(input:not(.admin-date-validation), select, .admin-datepicker-trigger):hover:not(:disabled) { border-color: #7a94bc; }
+.admin-content .admin-payment-filter-panel :is(input:not(.admin-date-validation), select, .admin-datepicker-trigger):focus-visible { border-color: #4c6da5; outline-offset: 2px; }
+.admin-payment-search { display: grid; flex: 1 1 min(100%, 240px); gap: 7px; min-width: 0; }
+.admin-payment-search-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px; }
+.admin-content .admin-payment-search input { padding-right: 36px; }
 .admin-payment-search input::-webkit-search-cancel-button { appearance: none; }
 .admin-payment-search .admin-search-input > button { position: absolute; inset: 2px 2px 2px auto; display: grid; width: 36px; place-items: center; border-radius: 6px; cursor: pointer; color: var(--admin-muted); }
 .admin-payment-search .admin-search-input > button:hover { background: var(--admin-accent-soft); }
 .admin-payment-search .admin-search-input > button:focus-visible { outline: 2px solid var(--admin-primary); outline-offset: -2px; }
-.admin-payment-search > p { color: var(--admin-muted); font-size: var(--admin-text-caption); padding-bottom: 9px; }
-.admin-payment-search > p:empty { padding: 0; }
-.admin-hotel-balance-metrics > div { display: flex; flex-direction: column; gap: 14px; padding: 20px 22px; border: 1px solid #e1e5eb; }
-.admin-hotel-balance-metrics > div > header { display: flex; flex-direction: column; gap: 4px; padding-bottom: 10px; border-bottom: 1px solid #edf0f3; }
-.admin-hotel-balance-metrics h3 { margin: 0; color: var(--admin-ink); font-size: 16px; font-weight: 650; }
-.admin-hotel-balance-metrics > div > header > span { color: var(--admin-caption); font-size: 12px; }
-.admin-content .admin-hotel-balance-metrics > div > p { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0; }
-.admin-content .admin-hotel-balance-metrics > div > p > span { color: var(--admin-muted); font-size: 13px; }
-.admin-content .admin-hotel-balance-metrics > div > p > strong { display: block; flex: 0 0 auto; margin: 0; color: var(--admin-ink); font-size: 18px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.admin-content .admin-payment-search-heading > p { color: var(--admin-muted); font-size: var(--admin-text-caption); }
+.admin-provider-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 16px; border-radius: 9px; background: var(--admin-accent-soft); }
+.admin-provider-selection > p { flex: 1 1 auto; }
+.admin-provider-payments table { min-width: 660px; }
+.admin-provider-payments input[type='checkbox'] { width: 16px; height: 16px; cursor: pointer; }
+.admin-provider-payments input[type='checkbox']:disabled { cursor: default; }
+.admin-provider-payments td:first-child, .admin-provider-payments th:first-child { text-align: center; }
+.admin-payment-balances > div {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  padding: 16px 19px;
+  border: 1px solid var(--balance-border);
+  border-radius: 12px;
+  background: var(--balance-surface);
+  color: var(--balance-ink);
+}
+.admin-payment-balances > [data-tone='receivable'] { --balance-surface: #dbf3e8; --balance-border: #9fd6bb; --balance-ink: #174e39; --balance-context: #335f4e; --balance-icon: #bce8d4; }
+.admin-payment-balances > [data-tone='payable'] { --balance-surface: #f9e4eb; --balance-border: #e8b0c3; --balance-ink: #792747; --balance-context: #73435a; --balance-icon: #f2c7d7; }
+.admin-payment-balances > [data-tone='total'] { --balance-surface: #172c56; --balance-border: #172c56; --balance-ink: #fff; --balance-context: #d1def3; --balance-icon: #2d4878; }
+.admin-payment-balances > div > header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.admin-content .admin-payment-balances h3 { color: var(--balance-ink); font-size: 15px; font-weight: 650; line-height: 1.35; }
+.admin-payment-balance-icon { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: 8px; background: var(--balance-icon); }
+.admin-content .admin-payment-balances > div > p { display: block; margin: 0; color: var(--balance-ink); }
+.admin-payment-balances strong { margin: 0; font-size: var(--admin-text-metric); font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.admin-payment-balance-context { color: var(--balance-context); font-size: var(--admin-text-caption); }
 .admin-balance-review-note { padding: 11px 14px; border: 1px solid #e5dfd2; border-radius: 8px; background: #faf8f3; color: #756644; font-size: 12px; }
-.admin-hotel-balance-table table { min-width: 1220px; }
-.admin-hotel-balance-table td { vertical-align: top; }
-.admin-hotel-balance-table td:nth-child(5), .admin-hotel-balance-table th:nth-child(5) { text-align: center; }
-.admin-hotel-balance-table td:nth-child(n+6):nth-child(-n+8), .admin-hotel-balance-table th:nth-child(n+6):nth-child(-n+8) { white-space: nowrap; text-align: right; }
+.admin-hotel-accounts > table { min-width: 860px; }
+.admin-hotel-accounts th, .admin-hotel-accounts td { vertical-align: middle; }
+.admin-content .admin-hotel-account-row > th { min-width: 140px; border-bottom: 1px solid var(--admin-separator); white-space: normal; overflow-wrap: break-word; }
+.admin-content .admin-hotel-account-row:last-child > th { border-bottom: 0; }
+.admin-hotel-account-row > td[data-label='Fecha de excursión'] { min-width: 125px; font-variant-numeric: tabular-nums; }
+.admin-hotel-account-row > td[data-label='Excursión / reserva'] { min-width: 125px; overflow-wrap: anywhere; }
+.admin-hotel-account-amounts { display: grid; gap: 3px; min-width: 144px; width: max-content; max-width: 100%; }
+.admin-hotel-account-amounts > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 1px 9px; }
+.admin-hotel-account-amounts dt, .admin-hotel-account-amounts dd { font-size: var(--admin-text-caption); }
+.admin-hotel-account-amounts dt { color: var(--admin-muted); }
+.admin-hotel-account-amounts dd { display: grid; justify-items: end; font-variant-numeric: tabular-nums; }
+.admin-hotel-account-amounts .admin-hotel-account-net { padding-bottom: 3px; border-bottom: 1px solid var(--admin-border); }
+.admin-hotel-account-net dd { color: var(--admin-ink); font-size: var(--admin-text-body); font-weight: 650; }
+.admin-hotel-account-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.admin-hotel-account-row > td:last-child { min-width: 199px; }
+.admin-content .admin-hotel-account-actions > [data-slot='button'] {
+  --action-color: #244789;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  color: var(--action-color);
+  background: color-mix(in srgb, var(--action-color) 8%, white);
+  border: 1px solid color-mix(in srgb, var(--action-color) 17%, white);
+}
+.admin-content .admin-hotel-account-actions > [data-action='hotel_receipt'] { --action-color: #246647; }
+.admin-content .admin-hotel-account-actions > [data-action='hotel_payment'] { --action-color: #92364c; }
+.admin-content .admin-hotel-account-actions > [data-action='offset'] { --action-color: #6840a3; }
+.admin-content .admin-hotel-account-actions > [data-slot='button']:hover:not(:disabled) { background: color-mix(in srgb, var(--action-color) 15%, white); }
+.admin-hotel-account-status { display: inline-block; padding: 4px 8px; border-radius: 6px; background: var(--admin-field); color: var(--admin-muted); font-size: var(--admin-text-caption); font-weight: 600; line-height: 1.4; }
+.admin-hotel-account-status[data-status='receivable'] { color: #216330; background: #e3f5e8; }
+.admin-hotel-account-status[data-status='payable'] { color: #9e1550; background: #fce5ef; }
+.admin-hotel-account-status[data-status='offset'] { color: #163eae; background: #e4efff; }
+.admin-hotel-account-status[data-status='review'] { color: #874500; background: #fff1d9; }
+.admin-hotel-account-row .admin-hotel-account-status { border: 1px solid color-mix(in srgb, currentColor 25%, transparent); }
+@media (max-width: 900px) {
+  .admin-hotel-accounts > table, .admin-hotel-accounts tbody { display: block; min-width: 0; }
+  .admin-hotel-accounts thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .admin-hotel-account-row { display: block; }
+  .admin-hotel-accounts .admin-hotel-account-row { padding: 12px 16px; border-bottom: 1px solid #e1e5eb; }
+  .admin-hotel-accounts .admin-hotel-account-row > th, .admin-hotel-accounts .admin-hotel-account-row > td { min-width: 0; border: 0; padding: 5px 0; white-space: normal; }
+  .admin-hotel-account-row > th, .admin-hotel-account-row > td:last-child { display: block; min-width: 0; }
+  .admin-hotel-account-row > td[data-label] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); align-items: start; gap: 8px; }
+  .admin-hotel-account-row > td[data-label]::before { content: attr(data-label); color: var(--admin-muted); }
+  .admin-hotel-account-amounts { min-width: 0; width: 100%; }
+  .admin-content .admin-hotel-account-actions > [data-slot='button'] { width: 42px; height: 42px; }
+}
+body[data-admin-ui='true'] .finance-detail-dialog {
+  width: calc(100% - 32px);
+  max-width: 880px;
+  max-height: 90dvh;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+body[data-admin-ui='true'] .finance-detail-dialog-hotel { max-width: 960px; }
+.finance-detail-header { padding: 20px 24px 16px; border-bottom: 1px solid var(--admin-border); }
+.finance-detail-header [data-slot='dialog-title']:focus { outline: none; }
+.finance-detail-header [data-slot='dialog-description'] strong { color: var(--admin-ink); font-size: 16px; }
+.finance-detail-account-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.finance-detail-currency { display: inline-flex; align-items: center; padding: 4px 8px; border-radius: 6px; background: var(--admin-field); color: var(--admin-primary); font-size: var(--admin-text-caption); font-weight: 600; }
+.finance-detail-alias { display: flex; align-items: center; gap: 6px; color: var(--admin-muted); min-width: 0; }
+.finance-detail-alias > span:first-child { font-size: var(--admin-text-caption); font-weight: 600; }
+.finance-detail-scroll { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 18px 24px 20px; }
+.finance-detail-footer { flex-direction: row; justify-content: flex-end; flex-wrap: wrap; padding: 12px 24px; border-top: 1px solid var(--admin-border); background: white; }
+.finance-detail-footer-context { margin-right: auto; }
+.hotel-settlement-form { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
+.hotel-settlement-body { display: grid; grid-template-columns: minmax(0, 2fr) minmax(230px, 1fr); align-items: start; gap: 20px; }
+.hotel-settlement-field { display: grid; gap: 5px; min-width: 0; }
+.hotel-settlement-select-all { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; }
+.hotel-settlement-reservations { max-height: min(40dvh, 400px); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--admin-border); border-radius: 9px; }
+.hotel-settlement-reservations > li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(130px, 32%); gap: 6px 12px; padding: 9px 12px; border-bottom: 1px solid var(--admin-border); }
+.hotel-settlement-reservations > li:last-child { border-bottom: 0; }
+.hotel-settlement-reservations > li[data-selected='true'] { background: var(--admin-accent-soft); }
+.hotel-settlement-reservation { display: flex; align-items: start; gap: 8px; min-width: 0; cursor: pointer; overflow-wrap: anywhere; }
+.hotel-settlement-reservation input { margin-top: 4px; flex: none; }
+.hotel-settlement-reservation .finance-detail-caption { display: block; }
+.hotel-settlement-value { display: grid; align-content: start; gap: 4px; min-width: 0; }
+.hotel-settlement-value input { font-variant-numeric: tabular-nums; }
+.hotel-settlement-form input[type='checkbox'] { accent-color: var(--admin-primary); }
+body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { outline: 1px solid #be314b; }
+.hotel-settlement-fields { display: grid; gap: 10px; min-width: 0; padding-left: 14px; border-left: 1px solid var(--admin-border); }
+.hotel-settlement-fields legend { margin-bottom: 8px; }
+.hotel-settlement-footer { display: flex; align-items: center; gap: 8px; }
+.hotel-settlement-footer > .hotel-settlement-total { flex: 1 1 245px; }
+.hotel-settlement-footer > .hotel-settlement-feedback { flex: 1 0 100%; }
+.hotel-settlement-footer > div.hotel-settlement-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 690px) {
+  .hotel-settlement-body { grid-template-columns: minmax(0, 1fr); }
+  .hotel-settlement-fields { padding-left: 0; border-left: 0; }
+  .hotel-settlement-reservations > li { grid-template-columns: minmax(0, 1fr) minmax(104px, 31%); padding-inline: 8px; }
+}
+.finance-detail-amounts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.finance-detail-amounts[data-columns='two'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.finance-detail-amount { align-content: start; min-width: 0; padding: 12px 14px; border-radius: 9px; background: var(--admin-field); color: var(--admin-primary); }
+.finance-detail-amount[data-tone='receivable'] { background: #edf7ef; color: #216330; }
+.finance-detail-amount[data-tone='payable'] { background: #fff1f5; color: #90334c; }
+.finance-detail-amount > dt { font-size: var(--admin-text-caption); font-weight: 600; line-height: 1.45; }
+.finance-detail-amount > dd { margin-top: 4px; font-size: clamp(18px, 3vw, 24px); font-weight: 650; line-height: 1.25; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.finance-detail-amount > .finance-detail-amount-note { color: var(--admin-muted); font-size: var(--admin-text-caption); font-weight: 500; line-height: 1.45; }
+.finance-detail-sections { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 18px; border-bottom: 1px solid var(--admin-border); }
+.finance-detail-sections button { min-height: 40px; padding: 8px 0; color: var(--admin-muted); cursor: pointer; }
+.finance-detail-sections button[aria-current='page'] { color: var(--admin-primary); font-weight: 600; box-shadow: inset 0 -2px var(--admin-primary); }
+.finance-detail-records { display: grid; gap: 10px; }
+.finance-detail-record { display: grid; gap: 9px; min-width: 0; border: 1px solid var(--admin-border); border-radius: 10px; padding: 12px 14px; }
+.finance-detail-record-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 8px 14px; min-width: 0; overflow-wrap: anywhere; }
+.finance-detail-record-heading h4, .finance-detail-breakdown-group h4 { color: var(--admin-ink); font-weight: 600; }
+.finance-detail-record-heading p, .finance-detail-caption { color: var(--admin-muted); font-size: var(--admin-text-caption); }
+.finance-detail-record-code { color: var(--admin-primary); font-size: var(--admin-text-caption); font-weight: 650; }
+.finance-detail-record-balances, .finance-detail-record-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 14px; }
+.finance-detail-record-balances dt, .finance-detail-record-meta dt { color: var(--admin-muted); font-size: var(--admin-text-caption); }
+.finance-detail-record-balances dd, .finance-detail-record-money > strong { color: var(--admin-ink); font-weight: 650; font-variant-numeric: tabular-nums; }
+.finance-detail-record-meta dd { color: var(--admin-ink); overflow-wrap: anywhere; white-space: pre-wrap; }
+.finance-detail-record-money { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.finance-detail-record-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.finance-detail-link { color: var(--admin-primary); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
+.finance-detail-review { border-radius: 7px; padding: 8px 10px; background: #fff7e6; color: #805320; font-size: var(--admin-text-caption); overflow-wrap: anywhere; }
+.finance-detail-empty { padding: 14px 0; color: var(--admin-muted); }
+.finance-detail-reservation { border-radius: 9px; padding: 12px 14px; background: var(--admin-canvas); }
+.finance-detail-reservation h3, .finance-detail-hotel-breakdown h3 { color: var(--admin-ink); font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.finance-detail-hotel-breakdown { border-top: 1px solid var(--admin-border); padding-top: 12px; }
+.finance-detail-breakdown-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.finance-detail-breakdown-group { display: grid; align-content: start; gap: 8px; border: 1px solid var(--admin-border); border-radius: 9px; padding: 12px 14px; }
+@media (max-width: 640px) {
+  .finance-detail-header, .finance-detail-scroll, .finance-detail-footer { padding-left: 14px; padding-right: 14px; }
+  .finance-detail-amounts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .finance-detail-amounts > [data-tone='net'] { grid-column: 1 / -1; }
+  .finance-detail-amount { padding: 10px; }
+  .finance-detail-breakdown-grid { grid-template-columns: 1fr; }
+}
 .admin-balance-review { color: #8a6830; font-size: 12px; font-weight: 600; }
 .admin-baftravel-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .admin-liquidation-excursions { --liquidation-bg: #e4efff; --liquidation-accent: #1658eb; --liquidation-title: #163eae; }
@@ -298,7 +490,9 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
 .admin-content .admin-baftravel-metrics > div > p > strong { margin: 0; color: #1f2937; font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; text-align: right; }
 .admin-baftravel-metrics small { color: var(--admin-caption); font-size: 11px; line-height: 1.4; }
 .admin-baftravel-liquidation-table table { min-width: 1060px; }
-.admin-baftravel-liquidation-table td:nth-child(5), .admin-baftravel-liquidation-table th:nth-child(5), .admin-baftravel-liquidation-table td:nth-child(7), .admin-baftravel-liquidation-table th:nth-child(7) { white-space: nowrap; text-align: right; }
+.admin-baftravel-liquidation-table th:nth-child(n+6):nth-child(-n+8), .admin-baftravel-liquidation-table .admin-liquidation-amount { text-align: right; }
+.admin-baftravel-liquidation-table .admin-liquidation-amount { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.admin-baftravel-liquidation-table .admin-liquidation-amount p { white-space: normal; }
 .admin-baftravel-liquidation-table td:nth-child(2) { min-width: 210px; }
 .admin-liquidation-filter-note { margin-top: -8px; color: var(--admin-caption); font-size: 11px; line-height: 1.45; }
 body[data-admin-ui='true'] .admin-finance-dialog form select { width: 100%; min-width: 0; }
@@ -402,16 +596,28 @@ body[data-admin-ui='true'] .admin-finance-dialog form select { width: 100%; min-
 .admin-content .admin-file-error p, body[data-admin-ui='true'] [role='dialog'] .admin-file-error p { margin-top: 10px; font-size: var(--admin-text-body); color: #a33242; }
 .admin-file-error button { min-height: 36px; margin-top: 6px; padding: 6px 10px; border-radius: 7px; background: var(--admin-accent-soft); color: var(--admin-primary); cursor: pointer; }
 @media (max-width: 1200px) {
-  .admin-payment-tasks { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .admin-baftravel-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 600px) {
-  .admin-payment-tasks { grid-template-columns: 1fr; gap: 8px; }
-  .admin-payment-tasks > button { min-height: 44px; padding: 12px 16px; }
-  .admin-payment-filters > label { width: 100%; }
-  .admin-payment-filter-actions { width: 100%; align-items: flex-end; }
-  .admin-payment-filter-actions > label { flex: 0 0 95px; min-width: 0; }
-  .admin-payment-filter-actions > button { flex: 1 1 0; min-width: 0; height: auto; white-space: normal; }
+  .admin-payment-tasks > button { flex-direction: column; gap: 4px; min-height: 58px; padding: 8px 4px; }
+  .admin-payment-filter-panel { padding: 14px; }
+  .admin-payment-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-finance-metrics.admin-payment-balances { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+  .admin-payment-balances > div { padding: 12px; }
+  .admin-payment-balances > [data-tone='total'] { grid-column: 1 / -1; }
+  .admin-payment-balances strong { font-size: clamp(20px, 5.5vw, 26px); }
+  .admin-payment-balance-icon { width: 29px; height: 29px; }
+  .admin-payment-balance-icon svg { width: 17px; height: 17px; }
+}
+@media (max-width: 359px) {
+  .admin-payment-tasks > button { font-size: var(--admin-text-caption); }
+  .admin-payment-filters { grid-template-columns: 1fr; }
+}
+@media (min-width: 360px) and (max-width: 600px) {
+  .admin-payment-filters-accounts { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .admin-payment-filters-accounts > label { grid-column: span 3; }
+  .admin-payment-filters-accounts > .admin-payment-filter-state { grid-column: span 4; }
+  .admin-payment-filters-accounts > .admin-payment-filter-currency { grid-column: span 2; }
 }
 
 /* Dashboard uses the same body, section and number sizes as every other screen. */

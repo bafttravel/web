@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import ReservationOperationsPanel from '@/components/admin/ReservationOperationsPanel';
 import ReservationSaleHeader from '@/components/admin/ReservationSaleHeader';
-import { EMPTY_RESERVATION_OPERATIONS } from '@/lib/operations/types';
+import type { ReservationOperationDraft } from '@/lib/operations/reservation-provider';
 import { reservationBusinessStatus, reservationServiceExecuted } from '@/lib/reservas/business-status';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { voucherFixture } from './voucher-fixture';
@@ -11,6 +11,11 @@ const downloadPdf = async () => {
   const response = await fetch('/e2e/admin-design/voucher');
   if (!response.ok) throw new Error('No se pudo generar el voucher de prueba');
   return response.blob();
+};
+const getProviderToken = async () => 'test-only';
+const savedOperations = {
+  ...voucherFixture.operations!,
+  providers: [{ providerId: 'fixture-guide', name: 'Guía local', rule: { type: 'per_person', value: 4000, currency: 'ARS' } as const }],
 };
 const scenarios = [
   { label: 'Con seña', status: 'reserved', paid: 100000 },
@@ -23,8 +28,9 @@ const scenarios = [
 
 export default function VoucherPreview() {
   const [selected, setSelected] = useState(0);
+  const [operations, setOperations] = useState<ReservationOperationDraft>(savedOperations);
   const scenario = scenarios[selected];
-  const reservation = { ...voucherFixture, status: scenario.status };
+  const reservation = { ...voucherFixture, status: scenario.status, operations: savedOperations };
   const finance = computeVentaFinance(reservation, [
     { method: 'transfer', status: 'paid', amount: scenario.paid, currency: 'ARS' },
     { method: 'mercadopago', status: 'pending', amount: 50000, currency: 'ARS' },
@@ -46,7 +52,8 @@ export default function VoucherPreview() {
         finance={finance}
       />
       <ReservationOperationsPanel reservation={reservation} paymentMethods={finance.accreditedPaymentMethods} statusLink={statusLink}
-        value={voucherFixture.operations ?? EMPTY_RESERVATION_OPERATIONS} onChange={() => {}} onCancel={() => {}} downloadPdf={downloadPdf} />
+        value={operations} onChange={setOperations} onCancel={() => setOperations(savedOperations)}
+        downloadPdf={downloadPdf} getProviderToken={getProviderToken} />
       <section>
         <h2>Email de recordatorio</h2>
         <iframe title="Email de recordatorio con datos de prueba" src="/e2e/admin-design/voucher?format=email" className="mt-4 h-[440px] w-full bg-white" />

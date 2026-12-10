@@ -7,7 +7,7 @@
 - Editor de excursiones: condiciones hoteleras heredadas o particulares y costos de proveedor por pasajero, reserva o porcentaje.
 - Alta manual de reservas: correo y fichas de pasajeros opcionales. El hotel de retiro aporta su dirección del catálogo si existe; se puede guardar sin dirección. El estado inicial se elige al crear. Con seña o Confirmada requieren un cobro real (parcial o total) con importe, medio y fecha, salvo una cortesía de total cero. Reservado sin pago y Cancelada no registran cobros.
 - Detalle de reservas: edición operativa y demográfica, vista previa para cambiar fecha y pasajeros, PDF del voucher y envío de un enlace de consulta. BAFT identifica la venta sin vendedor referido.
-- `/admin/pagos`: Pagos a proveedores, Pagos a hoteles, Pagos de hoteles a BAFT, Balance Hoteles y Liquidaciones BAFT. Los pagos, cobros e historiales se gestionan en su pestaña; las compensaciones del mismo hotel y moneda, desde Balance Hoteles. Liquidaciones BAFT muestra el informe de excursiones, proveedores y recaudación. Caja, cierres e historial general no se ofrecen; sus registros históricos se conservan sin alteraciones. `/admin/finanzas` redirige a `/admin/pagos`.
+- `/admin/pagos`: Pagos a proveedores, Cuentas de hoteles y Liquidaciones BAFT. Proveedores reúne las reservas y sus saldos en una lista; se puede registrar un pago individual o el saldo completo de hasta 50 filas por lote. Cuentas de hoteles muestra cuánto debe cada parte por moneda, con saldo neto a cobrar menos a pagar y filtros por hotel y excursión que se aplican al detalle y al Excel. Desde cada cuenta se registran pagos, recepciones y compensaciones vinculados a reservas. El alias de pago se edita en `/admin/hoteles`. Liquidaciones BAFT muestra el informe de excursiones, proveedores y recaudación. Caja, cierres e historial general no se ofrecen; sus registros históricos se conservan sin alteraciones. `/admin/finanzas` redirige a `/admin/pagos`.
 - `/admin` (Dashboard): análisis integrado con fechas de venta/salida/cobro, excursión, nacionalidad, edad, vendedor, hotel, proveedor, canal, medio, estado y moneda. Exporta todos los resultados a `.xlsx` con criterios de cálculo. La ruta anterior `/admin/reportes` redirige al Dashboard.
 
 No hay importación ni migración del sistema antiguo.
@@ -15,6 +15,8 @@ No hay importación ni migración del sistema antiguo.
 ## Reglas monetarias
 
 Los importes operativos se almacenan en centavos enteros. Los valores de tarifas fijas en formularios se expresan en unidades de moneda y se convierten al calcular. Nunca se suman ARS, USD, BRL y EUR. Una tarifa fija en otra moneda impide afirmar un margen hasta resolver la condición; no se aplica un tipo de cambio implícito.
+
+En Pagos, el panel y sus Excel muestran centavos solo cuando existen. Los pagos y recepciones de un hotel admiten hasta 250 reservas de la misma moneda por registro. Se pueden seleccionar las reservas visibles o ampliar a todas las excursiones del hotel. Cada reserva admite un importe parcial y conserva su propio movimiento; la fecha, el medio y el comprobante se comparten. Si cambia el saldo de una reserva seleccionada, se rechaza el lote completo antes de registrar movimientos.
 
 La comisión hotelera se calcula sobre la base de la excursión de la reserva —sin adicionales—, sin depender de cuánto haya pagado el pasajero. Las reservas canceladas no generan comisión; sus cobros y entregas previos siguen pudiendo liquidarse. Descuentos y devoluciones ajustan la base. El medio indicado en la reserva selecciona la regla: efectivo/pesos, depósito/transferencia o tarjeta. Las tarifas fijas deben estar en la moneda de la reserva. Las condiciones antiguas con una única regla bancaria se conservan como respaldo para depósito y tarjeta.
 
@@ -74,6 +76,6 @@ Las comprobaciones automatizadas existentes cubren edad al viajar, pagos mixtos,
 
 Antes de usar en producción, verificar con una cuenta autorizada: alta de hotel/proveedor, configuración de excursión, reserva con retiro distinto del vendedor, cobros mixtos/parciales, rendición, pago, compensación cruzada, anulación y descarga de reportes. Probar entrega real de correos únicamente a direcciones de prueba.
 
-Pendientes de alcance: pagos masivos, tarifas planas compartidas por salida (distintas del costo fijo por reserva) y conciliación explícita de movimientos bancarios no están incluidos. El reporte lee todos los registros paginados sin truncar totales; con grandes volúmenes conviene evolucionar a agregados materializados para reducir lecturas y latencia.
+El registro de pagos en lote no envía dinero. Las tarifas planas compartidas por salida (distintas del costo fijo por reserva) y la conciliación explícita de movimientos bancarios no están incluidas. El reporte lee todos los registros paginados sin truncar totales; con grandes volúmenes conviene evolucionar a agregados materializados para reducir lecturas y latencia.
 
 La auditoría npm detecta vulnerabilidades en dependencias existentes, incluidas críticas. No se aplicaron actualizaciones mayores ni `npm audit fix --force`; esa remediación debe probarse por separado antes de publicar.

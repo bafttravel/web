@@ -14,7 +14,7 @@ test('new administrative reads never disclose business data without authenticati
   }
 });
 test('administrative writes reject unauthenticated requests before executing mutations', async ({ request }) => {
-  for (const path of ['/api/admin/finanzas', '/api/admin/reservation-payments', '/api/admin/counterparties', '/api/admin/package-operations', '/api/admin/comprobantes', '/api/admin/emails']) {
+  for (const path of ['/api/admin/finanzas', '/api/admin/finanzas/pagos-proveedores', '/api/admin/finanzas/pagos-hoteles', '/api/admin/reservation-payments', '/api/admin/counterparties', '/api/admin/package-operations', '/api/admin/comprobantes', '/api/admin/emails']) {
     const response = await request.post(path, { data: {} });
     expect([401, 403, 500]).toContain(response.status());
     expect((await response.json()).error).toBeTruthy();

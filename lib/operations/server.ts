@@ -49,7 +49,7 @@ export async function listReservationProviders(db: Firestore, packageId: string)
   const config = await db.collection('packageOperations').doc(packageId).get();
   const rules = (config.data() as PackageOperations | undefined)?.providers ?? [];
   const parties = await readCounterparties(db, rules.map((row) => row.providerId));
-  return activeProviderRules(rules, parties).map(({ providerId }) => ({ id: providerId, name: parties.get(providerId)!.name }))
+  return activeProviderRules(rules, parties).map(({ providerId, rule }) => ({ id: providerId, name: parties.get(providerId)!.name, rule }))
     .sort((a, b) => a.name.localeCompare(b.name, 'es'));
 }
 

@@ -9,12 +9,19 @@ export const commissionRuleSchema = z.object({
   value: z.number().finite().min(0).max(999999999),
   currency: currencySchema,
 }).refine((r) => r.type !== 'percent' || r.value <= 100, 'El porcentaje no puede superar 100');
+export const reservationProviderRateSchema = z.object({
+  providerId: z.string().min(1).max(128).refine((id) => !id.includes('/')),
+  source: z.enum(['current', 'manual']),
+  rule: commissionRuleSchema,
+  confirmZero: z.boolean(),
+  expected: z.string().max(16000),
+}).refine(({ rule, confirmZero }) => rule.value !== 0 || confirmZero, 'Confirmá el costo cero del proveedor');
 export const packageOperationsSchema = z.object({
   serviceStartTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^$/).default(''),
   serviceCompletionDelayHours: z.number().int().min(0).max(MAX_SERVICE_COMPLETION_DELAY_HOURS).default(DEFAULT_SERVICE_COMPLETION_DELAY_HOURS),
   hotels: z.array(z.object({ hotelId: z.string().min(1), cash: commissionRuleSchema.nullable(), deposit: commissionRuleSchema.nullable().optional(), creditCard: commissionRuleSchema.nullable().optional(), bank: commissionRuleSchema.nullable().optional() })).max(300),
   providers: z.array(z.object({ providerId: z.string().min(1), rule: commissionRuleSchema })).max(30),
-  // Retain legacy values; reports use the provider costs themselves.
+  // Liquidaciones uses this confirmation to distinguish an agreed zero cost from the initial value.
   costsComplete: z.boolean().default(false),
 }).superRefine((v, ctx) => {
   for (const key of ['hotels', 'providers'] as const) {
@@ -36,6 +43,7 @@ export const packageOperationsSchema = z.object({
 export type PackageOperationsFormValue = z.output<typeof packageOperationsSchema>;
 export const counterpartySchema = z.object({
   kind: z.enum(['hotel', 'provider']), name: z.string().trim().min(2).max(160),
+  paymentAlias: z.string().trim().max(100).optional(),
   taxId: z.string().trim().max(30), active: z.boolean(),
   email: z.union([z.string().email(), z.literal('')]), phone: z.string().trim().max(60),
   contact: z.string().trim().max(120), address: z.string().trim().max(300), notes: z.string().trim().max(2000),

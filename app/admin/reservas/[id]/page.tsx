@@ -70,6 +70,8 @@ import { computeVentaFinance } from '@/lib/sales/finance';
 import { reservationBreakdown, reservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
 import { formatSaleAmount as formatAmount } from '@/lib/utils/currency';
 import { EMPTY_RESERVATION_OPERATIONS, type ReservationOperationsInput } from '@/lib/operations/types';
+import type { ReservationOperationDraft } from '@/lib/operations/reservation-provider';
+import { reservationProviderRateSchema } from '@/lib/operations/schemas';
 import { operationsFetch } from '@/lib/operations/client';
 
 /* ---------------------------------- types --------------------------------- */
@@ -227,7 +229,7 @@ export default function ReservaDetailPage() {
   const [payments, setPayments] = useState<ReservaPaymentEvent[]>([]);
   const [paymentsLoading, setPaymentsLoading] = useState(false);
   const [otherPurchases, setOtherPurchases] = useState<Reservation[]>([]);
-  const [operationDraft, setOperationDraft] = useState<ReservationOperationsInput>({ ...EMPTY_RESERVATION_OPERATIONS });
+  const [operationDraft, setOperationDraft] = useState<ReservationOperationDraft>({ ...EMPTY_RESERVATION_OPERATIONS });
   const [savingChanges, setSavingChanges] = useState(false);
   const [vendorId, setVendorId] = useState('');
   const [referralReady, setReferralReady] = useState(false);
@@ -463,7 +465,9 @@ export default function ReservaDetailPage() {
   );
   const statusDirty = status !== null;
   const savedOperations = operationDraftFrom(reserva);
-  const operationDirty = JSON.stringify({ ...operationDraft, serviceExecuted: savedOperations.serviceExecuted }) !== JSON.stringify(savedOperations);
+  const { providerRate, providerId, ...operationFields } = operationDraft;
+  const operationFieldsDirty = JSON.stringify({ ...operationFields, serviceExecuted: savedOperations.serviceExecuted }) !== JSON.stringify(savedOperations);
+  const operationDirty = operationFieldsDirty || !!providerId || !!providerRate;
   const referralCodeDraft = manualCode.trim() || pickedCode.trim();
   const referralDirty = referralReady && (vendorId !== String(reserva.referredBy?.vendorId ?? '') || referralCodeDraft !== String(reserva.referredBy?.code ?? ''));
   const currentExtras = Array.isArray(reserva.selectedExtras) ? reserva.selectedExtras as Array<Record<string, unknown>> : [];
@@ -509,11 +513,19 @@ export default function ReservaDetailPage() {
         toast.error('Revisá el nombre y el email del cliente'); return;
       }
     }
-    if (operationDirty && operationDraft.sellerHotelId && !operationDraft.commissionMethod) {
+    if (operationFieldsDirty && operationFields.sellerHotelId && !operationFields.commissionMethod) {
       toast.error('Elegí el medio de pago de comisión para el hotel vendedor'); return;
     }
-    if (operationDirty && operationDraft.pickupType === 'hotel' && !operationDraft.pickupHotelId) {
+    if (operationFieldsDirty && operationFields.pickupType === 'hotel' && !operationFields.pickupHotelId) {
       toast.error('Elegí el hotel donde se retirará al pasajero'); return;
+    }
+    if (providerRate) {
+      const rate = reservationProviderRateSchema.safeParse(providerRate);
+      if (!rate.success) {
+        toast.error(providerRate.rule.value === 0 && !providerRate.confirmZero
+          ? 'Confirmá el costo cero del proveedor' : 'Ingresá una tarifa válida para el proveedor');
+        return;
+      }
     }
     if (addonDirty && pendingAddonRemoval && (addonEditDirty || addonAddDirty)) {
       toast.error('Confirmá una acción de adicional por vez'); return;
@@ -535,7 +547,7 @@ export default function ReservaDetailPage() {
       if (operationDirty) {
         const result = await operationsFetch<{ operations: NonNullable<Reservation['operations']> }>('/api/admin/reservation-operations', {
           method: 'PATCH',
-          body: JSON.stringify({ reservationId: reserva.id, operations: operationDraft }),
+          body: JSON.stringify({ reservationId: reserva.id, operations: operationFieldsDirty ? operationFields : undefined, providerId, providerRate }),
         });
         setReserva((current) => current ? { ...current, operations: result.operations } : current);
         setOperationDraft(operationDraftFrom({ ...reserva, operations: result.operations }));
@@ -992,6 +1004,7 @@ export default function ReservaDetailPage() {
 
               <ReservationOperationsPanel
                 reservation={reserva}
+                payments={payments}
                 paymentMethods={finance.accreditedPaymentMethods}
                 statusLink={statusLink}
                 moneyDetails={moneyDetails}

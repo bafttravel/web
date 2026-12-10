@@ -3,7 +3,9 @@ import { createReadStream } from 'node:fs';
 import { resolve } from 'node:path';
 import type { ReportSection } from './reports';
 import { adminReportDate } from '../admin/dates.ts';
-import { paymentSections } from '../admin/payments.ts';
+import { paymentMoneyFormatter, paymentSections } from '../admin/payments.ts';
+import { hotelAccountStatusLabels, hotelAccountTotals, type HotelAccount } from './hotel-accounts.ts';
+import { providerPaymentStatusLabels, providerPaymentTotals, type ProviderPaymentRow } from './provider-payments.ts';
 
 export type FinanceExcelTemplate = 'proveedores' | 'hoteles' | 'cobros-hoteles' | 'balance' | 'liquidaciones';
 export type FinanceExcelRow = Array<string | number | null>;
@@ -26,10 +28,16 @@ const financeTemplates: Record<FinanceExcelTemplate, { file: string; firstDataRo
     headers: ['Hotel', 'Pasajeros', 'Adultos', 'Menores', 'Fecha de excursión', 'Excursión', 'A pagar por BAFT', 'A cobrar por BAFT', 'Saldo'],
   },
   liquidaciones: {
-    file: 'LiquidacionesBaftravel-07112026150010.xlsx', firstDataRow: 5, moneyColumns: [7, 9],
-    headers: ['Fecha de excursión', 'Pasajeros', 'Correo', 'Teléfono', 'Excursión', 'Proveedor', 'Total', 'Canal', 'Importe comisión'],
+    file: 'LiquidacionesBaftravel-07112026150010.xlsx', firstDataRow: 5, moneyColumns: [8, 9, 10],
+    headers: ['Fecha de excursión', 'Pasajeros', 'Correo', 'Teléfono', 'Excursión', 'Proveedores', 'Canal', 'Venta', 'Costo proveedores', 'Resultado BAFT', 'Reserva'],
   },
 };
+
+function paymentNumberFormat(value: number, symbol = '') {
+  const pattern = Number.isInteger(value) ? '#,##0' : '#,##0.00';
+  const prefix = symbol ? `"${symbol}"` : '';
+  return `${prefix}${pattern};[Red]-${prefix}${pattern}`;
+}
 
 /** Populate the supplied finance workbook without replacing its titles, columns, or layout. */
 export async function financeTemplateWorkbook(
@@ -44,7 +52,9 @@ export async function financeTemplateWorkbook(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 
-    const title = paymentSections.find((section) => section.id === template)?.label ?? template;
+    const legacyTitles = { hoteles: 'Pagos a hoteles', 'cobros-hoteles': 'Pagos de hoteles a BAFT', balance: 'Balance Hoteles' };
+    const title = template in legacyTitles ? legacyTitles[template as keyof typeof legacyTitles]
+      : paymentSections.find((section) => section.id === template)?.label ?? template;
     const fallback = workbook.addWorksheet(title);
     fallback.getCell('A1').value = title;
     fallback.getCell('A1').font = { bold: true, size: 14 };
@@ -63,6 +73,15 @@ export async function financeTemplateWorkbook(
   if (!sheet) throw new Error(`La plantilla ${config.file} no contiene una hoja`);
 
   sheet.getCell('A2').value = options.period;
+  if (template === 'liquidaciones') {
+    const headings = sheet.getRow(config.firstDataRow - 1);
+    headings.values = config.headers;
+    headings.font = { bold: true };
+    config.headers.forEach((header, index) => {
+      const column = sheet.getColumn(index + 1);
+      column.width = Math.max(column.width ?? 0, header.length + 4);
+    });
+  }
   if (template === 'balance' && options.balanceTotals) {
     const totals = options.balanceTotals;
     sheet.getCell(5, 4).value = totals.payable / 100;
@@ -82,7 +101,6 @@ export async function financeTemplateWorkbook(
 
   const currencySymbols: Record<string, string> = { ARS: '$', USD: 'US$', BRL: 'R$', EUR: '€' };
   const symbol = currencySymbols[options.currency] ?? options.currency;
-  const moneyFormat = `"${symbol}"#,##0.00;[Red]-"${symbol}"#,##0.00`;
   const rowsToWrite: FinanceExcelRow[] = rows.length ? rows : [['Sin resultados para los filtros aplicados']];
   for (const [index, values] of rowsToWrite.entries()) {
     const row = sheet.getRow(config.firstDataRow + index);
@@ -90,22 +108,82 @@ export async function financeTemplateWorkbook(
     for (let column = 1; column <= columnCount; column++) {
       const cell = row.getCell(column);
       cell.style = structuredClone(styles[column - 1] ?? {});
-      cell.value = values[column - 1] ?? null;
-      if (config.moneyColumns.includes(column) && typeof values[column - 1] === 'number') cell.numFmt = moneyFormat;
+      const value = values[column - 1] ?? null;
+      cell.value = value;
+      if (config.moneyColumns.includes(column) && typeof value === 'number') cell.numFmt = paymentNumberFormat(value, symbol);
     }
   }
   const firstUnusedRow = config.firstDataRow + rowsToWrite.length;
   const trailingRows = Math.max(0, sheet.rowCount - firstUnusedRow + 1);
   if (trailingRows) sheet.spliceRows(firstUnusedRow, trailingRows);
   if (template === 'balance') {
-    [4, 5, 6].forEach((column) => { sheet.getCell(5, column).numFmt = moneyFormat; });
+    for (const column of [4, 5, 6]) {
+      const cell = sheet.getCell(5, column);
+      if (typeof cell.value === 'number') cell.numFmt = paymentNumberFormat(cell.value, symbol);
+    }
   }
 
   return workbook.xlsx.writeBuffer();
 }
 
+export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, state, query, warning, hotel, excursion }: {
+  currency: string; state: string; query: string; warning: string; hotel?: string; excursion?: string;
+}) {
+  const totals = hotelAccountTotals(accounts);
+  const money = paymentMoneyFormatter(currency);
+  const reviewAmount = (amount: number, needsReview: boolean) => needsReview && amount === 0 ? 'Por revisar' : amount;
+  return excelWorkbook([
+    { title: 'Resumen por hotel', rows: accounts.map((account) => ({
+      Hotel: account.name,
+      'Hotel debe a BAFT': reviewAmount(account.receivable, account.receivableNeedsReview),
+      'BAFT debe al hotel': reviewAmount(account.payable, account.payableNeedsReview),
+      'Saldo neto': account.status === 'review' ? 'Por revisar' : account.receivable - account.payable,
+      Estado: hotelAccountStatusLabels[account.status],
+      Alias: account.paymentAlias ?? '',
+    })) },
+    { title: 'Detalle por reserva', rows: accounts.flatMap((account) => {
+      const reservations = account.reservations.map((row) => ({
+        Hotel: account.name, Reserva: row.reservationCode, 'Fecha de excursión': row.date, Excursión: row.excursion,
+        'Hotel debe a BAFT': row.receiptStatus === 'review' ? 'Por revisar' : row.receivable,
+        'BAFT debe al hotel': row.provisional ? 'Por revisar' : row.payable,
+      }));
+      return reservations.concat(account.missingCurrency.map((row) => ({
+        Hotel: account.name, Reserva: row.reservationCode, 'Fecha de excursión': row.date, Excursión: row.excursion,
+        'Hotel debe a BAFT': 'Sin moneda válida', 'BAFT debe al hotel': 'Sin moneda válida',
+      })));
+    }) },
+  ], {
+    Moneda: currency, Estado: state, Hotel: hotel || 'Todos', Excursión: excursion || 'Todas', Búsqueda: query || 'Todas las cuentas del filtro',
+    'Por cobrar': money(totals.receivable),
+    'Por pagar': money(totals.payable),
+    'Saldo neto conocido': money(totals.receivable - totals.payable),
+    'Cuentas por revisar': totals.review,
+    Criterio: 'Saldo neto = por cobrar menos por pagar. Los importes por revisar no se incluyen en los totales.',
+    ...(warning ? { Advertencia: warning } : {}),
+  }, { omitWholeCents: true });
+}
+
+export function providerPaymentsWorkbook(rows: readonly ProviderPaymentRow[], { currency, provider, excursion, state, query, warning }: {
+  currency: string; provider: string; excursion: string; state: string; query: string; warning: string;
+}) {
+  const totals = providerPaymentTotals(rows);
+  const money = paymentMoneyFormatter(currency);
+  return excelWorkbook([{ title: 'Pagos a proveedores', rows: rows.map((row) => ({
+    Proveedor: row.name, 'Fecha de excursión': row.date, Excursión: row.excursion, Reserva: row.reservationCode,
+    'Saldo pendiente': row.pending, 'Monto pagado': row.paid, Estado: providerPaymentStatusLabels[row.status],
+  })) }], {
+    Moneda: currency, Proveedor: provider, Excursión: excursion, Estado: state, Búsqueda: query,
+    'Por pagar ahora': money(totals.payable),
+    Pagado: money(totals.paid),
+    'Filas sin realizar': totals.waiting,
+    'Filas por revisar': totals.review,
+    Criterio: 'Por pagar ahora suma los saldos con estado Por pagar. Pagado excluye las anulaciones.',
+    ...(warning ? { Advertencia: warning } : {}),
+  }, { omitWholeCents: true });
+}
+
 /** Strings remain strings (never formulas); money is numeric with Excel formatting. */
-export async function excelWorkbook(sections: ReportSection[], metadata: Record<string, unknown>) {
+export async function excelWorkbook(sections: ReportSection[], metadata: Record<string, unknown>, { omitWholeCents = false } = {}) {
   const book = new ExcelJS.Workbook();
   book.creator = 'BAFT'; book.created = new Date();
   const meta = book.addWorksheet('Filtros y criterios');
@@ -120,8 +198,9 @@ export async function excelWorkbook(sections: ReportSection[], metadata: Record<
       const excelRow = sheet.addRow(Object.fromEntries(Object.entries(row).map(([key, value]) => [key, adminReportDate(key, value)])));
       keys.forEach((key, i) => {
         if (typeof row[key] === 'number' && /Importe|Margen$|Cobrado|A cobrar|Pagado|Venta|Costo|Comisión|Ventas|Saldo|Monto|Total|Debe|debe|Gastos/.test(key)) {
-          excelRow.getCell(i + 1).value = Number(row[key]) / 100;
-          excelRow.getCell(i + 1).numFmt = '#,##0.00;[Red]-#,##0.00';
+          const value = Number(row[key]) / 100;
+          excelRow.getCell(i + 1).value = value;
+          excelRow.getCell(i + 1).numFmt = omitWholeCents ? paymentNumberFormat(value) : '#,##0.00;[Red]-#,##0.00';
         }
       });
     }

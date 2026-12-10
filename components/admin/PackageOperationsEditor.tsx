@@ -14,6 +14,7 @@ export default function PackageOperationsEditor({ value, onChange }: { value: Pa
   const [parties, setParties] = useState<Counterparty[]>([]);
   const [error, setError] = useState('');
   useEffect(() => { operationsFetch<{ counterparties: Counterparty[] }>('/api/admin/counterparties').then((d) => setParties(d.counterparties)).catch((e) => setError(e.message)); }, []);
+  const updateProviders = (providers: PackageOperationsFormValue['providers']) => onChange({ ...value, providers, costsComplete: false });
   return <section className="space-y-5 rounded-xl border bg-white p-5">
     <div className="space-y-3 border-b pb-5">
       <h2 className="text-lg font-semibold">Servicio realizado automáticamente</h2>
@@ -50,13 +51,17 @@ export default function PackageOperationsEditor({ value, onChange }: { value: Pa
     {value.providers.map((row, index) => <div key={row.providerId || index} className="space-y-3 border-b pb-4">
       <div className="flex gap-3">
         <AdminCatalogSelect label="Proveedor" className="flex-1" value={row.providerId}
-          onValueChange={(providerId) => onChange({ ...value, providers: value.providers.map((r, i) => i === index ? { ...r, providerId } : r) })}
+           onValueChange={(providerId) => updateProviders(value.providers.map((r, i) => i === index ? { ...r, providerId } : r))}
           options={parties.filter((p) => p.kind === 'provider' && (p.active || p.id === row.providerId) && !value.providers.some((r, i) => i !== index && r.providerId === p.id))
             .map((p) => ({ value: p.id, label: p.active ? p.name : `${p.name} (inactivo)`, detail: p.taxId }))} />
-        <Button type="button" variant="outline" onClick={() => onChange({ ...value, providers: value.providers.filter((_, i) => i !== index) })}>Quitar</Button>
+        <Button type="button" variant="outline" onClick={() => updateProviders(value.providers.filter((_, i) => i !== index))}>Quitar</Button>
       </div>
-      <CommissionRuleEditor label="Costo del servicio" value={row.rule} onChange={(rule) => onChange({ ...value, providers: value.providers.map((r, i) => i === index ? { ...r, rule } : r) })} />
+      <CommissionRuleEditor label="Costo del servicio" value={row.rule} onChange={(rule) => updateProviders(value.providers.map((r, i) => i === index ? { ...r, rule } : r))} />
     </div>)}
-    <Button type="button" variant="outline" onClick={() => onChange({ ...value, providers: [...value.providers, { providerId: '', rule: { ...EMPTY_RULE, type: 'per_person' } }] })}>Agregar proveedor</Button>
+    {value.providers.some(({ rule }) => rule.value === 0) && <label className="flex items-center gap-2 text-sm">
+      <input type="checkbox" checked={value.costsComplete} onChange={(event) => onChange({ ...value, costsComplete: event.target.checked })} />
+      Confirmo que los costos en cero están acordados con los proveedores
+    </label>}
+    <Button type="button" variant="outline" onClick={() => updateProviders([...value.providers, { providerId: '', rule: { ...EMPTY_RULE, type: 'per_person' } }])}>Agregar proveedor</Button>
   </section>;
 }

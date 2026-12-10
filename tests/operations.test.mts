@@ -1,11 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { Firestore } from 'firebase-admin/firestore';
 import { ageAt, collectorForPayment, dateKey, reservationFinancials, ruleAmount, signedPayment, type BusinessReservation } from '../lib/operations/calculations.ts';
 import { buildReport, type ReportData, type ReportFilters } from '../lib/operations/reports.ts';
-import { buildBaftravelLiquidation, buildFinancialDashboard, filterHotelBalanceObligations, sortFinanceRecordsByCreation } from '../lib/operations/finance.ts';
+import { buildBaftravelLiquidation, buildFinancialDashboard, effectiveLedger, filterHotelBalanceObligations, providerPaymentLimit, sortFinanceRecordsByCreation, validateReservationProviderRate } from '../lib/operations/finance.ts';
 import { buildFinanceReservationDetail } from '../lib/operations/finance-detail.ts';
-import { excelWorkbook, financeTemplateWorkbook } from '../lib/operations/excel.ts';
-import { commissionRuleSchema, packageOperationsSchema, reservationOperationsSchema } from '../lib/operations/schemas.ts';
+import { excelWorkbook, financeTemplateWorkbook, hotelAccountsWorkbook, providerPaymentsWorkbook } from '../lib/operations/excel.ts';
+import { buildHotelAccounts, hotelAccountMatchesFilter, hotelAccountTotals, hotelReservationsWithoutCurrency, parseHotelSettlementAmount } from '../lib/operations/hotel-accounts.ts';
+import { createPaymentSearch } from '../lib/admin/payment-search.ts';
+import { paymentMoneyFormatter } from '../lib/admin/payments.ts';
+import { buildProviderPaymentRows, providerPaymentRowVisible, providerPaymentTotals } from '../lib/operations/provider-payments.ts';
+import { hotelPaymentBatchSchema, providerPaymentBatchSchema } from '../lib/operations/payment-schemas.ts';
+import { recordSettlementBatch } from '../lib/operations/settlement-batch-server.ts';
+import { commissionRuleSchema, packageOperationsSchema, reservationOperationsSchema, reservationProviderRateSchema } from '../lib/operations/schemas.ts';
+import { providerRatesRevision } from '../lib/operations/reservation-provider.ts';
 import { EMPTY_RESERVATION_OPERATIONS, type LedgerEntry, type PaymentRecord } from '../lib/operations/types.ts';
 import ExcelJS from 'exceljs';
 import { paymentMethodLabel } from '../lib/operations/labels.ts';
@@ -41,6 +49,200 @@ test('finance lists order by creation, preserving excursion and movement dates s
   assert.deepEqual(sortFinanceRecordsByCreation([legacy, early, late]), [late, early, legacy]);
 });
 
+test('hotel accounts keep equal opposite debts open and export the same balances by currency', async () => {
+  const d = data();
+  const cash = { ...r(), id: 'cash', reservationCode: 'DEMO-123' };
+  const transfer = { ...r(), id: 'transfer', packageTitle: 'Otro paseo', operations: { ...r().operations!, commissionMethod: 'transfer' as const } };
+  const missing = { ...r(), id: 'missing', currency: '', operations: { ...r().operations!, sellerHotelId: 'h2' } };
+  const otherCurrency = { ...r(), id: 'foreign', currency: 'USD' };
+  d.reservations = [cash, transfer, missing, otherCurrency];
+  d.payments = [p(30000, 'cash', { reservationId: cash.id })];
+  const parties = [
+    { id: 'h1', name: 'Hotel 1', kind: 'hotel' as const, paymentAlias: 'hotel.uno' },
+    { id: 'h2', name: 'Hotel 2', kind: 'hotel' as const },
+    { id: 'h3', name: 'Hotel 3', kind: 'hotel' as const },
+  ];
+  const { obligations } = buildFinancialDashboard(d, 'ARS');
+  const [crossed, review, settled] = buildHotelAccounts(parties, obligations, hotelReservationsWithoutCurrency(d.reservations));
+  assert.deepEqual([crossed.status, review.status, settled.status], ['offset', 'review', 'settled']);
+  assert.deepEqual(hotelAccountTotals([crossed, review, settled]), { payable: 20000, receivable: 20000, review: 1 });
+  assert.ok(hotelAccountMatchesFilter(crossed, 'receivable') && hotelAccountMatchesFilter(crossed, 'payable'));
+  assert.equal(hotelAccountMatchesFilter(crossed, 'settled'), false);
+  assert.deepEqual(crossed.reservations.map((row) => row.reservationId), ['cash', 'transfer']);
+  assert.ok(createPaymentSearch('hotel.uno DEMO-123', 'ARS')?.hotelAccount(crossed));
+  const filtered = buildHotelAccounts(parties, obligations, hotelReservationsWithoutCurrency(d.reservations), { hotelId: 'h1', excursion: 'Glaciares' });
+  assert.deepEqual(hotelAccountTotals(filtered), { payable: 0, receivable: 20000, review: 0 });
+  assert.deepEqual(filtered[0].reservations.map(({ reservationId }) => reservationId), ['cash']);
+  assert.equal(filtered[0].paymentAlias, 'hotel.uno');
+
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await hotelAccountsWorkbook([crossed, review], { currency: 'ARS', state: 'Pendientes', query: '', warning: '' }));
+  assert.deepEqual(workbook.worksheets.map((sheet) => sheet.name), ['Filtros y criterios', '1 Resumen por hotel', '2 Detalle por reserva']);
+  assert.deepEqual(workbook.worksheets[1].getRow(2).values, [, 'Hotel 1', 200, 200, 0, 'Ambos tienen saldo pendiente', 'hotel.uno']);
+  assert.equal(workbook.worksheets[1].getCell('D3').value, 'Por revisar');
+  assert.equal(workbook.worksheets[2].getCell('E4').value, 'Sin moneda válida');
+});
+
+test('provider payment rows, totals, and Excel share the open balance, excluding reversals and other currencies', async () => {
+  const d = data();
+  const ready = d.reservations[0];
+  ready.operations!.serviceExecuted = true;
+  const settled = { ...ready, id: 'settled' };
+  const waiting = { ...r(), id: 'waiting', operations: { ...r().operations!, serviceExecuted: false } };
+  const review = { ...ready, id: 'review', operations: { ...ready.operations!,
+    providers: ready.operations!.providers.map((provider) => ({ ...provider, providerId: 'removed' })),
+  } };
+  d.reservations = [waiting, settled, ready, review];
+  d.ledger = [
+    e('provider_payment', 5050),
+    e('provider_payment', 3000, { id: 'undone' }),
+    e('reversal', 3000, { reversalOf: 'undone', counterpartyId: 's1' }),
+    e('provider_payment', 7000, { currency: 'USD' }),
+    e('provider_payment', 20000, { reservationId: settled.id }),
+    e('provider_payment', 1000, { reservationId: 'legacy' }),
+  ];
+  const dashboard = buildFinancialDashboard(d, 'ARS');
+  const providers = [{ id: 's1', name: 'Guía', kind: 'provider' as const }];
+  const rows = buildProviderPaymentRows(dashboard.obligations, d.ledger, d.reservations, providers, 'ARS');
+  assert.deepEqual(rows.map(({ status, pending, paid }) => ({ status, pending, paid })), [
+    { status: 'ready', pending: 14950, paid: 5050 },
+    { status: 'review', pending: 20000, paid: 0 },
+    { status: 'waiting', pending: 20000, paid: 0 },
+    { status: 'settled', pending: 0, paid: 20000 },
+    { status: 'historical', pending: null, paid: 1000 },
+  ]);
+  assert.deepEqual(providerPaymentTotals(rows), { payable: 14950, paid: 26050, waiting: 1, review: 1 });
+  const history = rows.filter((row) => providerPaymentRowVisible(row, { state: 'settled' }));
+  assert.deepEqual(history.map(({ reservationId }) => reservationId), ['settled', 'legacy']);
+  assert.deepEqual(providerPaymentTotals(history), { payable: 0, paid: 21000, waiting: 0, review: 0 });
+  const pending = rows.filter((row) => providerPaymentRowVisible(row, { state: 'pending' }));
+  assert.deepEqual(providerPaymentTotals(pending), { payable: 14950, paid: 5050, waiting: 1, review: 1 });
+  assert.equal(providerPaymentLimit(ready, reservationFinancials(ready, d.payments, d.ledger), effectiveLedger(d.ledger), 's1', 'ARS'), 14950);
+  assert.throws(() => providerPaymentLimit(waiting, reservationFinancials(waiting, d.payments, d.ledger), effectiveLedger(d.ledger), 's1', 'ARS'), /realizado/);
+  const batch = { requestId: crypto.randomUUID(), currency: 'ARS', method: 'transfer', occurredAt: '2026-11-03T15:00:00Z' };
+  const first = { reservationId: ready.id, counterpartyId: 's1', amount: 14950 };
+  assert.equal(providerPaymentBatchSchema.safeParse({ ...batch, items: [first, { ...first, counterpartyId: 's2' }] }).success, true);
+  assert.equal(providerPaymentBatchSchema.safeParse({ ...batch, items: [first, first] }).success, false);
+  assert.equal(providerPaymentBatchSchema.safeParse({ ...batch, items: [first] }).success, false);
+
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await providerPaymentsWorkbook(pending, {
+    currency: 'ARS', provider: 'Todos', excursion: 'Todas', state: 'Con saldo o por revisar', query: '', warning: '',
+  }));
+  const [criteria, detail] = workbook.worksheets;
+  const exportedCriteria = new Map();
+  criteria.eachRow((row) => exportedCriteria.set(row.getCell(1).value, row.getCell(2).value));
+  assert.match(exportedCriteria.get('Por pagar ahora'), /^\$\s*149,50$/);
+  assert.match(exportedCriteria.get('Pagado'), /^\$\s*50,50$/);
+  assert.equal(exportedCriteria.get('Filas sin realizar'), '1');
+  assert.equal(exportedCriteria.get('Filas por revisar'), '1');
+  assert.deepEqual(detail.getRows(2, 3)?.map((row) => [row.getCell('E').value, row.getCell('F').value, row.getCell('G').value]), [
+    [149.5, 50.5, 'Por pagar'],
+    [200, 0, 'Por revisar'],
+    [200, 0, 'Servicio sin realizar'],
+  ]);
+  assert.match(detail.getCell('F2').numFmt, /0\.00/);
+  assert.doesNotMatch(detail.getCell('E3').numFmt, /0\.00/);
+});
+
+test('hotel payment input and display preserve real cents', () => {
+  const money = paymentMoneyFormatter('ARS');
+  assert.match(money(8500000), /^\$\s*85\.000$/);
+  assert.match(money(8500050), /^\$\s*85\.000,50$/);
+  assert.equal(parseHotelSettlementAmount('85.000,50'), 8500050);
+  assert.equal(parseHotelSettlementAmount('85000.5'), 8500050);
+  assert.equal(parseHotelSettlementAmount('85.000'), 8500000);
+  for (const value of ['', '0', '-1', '10,005', 'abc', '1,00,0']) assert.equal(parseHotelSettlementAmount(value), null);
+});
+
+test('provider rate corrections use the reservation cost base and cannot reduce an active paid balance', () => {
+  const reservation = r();
+  reservation.operations!.serviceExecuted = true;
+  const settled = e('provider_payment', 10000);
+  const reversed = e('provider_payment', 50000);
+  const ledger = [settled, reversed, e('reversal', reversed.amount, { reversalOf: reversed.id, counterpartyId: 's1' })];
+  const payments = [p(10000, 'cash', { movementType: 'discount' })];
+  const rule = { type: 'percent', value: 20, currency: 'ARS' } as const;
+  assert.deepEqual(validateReservationProviderRate(reservation, payments, ledger, 's1', rule), { base: 90000, cost: 18000, currency: 'ARS' });
+  assert.throws(() => validateReservationProviderRate(reservation, payments, ledger, 's1', { ...rule, value: 10 }), /menor a lo ya pagado/);
+  assert.equal(validateReservationProviderRate(reservation, payments, ledger, 's1', { ...rule, type: 'per_booking', value: 100 }).cost, 10000);
+  assert.throws(() => validateReservationProviderRate(reservation, payments, ledger, 's1', { ...rule, type: 'per_person', currency: 'USD' }), /moneda de la reserva/);
+  assert.throws(() => validateReservationProviderRate(reservation, payments, [...ledger, e('provider_payment', 500, { currency: 'USD' })], 's1', rule), /pagos vigentes.*otra moneda/);
+
+  const expected = providerRatesRevision(reservation.operations);
+  const zero = { providerId: 's1', rule: { ...rule, value: 0 }, source: 'manual', confirmZero: false, expected };
+  assert.equal(reservationProviderRateSchema.safeParse(zero).success, false);
+  assert.equal(reservationProviderRateSchema.safeParse({ ...zero, confirmZero: true }).success, true);
+  reservation.operations!.providers[0].rule = zero.rule;
+  assert.notEqual(providerRatesRevision(reservation.operations), expected);
+  reservation.operations!.costsComplete = false;
+  reservation.operations!.providers[0].zeroCostConfirmed = true;
+  const report = buildBaftravelLiquidation({ ...data(), reservations: [reservation], ledger: [], payments }, 'ARS');
+  assert.equal(report.reservations[0].providerCost, 0);
+  assert.equal(report.reservations[0].commission, 90000);
+});
+
+test('hotel batch rejects a changed balance atomically and retries without duplicate movements', async () => {
+  const records = new Map<string, object>([
+    ['counterparties/h1', { kind: 'hotel', name: 'Hotel 1' }],
+    ['reservas/r1', { ...r(), reservationCode: 'BAFT-01' }],
+    ['reservas/r2', { ...r(), id: 'r2', reservationCode: 'BAFT-02' }],
+    ['reservas/r1/payments/p1', p(100000)], ['reservas/r2/payments/p2', p(60000, 'cash', { reservationId: 'r2' })],
+  ]);
+  const updated: string[] = [];
+  function collection(path: string) {
+    return {
+      collectionPath: path,
+      doc: (id: string) => ref(`${path}/${id}`),
+      where: (_field: string, _operator: string, reservationId: string) => ({ collectionPath: path, reservationId }),
+    };
+  }
+  function ref(path: string) {
+    return { path, id: path.split('/').at(-1)!, collection: (name: string) => collection(`${path}/${name}`) };
+  }
+  type Ref = ReturnType<typeof ref>;
+  const snapshot = (document: Ref) => ({ ref: document, id: document.id, exists: records.has(document.path), data: () => records.get(document.path) });
+  const db = { collection, runTransaction: async (run: (transaction: unknown) => Promise<void>) => {
+    const writes: Array<() => void> = [];
+    await run({
+      get: async (target: Ref | { collectionPath: string; reservationId?: string }) => {
+        assert.equal(writes.length, 0);
+        if ('path' in target) return snapshot(target);
+        return { docs: [...records].filter(([path, data]) => path.startsWith(`${target.collectionPath}/`)
+          && (!target.reservationId || (data as LedgerEntry).reservationId === target.reservationId)).map(([path]) => snapshot(ref(path))) };
+      },
+      getAll: async (...targets: Ref[]) => targets.map(snapshot),
+      create: (target: Ref, data: object) => writes.push(() => { assert.ok(!records.has(target.path)); records.set(target.path, data); }),
+      update: (target: Ref) => writes.push(() => updated.push(target.path)),
+    });
+    writes.forEach((write) => write());
+  } } as unknown as Firestore;
+
+  const input = {
+    requestId: crypto.randomUUID(), kind: 'hotel_receipt' as const, counterpartyId: 'h1', currency: 'ARS',
+    occurredAt: '2026-11-03T15:00:00Z', method: 'cash', note: 'Recepción parcial', receiptUrl: 'https://example.test/lote.pdf',
+    items: [{ reservationId: 'r1', amount: 12550, expectedBalance: 90000 }, { reservationId: 'r2', amount: 50000, expectedBalance: 50000 }],
+  };
+  assert.equal(hotelPaymentBatchSchema.safeParse(input).success, true);
+  assert.equal(hotelPaymentBatchSchema.safeParse({ ...input, method: 'transfer' }).success, false);
+  assert.equal(hotelPaymentBatchSchema.safeParse({ ...input, items: [input.items[0], input.items[0]] }).success, false);
+  const post = (body: typeof input) => recordSettlementBatch(db, 'admin@example.test', {
+    ...body, items: body.items.map((item) => ({ ...item, counterpartyId: body.counterpartyId })),
+  }, body);
+  const ledger = () => [...records].filter(([path]) => path.startsWith('operationsLedger/')).map(([, entry]) => entry as LedgerEntry);
+
+  await assert.rejects(post({ ...input, items: [input.items[0], { ...input.items[1], expectedBalance: 50100 }] }), /BAFT-02.*El saldo cambió/);
+  assert.deepEqual(ledger(), []);
+  assert.deepEqual(updated, []);
+  await post(input);
+  await post(input);
+  assert.deepEqual(updated, ['reservas/r1', 'reservas/r2']);
+  assert.deepEqual(ledger().map(({ reservationId, amount, receiptUrl }) => [reservationId, amount, receiptUrl]), [
+    ['r1', 12550, input.receiptUrl], ['r2', 50000, input.receiptUrl],
+  ]);
+  await assert.rejects(post({ ...input, note: 'Referencia distinta' }), /ya fue registrado/);
+});
+
 test('liquidations and Dashboard use registered supplier costs without requiring cost confirmation', () => {
   const d = data();
   const valid = r();
@@ -55,6 +257,10 @@ test('liquidations and Dashboard use registered supplier costs without requiring
   const zeroCost = r();
   zeroCost.id = 'zero-cost';
   zeroCost.operations!.providers[0].rule.value = 0;
+  const unconfirmedZero = r();
+  unconfirmedZero.id = 'unconfirmed-zero';
+  unconfirmedZero.operations!.providers[0].rule.value = 0;
+  unconfirmedZero.operations!.costsComplete = false;
   const foreignCost = r();
   foreignCost.id = 'foreign-cost';
   foreignCost.operations!.providers[0].rule.currency = 'USD';
@@ -65,12 +271,18 @@ test('liquidations and Dashboard use registered supplier costs without requiring
 
   const rows = new Map(buildBaftravelLiquidation(d, 'ARS').reservations.map((row) => [row.reservationId, row]));
   assert.equal(rows.get(valid.id)?.commission, 80000);
+  assert.equal(rows.get(valid.id)?.providerCost, 20000);
   assert.equal(rows.get(valid.id)?.commissionReviewReason, null);
   assert.equal(buildReport({ ...d, reservations: [valid] }, filters()).summary.margin, 70000);
   assert.equal(rows.get(noCost.id)?.commission, null);
   assert.equal(rows.get(noCost.id)?.commissionReviewReason, 'Sin costo de proveedor cargado');
   assert.equal(rows.get(legacyNoCost.id)?.commissionReviewReason, 'Sin costo de proveedor cargado');
   assert.equal(rows.get(zeroCost.id)?.commission, 100000);
+  assert.equal(rows.get(zeroCost.id)?.providerCost, 0);
+  const provisional = buildBaftravelLiquidation({ ...d, reservations: [unconfirmedZero] }, 'ARS').reservations[0];
+  assert.equal(provisional.providerCost, null);
+  assert.equal(provisional.commission, null);
+  assert.equal(provisional.commissionReviewReason, 'Costo cero sin confirmar');
   assert.equal(rows.get(foreignCost.id)?.commission, null);
   assert.equal(rows.get(foreignCost.id)?.commissionReviewReason, 'Costo de proveedor inválido o en otra moneda');
   assert.equal(rows.get(unidentifiedCurrency.id)?.commission, null);
@@ -137,14 +349,18 @@ test('finance detail keeps archived evidence and marks passenger balances with u
 test('finance Excel exports matching amounts and handles an empty search without template files', async () => {
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(await financeTemplateWorkbook('liquidaciones', [
-    ['17/01/2030', 'Pasajero de prueba', '', '', 'Excursión de prueba', 'Proveedor 1', 1250.50, 'WhatsApp', 250],
-    ['17/01/2030', 'Pasajero de prueba', '', '', 'Excursión de prueba', 'Proveedor 2', null, 'WhatsApp', null],
+    ['17/01/2030', 'Pasajero de prueba', '', '', 'Excursión de prueba', 'Proveedor 1 · Proveedor 2', 'WhatsApp', 1250.50, 1000.50, 250, 'DEMO-001'],
+    ['17/01/2030', 'Pasajero de prueba', '', '', 'Excursión de prueba', 'Proveedor 3', 'WhatsApp', 800, 'Por revisar', 'Costo cero sin confirmar', 'DEMO-002'],
   ], { period: 'Todos los períodos', currency: 'ARS' }));
   const sheet = workbook.worksheets[0];
-  assert.equal(sheet.getCell('F6').value, 'Proveedor 2');
-  assert.equal(sheet.getCell('G5').value, 1250.50);
-  assert.equal(sheet.getCell('G6').value, null);
-  assert.equal(sheet.getCell('I5').value, 250);
+  assert.deepEqual(['H4', 'I4', 'J4', 'K4'].map((cell) => sheet.getCell(cell).value), ['Venta', 'Costo proveedores', 'Resultado BAFT', 'Reserva']);
+  assert.equal(sheet.getCell('F5').value, 'Proveedor 1 · Proveedor 2');
+  assert.equal(sheet.getCell('H5').value, 1250.50);
+  assert.match(sheet.getCell('H5').numFmt, /0\.00/);
+  assert.equal(sheet.getCell('I5').value, 1000.50);
+  assert.equal(sheet.getCell('J5').value, 250);
+  assert.doesNotMatch(sheet.getCell('J5').numFmt, /0\.00/);
+  assert.equal(sheet.getCell('J6').value, 'Costo cero sin confirmar');
   const empty = new ExcelJS.Workbook();
   await empty.xlsx.load(await financeTemplateWorkbook('liquidaciones', [], { period: 'Todos los períodos', currency: 'ARS' }));
   assert.equal(empty.worksheets[0].getCell('A5').value, 'Sin resultados para los filtros aplicados');

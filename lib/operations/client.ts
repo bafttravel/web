@@ -1,5 +1,6 @@
 'use client';
 import { getAuthInstance } from '@/lib/firebase';
+import { fileSizeLabel, RECEIPT_MAX_SIZE } from '@/lib/admin/files';
 
 export async function operationsFetch<T>(path: string, options: RequestInit = {}, getToken?: () => Promise<string>): Promise<T> {
   const token = getToken ? await getToken() : await getAuthInstance().currentUser?.getIdToken();
@@ -20,4 +21,17 @@ export async function operationsDownload(path: string): Promise<Blob> {
   }
   if (!response.headers.get('content-type')?.includes('application/pdf')) throw new Error('La respuesta no es un PDF válido');
   return response.blob();
+}
+
+export async function uploadFinanceReceipt(file: File): Promise<string> {
+  const token = await getAuthInstance().currentUser?.getIdToken();
+  if (!token) throw new Error('Iniciá sesión para adjuntar el comprobante.');
+  const body = new FormData();
+  body.set('file', file);
+  const response = await fetch('/api/admin/comprobantes', { method: 'POST', body, headers: { Authorization: `Bearer ${token}` } });
+  const result = await response.json().catch(() => null);
+  if (response.status === 413) throw new Error(`El comprobante no puede superar ${fileSizeLabel(RECEIPT_MAX_SIZE)}.`);
+  if (!response.ok) throw new Error(result?.error ?? 'No se pudo adjuntar el comprobante.');
+  if (typeof result?.url !== 'string' || !result.url.startsWith('https://')) throw new Error('No se pudo adjuntar el comprobante.');
+  return result.url;
 }

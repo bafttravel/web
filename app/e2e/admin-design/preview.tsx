@@ -8,6 +8,7 @@ import FinanceManager, { type FinanceData } from '@/components/admin/FinanceMana
 import { buildReport, type ReportData, type ReportFilters } from '@/lib/operations/reports';
 import { buildBaftravelLiquidation, buildFinancialDashboard, sortFinanceRecordsByCreation } from '@/lib/operations/finance';
 import { buildFinanceReservationDetail, type FinanceDetailTarget } from '@/lib/operations/finance-detail';
+import { hotelReservationsWithoutCurrency } from '@/lib/operations/hotel-accounts';
 import { EMPTY_RESERVATION_OPERATIONS, type Counterparty, type PaymentRecord } from '@/lib/operations/types';
 import type { BusinessReservation } from '@/lib/operations/calculations';
 import ReferralReservationsTable, { type ReferralTableRow } from '@/components/admin/ReferralReservationsTable';
@@ -25,7 +26,7 @@ function fixtureData(): ReportData {
   const now = new Date();
   const base = { taxId: '', active: true, email: 'contacto@example.test', phone: '+54 000 000 0000', contact: 'Contacto de prueba', address: 'Dirección de prueba', notes: '', commissions: { cash: { type: 'percent' as const, value: 10, currency: 'ARS' as const }, bank: { type: 'percent' as const, value: 12, currency: 'ARS' as const } } };
   const counterparties: Counterparty[] = [
-    { ...base, id: 'fixture-h1', kind: 'hotel', name: 'Hotel Lago Austral' },
+    { ...base, id: 'fixture-h1', kind: 'hotel', name: 'Hotel Lago Austral', paymentAlias: 'lago.austral' },
     { ...base, id: 'fixture-h2', kind: 'hotel', name: 'Patagonia Suites' },
     { ...base, id: 'fixture-h3', kind: 'hotel', name: 'Hostería del Bosque' },
     { ...base, id: 'fixture-h4', kind: 'hotel', name: 'Estancia del Sur', active: false },
@@ -71,6 +72,11 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
         note: 'Movimiento cargado con fecha anterior', receiptUrl: '',
         occurredAt: `${fixture.reservations[31].date}T12:00:00-03:00`, createdAt: recentCreation,
       });
+      fixture.ledger.push({
+        ...fixture.ledger[0], id: 'fixture-ledger-settled', reservationId: 'fixture-r29', amount: 3200000,
+        note: 'Pago completo', receiptUrl: '',
+      });
+      fixture.reservations[30].operations!.serviceExecuted = false;
       fixture.reservations[1].operations?.providers.push({
         providerId: 'fixture-p2', name: 'Guías de la Patagonia', rule: { type: 'per_booking', value: 10000, currency: 'ARS' },
       });
@@ -82,13 +88,26 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
   const defaults = initialDashboardFilters(); const from = new Date(); from.setMonth(from.getMonth() - 3); from.setDate(1); defaults.from = `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, '0')}-01`;
   const load = async (filters: ReportFilters): Promise<DashboardData> => ({ ...buildReport(data, filters), attention: { pendingPayments: 7, missingPickup: 3, departuresToday: 4 }, position: buildFinancialDashboard(data, filters.currency).totals, options: { packages: data.packages.map((p) => ({ id: p.id, name: String(p.titulo) })), counterparties: data.counterparties.map((p) => ({ id: p.id, name: p.name, kind: p.kind })), vendors: [{ id: 'fixture-v1', name: 'Vendedor de prueba' }], nationalities: ['Argentina', 'Brasil', 'Chile', 'España'], methods: ['cash', 'transfer'] } });
   const loadParties = async () => ({ counterparties: data.counterparties });
-  const loadFinance = async (currency: string): Promise<FinanceData> => { const dashboard = buildFinancialDashboard(data, currency); return { obligations: dashboard.obligations, balances: dashboard.balances, currencyIssues: dashboard.currencyIssues, totals: dashboard.totals, currency, baftravelLiquidation: buildBaftravelLiquidation(data, currency), reservations: data.reservations.map((r) => ({ id: r.id, name: paymentReservationLabel(r), hotelId: r.operations?.sellerHotelId ?? '' })), counterparties: data.counterparties.map((p) => ({ id: p.id, name: p.name, kind: p.kind })), ledger: sortFinanceRecordsByCreation(data.ledger.filter((e) => e.currency === currency)) }; };
-  const loadDetail = async ({ reservationId }: FinanceDetailTarget) => buildFinanceReservationDetail({
-    reservation: data.reservations.find((r) => r.id === reservationId) ?? null,
-    payments: data.payments.filter((p) => p.reservationId === reservationId),
-    ledger: data.ledger.filter((entry) => entry.reservationId === reservationId),
-    partyNames: new Map(data.counterparties.map((party) => [party.id, party.name])),
-  });
+  const loadFinance = async (currency: string): Promise<FinanceData> => {
+    const dashboard = buildFinancialDashboard(data, currency);
+    const reservations = data.reservations.map(({ id, reservationCode, date, packageTitle, experienceTitle, customerName, currency, operations }) => ({
+      id, reservationCode, date, packageTitle, experienceTitle, customerName, currency,
+      name: paymentReservationLabel({ reservationCode, packageTitle, experienceTitle, customerName }), hotelId: operations?.sellerHotelId ?? '',
+    }));
+    return { obligations: dashboard.obligations, balances: dashboard.balances, currencyIssues: dashboard.currencyIssues, totals: dashboard.totals, currency,
+      baftravelLiquidation: buildBaftravelLiquidation(data, currency), reservations, counterparties: data.counterparties,
+      hotelCurrencyReview: hotelReservationsWithoutCurrency(data.reservations), ledger: sortFinanceRecordsByCreation(data.ledger.filter((e) => e.currency === currency)),
+    };
+  };
+  const loadDetail = async ({ reservationId, movementId }: FinanceDetailTarget) => {
+    const id = reservationId ?? data.ledger.find((entry) => entry.id === movementId)?.reservationId;
+    return buildFinanceReservationDetail({
+      reservation: data.reservations.find((r) => r.id === id) ?? null,
+      payments: data.payments.filter((p) => p.reservationId === id),
+      ledger: data.ledger.filter((entry) => entry.reservationId === id),
+      partyNames: new Map(data.counterparties.map((party) => [party.id, party.name])),
+    });
+  };
   const pathname = screen === 'dashboard' ? '/admin' : screen === 'hotels' ? '/admin/hoteles' : screen === 'providers' ? '/admin/proveedores' : screen === 'commissions' ? '/admin/referidos' : '/admin/pagos';
   if (screen === 'datepickers') return <div className="admin-scope"><AdminWorkspace pathname="/admin" email="demo@example.test" preview><DatePickersPreview /></AdminWorkspace></div>;
   if (screen === 'uploads') return <div className="admin-scope"><AdminWorkspace pathname="/admin" email="demo@example.test" preview><UploadsPreview /></AdminWorkspace></div>;

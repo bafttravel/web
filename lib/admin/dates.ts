@@ -1,4 +1,5 @@
-export { referralDateLabel as adminDateLabel } from './referrals.ts';
+import { referralDateLabel } from './referrals.ts';
+export { referralDateLabel as adminDateLabel };
 
 export const ADMIN_TIME_ZONE = 'America/Argentina/Buenos_Aires';
 
@@ -63,6 +64,11 @@ export function adminTimeLabel(value: unknown): string {
 export function adminDateTimeLabel(value: unknown): string {
   const date = instant(value);
   return date ? `${new Intl.DateTimeFormat('es-AR', { timeZone: ADMIN_TIME_ZONE, day: '2-digit', month: '2-digit', year: 'numeric' }).format(date)} ${adminTimeLabel(date)}` : 'Sin fecha';
+}
+
+export function adminDateTimeOrDateLabel(value: unknown): string {
+  const label = adminDateTimeLabel(value);
+  return label === 'Sin fecha' ? referralDateLabel(value) : label;
 }
 
 /** Presentation boundary for report cells and export metadata, not stored values. */

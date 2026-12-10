@@ -1,0 +1,24 @@
+import type { z } from 'zod';
+import type { reservationProviderRateSchema } from './schemas';
+import type { CommissionRule, ReservationOperations, ReservationOperationsInput } from './types';
+
+export type ReservationProviderRateEdit = z.infer<typeof reservationProviderRateSchema>;
+export type ReservationOperationDraft = ReservationOperationsInput & { providerRate?: ReservationProviderRateEdit };
+
+export function sameProviderRule(saved: CommissionRule | undefined, proposed: CommissionRule) {
+  return saved?.type === proposed.type && saved.value === proposed.value && saved.currency === proposed.currency;
+}
+
+export function providerRuleLabel(rule: CommissionRule) {
+  const value = rule.value.toLocaleString('es-AR', { maximumFractionDigits: 4 });
+  if (rule.type === 'percent') return `${value}%`;
+  return `${value} ${rule.currency} ${rule.type === 'per_person' ? 'por pasajero' : 'por reserva'}`;
+}
+
+export function providerRatesRevision(operations: ReservationOperations | undefined) {
+  return JSON.stringify([
+    operations?.costsComplete === true,
+    ...(operations?.providers ?? []).map(({ providerId, rule, zeroCostConfirmed }) =>
+      [providerId, rule?.type, rule?.value, rule?.currency, zeroCostConfirmed === true]),
+  ]);
+}

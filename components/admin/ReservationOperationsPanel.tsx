@@ -2,7 +2,9 @@
 import { useId, useState } from 'react';
 import { toast } from 'sonner';
 import type { Reservation } from '@/components/landing-reserva/types';
-import type { CommissionPaymentMethod, ReservationOperationsInput } from '@/lib/operations/types';
+import type { CommissionPaymentMethod } from '@/lib/operations/types';
+import type { ReservationOperationDraft } from '@/lib/operations/reservation-provider';
+import type { ReservaPaymentEvent } from '@/lib/reservas';
 import { operationsDownload } from '@/lib/operations/client';
 import ReservationOperationsFields from './ReservationOperationsFields';
 import { Button } from '@/components/ui/button';
@@ -11,30 +13,29 @@ import { reservationWhatsAppRecipient, reservationWhatsAppUrl } from '@/lib/rese
 import { salesChannelLabel } from '@/lib/admin/sales-channels';
 import { ExternalLink, FileDown, Pencil } from 'lucide-react';
 import { SiWhatsapp } from 'react-icons/si';
-import ReservationProviderField, { useReservationProviders } from './ReservationProviderField';
+import ReservationProviderEditor from './ReservationProviderEditor';
 import { reservationOperationLabels } from '@/lib/admin/reservation-operation-labels';
-import { reservationServiceExecuted } from '@/lib/reservas/business-status';
 import type { ReservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
 
 const commissionMethodLabel = (method?: CommissionPaymentMethod | '') => method ? ({ cash: 'Pesos / efectivo', transfer: 'Transferencia / depósito', card: 'Tarjeta de crédito' } satisfies Record<CommissionPaymentMethod, string>)[method] : 'Sin definir';
 
-export default function ReservationOperationsPanel({ reservation, value, onChange, onCancel, paymentMethods, statusLink, moneyDetails, disabled = false, downloadPdf = operationsDownload }: {
+export default function ReservationOperationsPanel({ reservation, value, onChange, onCancel, payments = [], paymentMethods, statusLink, moneyDetails, disabled = false, downloadPdf = operationsDownload, getProviderToken }: {
   reservation: Reservation;
-  value: ReservationOperationsInput;
-  onChange: (value: ReservationOperationsInput) => void;
+  value: ReservationOperationDraft;
+  onChange: (value: ReservationOperationDraft) => void;
   onCancel: () => void;
+  payments?: readonly ReservaPaymentEvent[];
   paymentMethods?: readonly string[];
   statusLink?: string | null;
   moneyDetails?: ReservationMoneyDetails | null;
   disabled?: boolean;
   downloadPdf?: (path: string) => Promise<Blob>;
+  getProviderToken?: () => Promise<string>;
 }) {
   const [editing, setEditing] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const summaryHintId = useId();
-  const providerCatalog = useReservationProviders(editing ? reservation.packageId ?? reservation.experienceId : '');
   const operation = reservationOperationLabels(reservation);
-  const providerLocked = reservation.status === 'cancelled' || reservationServiceExecuted(reservation);
   const whatsappRecipient = reservationWhatsAppRecipient(reservation);
   const whatsappLabel = whatsappRecipient ? 'Abrir chat de WhatsApp' : 'Compartir por WhatsApp';
   const summaryLink = reservation.status === 'cancelled' ? null : statusLink;
@@ -88,8 +89,7 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
       <p>Proveedor: <strong>{operation.providers}</strong></p>
     </div>
      {editing && <form className="admin-sale-operations-form" onSubmit={(event) => event.preventDefault()}><fieldset disabled={disabled} className="admin-sale-operations-fieldset"><ReservationOperationsFields value={value} onChange={onChange} />
-        <ReservationProviderField catalog={providerCatalog} value={value.providerId} existing={reservation.operations?.providers ?? []}
-          onChange={(providerId) => onChange({ ...value, providerId })} disabled={disabled || providerLocked} />
+        <ReservationProviderEditor reservation={reservation} payments={payments} value={value} onChange={onChange} getToken={getProviderToken} />
       </fieldset>
       <div className="admin-sale-inline-hint">Los cambios de esta sección se aplicarán con el botón flotante de guardar.</div>
     </form>}

@@ -1,14 +1,16 @@
 import type { LedgerEntry } from '../operations/types';
+import { fractionDigitsForCents } from '../utils/currency.ts';
 
 export const paymentSections = [
-  { id: 'proveedores', label: 'Pagos a proveedores', description: 'Servicios pendientes de pago y pagos realizados.', kind: 'provider_payment', action: 'Registrar pago a proveedor' },
-  { id: 'hoteles', label: 'Pagos a hoteles', description: 'Comisiones que BAFT debe pagar a los hoteles.', kind: 'hotel_payment', action: 'Registrar pago a hotel' },
-  { id: 'cobros-hoteles', label: 'Pagos de hoteles a BAFT', description: 'Dinero de reservas que los hoteles deben entregar a BAFT.', kind: 'hotel_receipt', action: 'Registrar recepción del hotel' },
-  { id: 'balance', label: 'Balance Hoteles', description: 'Pendientes de pago y cobro entre BAFT y cada hotel.', kind: null, action: null },
-  { id: 'liquidaciones', label: 'Liquidaciones BAFT', description: 'Consultá las excursiones, sus proveedores y la recaudación por canal.', kind: null, action: null },
+  { id: 'proveedores', label: 'Pagos a proveedores', description: 'Consultá el importe por reserva y registrá pagos individuales o en lote.', kind: 'provider_payment' },
+  { id: 'cuentas-hoteles', label: 'Cuentas de hoteles', description: 'Consultá y liquidá los saldos pendientes con cada hotel.', kind: null },
+  { id: 'liquidaciones', label: 'Liquidaciones BAFT', description: 'Consultá las excursiones, sus proveedores y la recaudación por canal.', kind: null },
 ] as const;
 
 export type PaymentView = typeof paymentSections[number]['id'];
+export const legacyHotelPaymentFilters = { hoteles: 'payable', 'cobros-hoteles': 'receivable', balance: 'pending' } as const;
+type LegacyHotelPaymentView = keyof typeof legacyHotelPaymentFilters;
+export type PaymentReportView = PaymentView | LegacyHotelPaymentView;
 export type PaymentEntryKind = Extract<LedgerEntry['kind'], 'hotel_payment' | 'hotel_receipt' | 'provider_payment' | 'offset' | 'reversal'>;
 export type HotelReceiptStatus = 'receivable' | 'settled' | 'not_collected' | 'review';
 
@@ -20,21 +22,34 @@ export const paymentEntryLabels: Record<PaymentEntryKind, string> = {
   reversal: 'Anulación de movimiento',
 };
 
+export function paymentMoneyFormatter(currency: string) {
+  const options = { style: 'currency', currency } as const;
+  const whole = new Intl.NumberFormat('es-AR', { ...options, ...fractionDigitsForCents(0) });
+  const fractional = new Intl.NumberFormat('es-AR', { ...options, ...fractionDigitsForCents(1) });
+  return (amount: number) => (amount % 100 === 0 ? whole : fractional).format(amount / 100);
+}
+
 export function paymentReservationLabel(reservation: { reservationCode?: string; customerName?: string; packageTitle?: string; experienceTitle?: string }) {
   return `${reservation.reservationCode || 'Sin código'} — ${reservation.customerName ?? ''} — ${reservation.packageTitle ?? reservation.experienceTitle ?? ''}`;
 }
 
 export function parsePaymentView(value: unknown): PaymentView {
+  if (isLegacyHotelPaymentView(value)) return 'cuentas-hoteles';
   return paymentSections.some((section) => section.id === value) ? value as PaymentView : 'proveedores';
 }
 
-export function paymentKindForView(view: PaymentView) {
+export function isLegacyHotelPaymentView(value: unknown): value is LegacyHotelPaymentView {
+  return typeof value === 'string' && Object.hasOwn(legacyHotelPaymentFilters, value);
+}
+
+export function paymentKindForView(view: PaymentReportView): 'provider_payment' | 'hotel_payment' | 'hotel_receipt' | null {
+  if (view === 'hoteles') return 'hotel_payment';
+  if (view === 'cobros-hoteles') return 'hotel_receipt';
   return paymentSections.find((section) => section.id === view)?.kind ?? null;
 }
 
-export function paymentPartyKind(view: PaymentView): 'hotel' | 'provider' | null {
-  if (view === 'proveedores') return 'provider';
-  return ['hoteles', 'cobros-hoteles', 'balance', 'liquidaciones'].includes(view) ? 'hotel' : null;
+export function paymentPartyKind(view: PaymentReportView): 'hotel' | 'provider' {
+  return view === 'proveedores' ? 'provider' : 'hotel';
 }
 
 export function paymentLimit(kind: PaymentEntryKind, obligation: { payable: number; receivable: number }): number {
@@ -56,7 +71,7 @@ export function hotelReceiptExplanation(status: HotelReceiptStatus): string {
   }[status];
 }
 
-export function paymentObligationVisible(view: PaymentView, state: string, obligation: { payable: number; receivable: number; provisional: boolean; receiptStatus?: HotelReceiptStatus }): boolean {
+export function paymentObligationVisible(view: PaymentReportView, state: string, obligation: { payable: number; receivable: number; provisional: boolean; receiptStatus?: HotelReceiptStatus }): boolean {
   if (state === 'all') return true;
   if (view === 'cobros-hoteles') {
     if (state === 'review') return obligation.receiptStatus === 'review';

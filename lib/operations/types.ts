@@ -20,6 +20,7 @@ export type Counterparty = {
   id: string;
   kind: 'hotel' | 'provider';
   name: string;
+  paymentAlias?: string;
   taxId: string;
   active: boolean;
   email: string;
@@ -56,11 +57,11 @@ export type ReservationOperations = Omit<ReservationOperationsInput, 'providerId
   sellerHotelName: string;
   pickupHotelName: string;
   commissions: HotelCommissions | null;
-  providers: Array<{ providerId: string; name: string; rule: CommissionRule }>;
+  providers: Array<{ providerId: string; name: string; rule: CommissionRule; zeroCostConfirmed?: boolean }>;
   costsComplete: boolean;
   version: 1;
 };
-export type ReservationProviderOption = { id: string; name: string };
+export type ReservationProviderOption = { id: string; name: string; rule?: CommissionRule };
 export type PaymentRecord = {
   id: string;
   reservationId: string;
