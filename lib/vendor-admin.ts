@@ -72,18 +72,19 @@ export function createVendorAuthUser(auth: Auth, vendor: { email: string; name: 
   });
 }
 
-export async function sendVendorAccessEmail(auth: Auth, to: string, action: 'create' | 'reset'): Promise<boolean> {
+export async function sendAccountPasswordLink(auth: Auth, to: string, action: 'create' | 'reset', role: 'admin' | 'vendor' = 'vendor'): Promise<boolean> {
   if (!isResendConfigured() || !resend) return false;
-  const fromName = `${SITE_NAME} • Portal de Vendedores`;
+  const portal = role === 'admin' ? 'Panel Admin' : 'Portal de Vendedores';
+  const fromName = `${SITE_NAME} • ${portal}`;
   const fromEmail = getFromEmail(false);
-  const subject = action === 'create' ? `Tu acceso al Portal de Vendedores — ${SITE_NAME}`
-    : `Restablecé tu contraseña del Portal de Vendedores — ${SITE_NAME}`;
+  const subject = action === 'create' ? `Tu acceso a ${portal} — ${SITE_NAME}`
+    : `Restablecé tu contraseña de ${portal} — ${SITE_NAME}`;
   const instructions = action === 'create'
-    ? 'Creá una contraseña para entrar al Portal de Vendedores.'
-    : 'Usá este enlace para elegir una nueva contraseña del Portal de Vendedores.';
+    ? `Creá una contraseña para entrar a ${portal}.`
+    : `Usá este enlace para elegir una nueva contraseña de ${portal}.`;
   try {
     const link = await auth.generatePasswordResetLink(to, {
-      url: new URL('/vendedor/login', SITE_URL).toString(),
+      url: new URL(role === 'admin' ? '/admin/login' : '/vendedor/login', SITE_URL).toString(),
       handleCodeInApp: false,
     });
     const result = await resend.emails.send({
@@ -91,10 +92,10 @@ export async function sendVendorAccessEmail(auth: Auth, to: string, action: 'cre
       text: `${instructions}\n\n${link}\n\nEl enlace es temporal y de un solo uso. Si no lo solicitaste, podés ignorar este correo.`,
       replyTo: process.env.SUPPORT_EMAIL || fromEmail,
     });
-    if (result.error) console.error('[vendedores] No se pudo enviar el enlace de acceso', result.error.name);
+    if (result.error) console.error('[acceso] No se pudo enviar el enlace de contraseña', result.error.name);
     return Boolean(result.data?.id && !result.error);
   } catch (err) {
-    console.error('[vendedores] No se pudo generar o enviar el enlace de acceso', (err as { code?: string })?.code);
+    console.error('[acceso] No se pudo generar o enviar el enlace de contraseña', (err as { code?: string })?.code);
     return false;
   }
 }

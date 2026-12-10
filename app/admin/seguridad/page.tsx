@@ -73,7 +73,7 @@ export default function SeguridadAdminPage() {
 
       setDni(String(data?.dni ?? normalized));
       toast.success('DNI actualizado', {
-        description: 'El flujo de recuperación del admin ya puede validar esta identidad.',
+        description: 'Ya podés usar la opción Ingresar con DNI y confirmar por correo.',
       });
     } catch (error) {
       toast.error('No pudimos guardar la configuración', {
@@ -98,7 +98,7 @@ export default function SeguridadAdminPage() {
                 <div>
                   <CardTitle>Configuración</CardTitle>
                   <CardDescription>
-                    Ajustá los datos necesarios para recuperar el acceso al panel.
+                     Configurá el DNI para el ingreso alternativo al panel.
                   </CardDescription>
                 </div>
               </div>
@@ -120,7 +120,7 @@ export default function SeguridadAdminPage() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="admin-dni">DNI de recuperación</Label>
+                     <Label htmlFor="admin-dni">DNI para iniciar sesión</Label>
                     <Input
                       id="admin-dni"
                       inputMode="numeric"
@@ -129,7 +129,7 @@ export default function SeguridadAdminPage() {
                       onChange={(event) => setDni(normalizeDni(event.target.value))}
                     />
                     <p className="text-xs text-gray-500">
-                      Ingresá el DNI que usarás para verificar tu identidad al recuperar la contraseña.
+                       Para entrar con DNI también tenés que confirmar el acceso desde tu correo.
                     </p>
                   </div>
 

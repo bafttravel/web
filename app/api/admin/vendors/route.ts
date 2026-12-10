@@ -13,7 +13,7 @@ import {
   guardAdmin,
   createVendorAuthUser,
   findVendorAuthUser,
-  sendVendorAccessEmail,
+  sendAccountPasswordLink,
 } from '@/lib/vendor-admin';
 
 export const runtime = 'nodejs';
@@ -155,7 +155,7 @@ export async function POST(request: Request) {
     let inviteSent = false;
     try {
       if (existing && existing.disabled === data.active) await auth.updateUser(user.uid, { disabled: !data.active });
-      if (data.active) inviteSent = await sendVendorAccessEmail(auth, data.email, 'create');
+      if (data.active) inviteSent = await sendAccountPasswordLink(auth, data.email, 'create');
     } catch (error) {
       console.error('[vendedores] No se pudo preparar el acceso', error);
     }

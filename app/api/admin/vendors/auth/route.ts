@@ -9,7 +9,7 @@ import {
   errorMessage,
   findVendorAuthUser,
   guardAdmin,
-  sendVendorAccessEmail,
+  sendAccountPasswordLink,
 } from '@/lib/vendor-admin';
 
 export const runtime = 'nodejs';
@@ -48,7 +48,7 @@ export async function POST(request: Request) {
       if (!vendor.active || !existing || existing.disabled) {
         return NextResponse.json({ error: 'El vendedor necesita un acceso activo para recibir el enlace.' }, { status: 409 });
       }
-      const inviteSent = await sendVendorAccessEmail(auth, email, 'reset');
+      const inviteSent = await sendAccountPasswordLink(auth, email, 'reset');
       await recordAuditEvent(db, actor, {
         module: 'users', action: 'permissions', recordId: vendorId, label: email,
         after: { action: 'Solicitud de restablecimiento de contraseña', emailSent: inviteSent },
@@ -66,7 +66,7 @@ export async function POST(request: Request) {
         before: { active: vendor.active }, after: { active: true, action: 'Alta de acceso' },
       });
       await batch.commit();
-      const inviteSent = await sendVendorAccessEmail(auth, email, 'create');
+      const inviteSent = await sendAccountPasswordLink(auth, email, 'create');
       return NextResponse.json({ ok: true, authUid: user.uid, inviteSent });
     }
 

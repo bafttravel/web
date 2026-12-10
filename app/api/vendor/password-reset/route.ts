@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { Timestamp } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { adminAuth, adminDb } from '@/lib/firebaseAdmin';
-import { adminEmails, findVendorAuthUser, sendVendorAccessEmail, VENDORS_COLLECTION } from '@/lib/vendor-admin';
+import { adminEmails, findVendorAuthUser, sendAccountPasswordLink, VENDORS_COLLECTION } from '@/lib/vendor-admin';
 
 export const runtime = 'nodejs';
 
@@ -37,7 +37,7 @@ export async function POST(request: Request) {
       tx.update(vendor.ref, { passwordResetRequestedAt: now });
       return true;
     });
-    if (reserved) await sendVendorAccessEmail(auth, email, 'reset');
+    if (reserved) await sendAccountPasswordLink(auth, email, 'reset');
   } catch (error) {
     console.error('[vendedores] No se pudo procesar la recuperación de acceso', (error as { code?: string })?.code);
   }

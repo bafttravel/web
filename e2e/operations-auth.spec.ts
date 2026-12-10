@@ -88,3 +88,45 @@ test('el portal de vendedores recupera el acceso por email', async ({ page, requ
   expect(oldRecovery.status()).toBe(400);
   expect(await oldRecovery.json()).not.toHaveProperty('challengeToken');
 });
+
+for (const { portal, role } of [{ portal: '/admin', role: 'admin' }, { portal: '/vendedor', role: 'vendor' }]) {
+  test(`el login de ${role} solicita un enlace para ingresar con DNI`, async ({ page }) => {
+    await page.route('**/api/auth/dni-login', (route) => {
+      expect(route.request().postDataJSON()).toEqual({
+        action: 'request', role, email: 'equipo@example.test', dni: '00000000',
+      });
+      return route.fulfill({ json: { ok: true } });
+    });
+    await page.goto(`${portal}/login`);
+    await page.getByRole('link', { name: 'Ingresar con DNI' }).click();
+    await page.getByRole('textbox', { name: 'Email de tu cuenta' }).fill('equipo@example.test');
+    await page.getByLabel('DNI', { exact: true }).fill('00000000');
+    await page.getByRole('button', { name: 'Enviar enlace' }).click();
+    await expect(page.getByRole('heading', { name: 'Revisá tu correo' })).toBeVisible();
+  });
+}
+
+test('el DNI por sí solo no restablece la contraseña del administrador', async ({ request }) => {
+  const start = await request.post('/api/auth/password-recovery/start', { data: { role: 'admin', dni: '00000000' } });
+  expect(start.status()).toBe(400);
+  expect(await start.json()).not.toHaveProperty('challengeToken');
+  const complete = await request.post('/api/auth/password-recovery/complete', { data: {} });
+  expect(complete.status()).toBe(410);
+});
+
+test('el enlace de DNI espera la confirmación del correo y sale de la URL', async ({ page }) => {
+  const token = `${'1'.repeat(64)}.${'2'.repeat(64)}`;
+  await page.route('**/api/auth/dni-login', (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      action: 'confirm', role: 'vendor', email: 'equipo@example.test', token,
+    });
+    return route.fulfill({ status: 400, json: { error: 'El enlace venció o ya fue usado.' } });
+  });
+  await page.goto(`/vendedor/login/dni#${token}`);
+  await expect(page.getByRole('heading', { name: 'Confirmá tu ingreso' })).toBeVisible();
+  await expect(page).toHaveURL(/\/vendedor\/login\/dni$/);
+  await expect(page.getByLabel('DNI', { exact: true })).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Email de tu cuenta' }).fill('equipo@example.test');
+  await page.getByRole('button', { name: 'Confirmar ingreso' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'El enlace venció o ya fue usado.' })).toBeVisible();
+});

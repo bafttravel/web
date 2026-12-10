@@ -58,7 +58,8 @@ Campos y controles:
 - **Email**: `type="email"`, `autoComplete="email"`, placeholder con el email administrador configurado.
 - **Contraseña**: `type="password"` o `text`, `autoComplete="current-password"`, placeholder “Ingresá tu contraseña”.
 - **Recordarme**: checkbox marcado inicialmente, controla la persistencia de Firebase.
-- **¿Olvidaste tu contraseña?**: cambia el estado de la vista a `recover-dni` sin navegar a otra URL.
+- **¿Olvidaste tu contraseña?**: muestra la solicitud de un enlace de recuperación por correo.
+- **Ingresar con DNI**: abre `/admin/login/dni` para iniciar una sesión con confirmación por correo.
 - **Iniciar sesión**: botón de ancho completo, alto `48px`, radio `16px`, texto semibold y degradado lineal de `#0F1F52` a `#0B2F7D`.
 
 El botón usa la misma sombra en todos los formularios: `0 14px 30px rgba(15,31,82,0.26)`. Cuando está cargando muestra `Loader2` animado antes del texto.
@@ -70,7 +71,7 @@ También se muestra el aviso “Bloq Mayús activado.” debajo del campo de con
 La ruta es una sola página cliente y cambia el contenido de la carcasa mediante `view`:
 
 ```ts
-type ViewState = 'login' | 'recover-dni' | 'recover-reset' | 'recover-success';
+type ViewState = 'login' | 'recover' | 'recover-success';
 ```
 
 ### 1. Login
@@ -80,34 +81,13 @@ type ViewState = 'login' | 'recover-dni' | 'recover-reset' | 'recover-success';
 - subtítulo: “Accedé a tu cuenta para continuar con la gestión interna de BAFT.”;
 - sin enlace de regreso.
 
-### 2. Validación de identidad
+### 2. Recuperar contraseña
 
-- icono: `ShieldCheck`;
-- título: “Recuperar contraseña”;
-- subtítulo: “Ingresá tu DNI para validar tu identidad y continuar con el cambio de contraseña.”;
-- enlace superior “Volver al login” con icono `ArrowLeft`;
-- campo DNI con icono `IdCard`;
-- botón “Validar identidad”.
+Se solicita el correo de la cuenta y se envía un enlace de Firebase para elegir una contraseña nueva. La pantalla **Revisá tu correo** confirma que se recibió la solicitud.
 
-El DNI se normaliza eliminando todo carácter que no sea numérico. Se exige una longitud mínima de 7 dígitos antes de enviar la solicitud.
+### 3. Ingresar con DNI
 
-### 3. Nueva contraseña
-
-- icono: `KeyRound`;
-- título: “Nueva contraseña”;
-- subtítulo: “Definí una nueva clave segura. El acceso de recuperación es temporal y de un solo uso.”;
-- dos campos de contraseña con controles de visibilidad;
-- bloque informativo con fondo `#F8FAFD`, borde `#E1E7F2` y radio `16px`;
-- botón “Guardar nueva contraseña”.
-
-Las reglas visibles y validaciones son: mínimo 8 caracteres, una mayúscula, una minúscula, un número y un símbolo.
-
-### 4. Recuperación completada
-
-- icono: `Check` en tono verde;
-- título: “Contraseña actualizada”;
-- mensaje en bloque verde claro (`#ECFDF5`), con borde verde;
-- botón “Volver al inicio de sesión”.
+El formulario compartido por Admin y Vendedores solicita el correo y el DNI de la cuenta. Si coinciden, envía un enlace de un solo uso que vence en 10 minutos. La página de confirmación vuelve a pedir el correo antes de abrir la sesión.
 
 ## Flujo de autenticación
 
@@ -123,21 +103,14 @@ La opción “Recordarme” selecciona `browserLocalPersistence`; si se desmarca
 
 ## Recuperación de contraseña
 
-La recuperación ocurre en dos requests internos:
+La recuperación solicita un enlace de Firebase por correo:
 
 ```text
 POST /api/auth/password-recovery/start
-{ role: 'admin', dni: normalizedDni }
+{ role: 'admin', email }
 ```
 
-Si la identidad es válida, el servidor devuelve un `challengeToken` temporal y la interfaz pasa a `recover-reset`.
-
-```text
-POST /api/auth/password-recovery/complete
-{ challengeToken, newPassword }
-```
-
-El token es de un solo uso y tiene una vigencia de 10 minutos. El cliente también valida que ambas contraseñas coincidan y que cumplan las reglas de seguridad antes de enviar el segundo request.
+Firebase valida el enlace y aplica las reglas de contraseña configuradas en el proyecto.
 
 ## Paleta para replicar
 

@@ -1,192 +1,45 @@
 import { NextResponse } from 'next/server';
+import { Timestamp } from 'firebase-admin/firestore';
 import { z } from 'zod';
-import {
-  Timestamp,
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  limit as firestoreLimit,
-  query,
-  setDoc,
-  where,
-} from 'firebase/firestore';
-import { db } from '@/lib/firebase';
-import { ADMIN_EMAIL } from '@/lib/constants';
-import { adminDb } from '@/lib/firebaseAdmin';
-import {
-  PASSWORD_RECOVERY_COLLECTION,
-  PASSWORD_RECOVERY_TTL_MINUTES,
-  buildPasswordRecoveryChallenge,
-  normalizeDni,
-} from '@/lib/auth/password-recovery';
-import { generatePasswordRecoveryToken } from '@/lib/auth/password-recovery.server';
+import { ADMIN_EMAIL, SITE_URL } from '@/lib/constants';
+import { adminAuth, adminDb } from '@/lib/firebaseAdmin';
+import { adminEmails, findVendorAuthUser, sendAccountPasswordLink } from '@/lib/vendor-admin';
 
 export const runtime = 'nodejs';
 
-const schema = z.object({
-  role: z.literal('admin'),
-  dni: z.string().min(7).max(16),
-});
-
-type RecoveryProfile = {
-  role: 'admin';
-  referenceCollection: string;
-  referenceId: string;
-  email: string;
-  authUid: string;
-};
-
-function sameOrigin(request: Request): boolean {
-  const origin = request.headers.get('origin');
-  if (!origin) return true;
-  try {
-    const originUrl = new URL(origin);
-    const requestUrl = new URL(request.url);
-
-    const allowedOrigins = new Set<string>();
-    allowedOrigins.add(requestUrl.origin);
-
-    const site = process.env.NEXT_PUBLIC_SITE_URL;
-    if (site) {
-      try {
-        allowedOrigins.add(new URL(site).origin);
-      } catch {}
-    }
-
-    if (allowedOrigins.has(originUrl.origin)) return true;
-
-    if (process.env.NODE_ENV !== 'production') {
-      const localHosts = new Set(['localhost', '127.0.0.1', '::1']);
-      if (
-        localHosts.has(originUrl.hostname) &&
-        localHosts.has(requestUrl.hostname) &&
-        originUrl.port === requestUrl.port
-      ) {
-        return true;
-      }
-    }
-
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-async function getAdminAuthConfig(): Promise<Record<string, any> | null> {
-  try {
-    if (adminDb) {
-      const snap = await adminDb.collection('config').doc('adminAuth').get();
-      return snap.exists ? (snap.data() as any) : null;
-    }
-  } catch {}
-  try {
-    const snap = await getDoc(doc(db, 'config', 'adminAuth'));
-    return snap.exists() ? (snap.data() as any) : null;
-  } catch {
-    return null;
-  }
-}
-
-async function findByDni(collectionName: string, normalized: string) {
-  const normalizedQuery = query(
-    collection(db, collectionName),
-    where('normalizedDni', '==', normalized),
-    firestoreLimit(1)
-  );
-  const normalizedSnap = await getDocs(normalizedQuery);
-  if (!normalizedSnap.empty) return normalizedSnap.docs[0];
-
-  const rawQuery = query(collection(db, collectionName), where('dni', '==', normalized), firestoreLimit(1));
-  const rawSnap = await getDocs(rawQuery);
-  return rawSnap.docs[0] ?? null;
-}
-
-async function resolveAdminProfile(normalized: string): Promise<RecoveryProfile | null> {
-  const config = await getAdminAuthConfig();
-  if (config) {
-    const configuredDni = normalizeDni(config?.dni ?? config?.normalizedDni);
-    if (configuredDni && configuredDni === normalized) {
-      const email = String(config?.email ?? ADMIN_EMAIL ?? '').trim().toLowerCase();
-      const authUid = String(config?.authUid ?? '').trim();
-      if (!email && !authUid) return null;
-      return {
-        role: 'admin',
-        referenceCollection: 'config',
-        referenceId: 'adminAuth',
-        email,
-        authUid,
-      };
-    }
-  }
-
-  for (const collectionName of ['adminUsers', 'admins']) {
-    const snap = await findByDni(collectionName, normalized);
-    if (!snap) continue;
-    const data = snap.data() as any;
-    if (data?.active === false) return null;
-
-    const email = String(data?.email ?? ADMIN_EMAIL ?? '').trim().toLowerCase();
-    const authUid = String(data?.authUid ?? '').trim();
-    if (!email && !authUid) return null;
-
-    return {
-      role: 'admin',
-      referenceCollection: collectionName,
-      referenceId: snap.id,
-      email,
-      authUid,
-    };
-  }
-
-  return null;
-}
+const schema = z.object({ role: z.literal('admin'), email: z.string().trim().toLowerCase().email().max(254) });
 
 export async function POST(request: Request) {
-  if (!sameOrigin(request)) {
-    return NextResponse.json({ error: 'Origen no autorizado.' }, { status: 403 });
+  const headers = { 'Cache-Control': 'no-store' };
+  const origin = request.headers.get('origin');
+  if (origin && origin !== new URL(request.url).origin && origin !== new URL(SITE_URL).origin) {
+    return NextResponse.json({ error: 'Origen no autorizado.' }, { status: 403, headers });
   }
-
-  const body = await request.json().catch(() => null);
-  if (body?.role === 'vendor') {
-    return NextResponse.json({ error: 'Recuperá el acceso con tu email desde el Portal de Vendedores.' }, { status: 400 });
-  }
-  const parsed = schema.safeParse(body);
+  const parsed = schema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Ingresá un DNI válido.' }, { status: 400 });
+    return NextResponse.json({ error: 'Solicitá un enlace de recuperación con el email de tu cuenta.' }, { status: 400, headers });
   }
 
-  const normalized = normalizeDni(parsed.data.dni);
-  if (normalized.length < 7) {
-    return NextResponse.json({ error: 'Ingresá un DNI válido.' }, { status: 400 });
+  const response = NextResponse.json({ ok: true }, { headers });
+  const { email } = parsed.data;
+  const auth = adminAuth;
+  const db = adminDb;
+  if (!auth || !db || email !== ADMIN_EMAIL || !adminEmails().includes(email)) return response;
+
+  try {
+    const account = await findVendorAuthUser(auth, email);
+    if (!account || account.disabled) return response;
+    const limit = db.collection('portalDniAccess').doc('admin-password-reset');
+    const reserved = await db.runTransaction(async (tx) => {
+      const prior = (await tx.get(limit)).get('nextRequestAt');
+      const now = Date.now();
+      if (prior instanceof Timestamp && prior.toMillis() > now) return false;
+      tx.set(limit, { nextRequestAt: Timestamp.fromMillis(now + 60_000) });
+      return true;
+    });
+    if (reserved) await sendAccountPasswordLink(auth, email, 'reset', 'admin');
+  } catch (error) {
+    console.error('[acceso] No se pudo procesar la recuperación del administrador', (error as { code?: string })?.code);
   }
-
-  const profile = await resolveAdminProfile(normalized);
-
-  if (!profile) {
-    return NextResponse.json({ error: 'No pudimos validar tu identidad con ese DNI.' }, { status: 400 });
-  }
-
-  const sessionRef = doc(collection(db, PASSWORD_RECOVERY_COLLECTION));
-  const tokenData = generatePasswordRecoveryToken();
-  const now = Timestamp.now();
-  const expiresAt = Timestamp.fromDate(new Date(Date.now() + PASSWORD_RECOVERY_TTL_MINUTES * 60 * 1000));
-
-  await setDoc(sessionRef, {
-    role: profile.role,
-    referenceCollection: profile.referenceCollection,
-    referenceId: profile.referenceId,
-    email: profile.email,
-    authUid: profile.authUid,
-    normalizedDni: normalized,
-    tokenHash: tokenData.hash,
-    createdAt: now,
-    expiresAt,
-    usedAt: null,
-  });
-
-  return NextResponse.json({
-    ok: true,
-    challengeToken: buildPasswordRecoveryChallenge(sessionRef.id, tokenData.token),
-  });
+  return response;
 }

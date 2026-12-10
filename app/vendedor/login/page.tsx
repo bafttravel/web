@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { doc, updateDoc } from 'firebase/firestore';
 import { signInWithEmailAndPassword, updatePassword } from 'firebase/auth';
@@ -245,6 +246,7 @@ export default function VendorLoginPage() {
         {loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
         Iniciar sesión
       </Button>
+      <Link href="/vendedor/login/dni" className="block text-center text-sm font-medium text-[#2354E6]">Ingresar con DNI</Link>
     </form>
   );
 

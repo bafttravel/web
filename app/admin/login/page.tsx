@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { signInWithEmailAndPassword } from 'firebase/auth';
 import { operationsFetch } from '@/lib/operations/client';
@@ -9,10 +10,8 @@ import {
   Check,
   Eye,
   EyeOff,
-  IdCard,
   KeyRound,
   Loader2,
-  LockKeyhole,
   Mail,
   ShieldCheck,
 } from 'lucide-react';
@@ -27,9 +26,8 @@ import AuthPortalShell from '@/components/auth/AuthPortalShell';
 import { SessionManager } from '@/lib/auth/sessionManager';
 import { configureAuthPersistence, validateAdminDomain } from '@/lib/auth/authConfig';
 import { ADMIN_EMAIL } from '@/lib/constants';
-import { normalizeDni, validatePasswordStrength } from '@/lib/auth/password-recovery';
 
-type ViewState = 'login' | 'recover-dni' | 'recover-reset' | 'recover-success';
+type ViewState = 'login' | 'recover' | 'recover-success';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -49,12 +47,6 @@ export default function LoginPage() {
   const [lastAttemptTime, setLastAttemptTime] = useState(0);
 
   const [view, setView] = useState<ViewState>('login');
-  const [dni, setDni] = useState('');
-  const [challengeToken, setChallengeToken] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showNewPassword, setShowNewPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [recoveryLoading, setRecoveryLoading] = useState(false);
 
   useEffect(() => {
@@ -103,16 +95,7 @@ export default function LoginPage() {
   }, [blockTimeRemaining, email, isBlocked, sessionManager]);
 
   const canInteract = domainAllowed && !isBlocked && !loading;
-  const passwordHint = useMemo(() => validatePasswordStrength(newPassword), [newPassword]);
-
-  const resetRecoveryState = () => {
-    setDni('');
-    setChallengeToken('');
-    setNewPassword('');
-    setConfirmPassword('');
-    setRecoveryLoading(false);
-    setView('login');
-  };
+  const backToLogin = () => setView('login');
 
   const handleLogin = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -199,78 +182,19 @@ export default function LoginPage() {
 
   const handleStartRecovery = async (event: React.FormEvent) => {
     event.preventDefault();
-    const normalized = normalizeDni(dni);
-    if (normalized.length < 7) {
-      toast.error('Ingresá un DNI válido.');
-      return;
-    }
-
+    if (!domainAllowed) return;
     setRecoveryLoading(true);
     try {
       const response = await fetch('/api/auth/password-recovery/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role: 'admin', dni: normalized }),
+        body: JSON.stringify({ role: 'admin', email: email.trim() }),
       });
       const data = await response.json().catch(() => null);
-      if (!response.ok || !data?.challengeToken) {
-        throw new Error(data?.error || 'No pudimos validar tu identidad.');
-      }
-
-      setChallengeToken(String(data.challengeToken));
-      setView('recover-reset');
-      toast.success('Identidad validada', {
-        description: 'Ahora podés definir una nueva contraseña.',
-      });
-    } catch (error) {
-      toast.error('No pudimos continuar', {
-        description: error instanceof Error ? error.message : 'Probá nuevamente.',
-      });
-    } finally {
-      setRecoveryLoading(false);
-    }
-  };
-
-  const handleCompleteRecovery = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!challengeToken) {
-      toast.error('La sesión de recuperación ya no es válida.');
-      setView('recover-dni');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      toast.error('Las contraseñas no coinciden.');
-      return;
-    }
-    if (passwordHint) {
-      toast.error(passwordHint);
-      return;
-    }
-
-    setRecoveryLoading(true);
-    try {
-      const response = await fetch('/api/auth/password-recovery/complete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          challengeToken,
-          newPassword,
-        }),
-      });
-      const data = await response.json().catch(() => null);
-      if (!response.ok) {
-        throw new Error(data?.error || 'No pudimos cambiar tu contraseña.');
-      }
-
+      if (!response.ok || !data?.ok) throw new Error(data?.error || 'No se pudo solicitar el enlace.');
       setView('recover-success');
-      setChallengeToken('');
-      setNewPassword('');
-      setConfirmPassword('');
-      toast.success('Contraseña actualizada', {
-        description: 'Ya podés ingresar con tu nueva clave.',
-      });
     } catch (error) {
-      toast.error('No pudimos actualizar la contraseña', {
+      toast.error('No se pudo solicitar el enlace', {
         description: error instanceof Error ? error.message : 'Probá nuevamente.',
       });
     } finally {
@@ -357,7 +281,7 @@ export default function LoginPage() {
 
         <button
           type="button"
-          onClick={() => setView('recover-dni')}
+          onClick={() => { setPassword(''); setView('recover'); }}
           className="font-medium text-[#2354E6] transition hover:text-[#1639A8]"
         >
           ¿Olvidaste tu contraseña?
@@ -372,23 +296,26 @@ export default function LoginPage() {
         {loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
         Iniciar sesión
       </Button>
+      <Link href="/admin/login/dni" className="block text-center text-sm font-medium text-[#2354E6]">Ingresar con DNI</Link>
     </form>
   );
 
-  const renderRecoverDni = () => (
+  const renderRecovery = () => (
     <form onSubmit={handleStartRecovery} className="space-y-5">
       <div className="space-y-2">
-        <Label htmlFor="dni" className="text-sm font-semibold text-[#24335B]">
-          DNI
+        <Label htmlFor="recovery-email" className="text-sm font-semibold text-[#24335B]">
+          Email de tu cuenta
         </Label>
         <div className="relative">
-          <IdCard className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7F8AA5]" />
+          <Mail className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7F8AA5]" />
           <Input
-            id="dni"
-            inputMode="numeric"
-            value={dni}
-            onChange={(event) => setDni(normalizeDni(event.target.value))}
-            placeholder="Ingresá tu número de DNI"
+            id="recovery-email"
+            type="email"
+            autoComplete="email"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            placeholder="Ingresá el email administrador"
+            required
             disabled={recoveryLoading || !domainAllowed}
             className="h-12 rounded-2xl border-[#D6DEEC] bg-white px-11 text-[15px] shadow-none"
           />
@@ -401,79 +328,7 @@ export default function LoginPage() {
         className="h-12 w-full rounded-2xl bg-[linear-gradient(135deg,#0F1F52_0%,#0B2F7D_100%)] text-sm font-semibold text-white shadow-[0_14px_30px_rgba(15,31,82,0.26)] transition hover:opacity-95"
       >
         {recoveryLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-        Validar identidad
-      </Button>
-    </form>
-  );
-
-  const renderRecoverReset = () => (
-    <form onSubmit={handleCompleteRecovery} className="space-y-5">
-      <div className="space-y-2">
-        <Label htmlFor="newPassword" className="text-sm font-semibold text-[#24335B]">
-          Nueva contraseña
-        </Label>
-        <div className="relative">
-          <KeyRound className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7F8AA5]" />
-          <Input
-            id="newPassword"
-            type={showNewPassword ? 'text' : 'password'}
-            value={newPassword}
-            onChange={(event) => setNewPassword(event.target.value)}
-            placeholder="Creá una contraseña segura"
-            disabled={recoveryLoading}
-            className="h-12 rounded-2xl border-[#D6DEEC] bg-white px-11 pr-11 text-[15px] shadow-none"
-          />
-          <button
-            type="button"
-            onClick={() => setShowNewPassword((value) => !value)}
-            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-xl p-2 text-[#7F8AA5] transition hover:bg-[#F2F5FB] hover:text-[#223460]"
-          >
-            {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-          </button>
-        </div>
-      </div>
-
-      <div className="space-y-2">
-        <Label htmlFor="confirmPassword" className="text-sm font-semibold text-[#24335B]">
-          Confirmar contraseña
-        </Label>
-        <div className="relative">
-          <LockKeyhole className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7F8AA5]" />
-          <Input
-            id="confirmPassword"
-            type={showConfirmPassword ? 'text' : 'password'}
-            value={confirmPassword}
-            onChange={(event) => setConfirmPassword(event.target.value)}
-            placeholder="Repetí la nueva contraseña"
-            disabled={recoveryLoading}
-            className="h-12 rounded-2xl border-[#D6DEEC] bg-white px-11 pr-11 text-[15px] shadow-none"
-          />
-          <button
-            type="button"
-            onClick={() => setShowConfirmPassword((value) => !value)}
-            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-xl p-2 text-[#7F8AA5] transition hover:bg-[#F2F5FB] hover:text-[#223460]"
-          >
-            {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-          </button>
-        </div>
-      </div>
-
-      <div className="rounded-2xl border border-[#E1E7F2] bg-[#F8FAFD] px-4 py-3 text-xs leading-5 text-[#5E6B88]">
-        <p className="font-semibold text-[#24335B]">Tu nueva contraseña debe incluir:</p>
-        <ul className="mt-1 space-y-1">
-          <li>8 caracteres o más</li>
-          <li>Mayúscula, minúscula, número y símbolo</li>
-          {newPassword ? <li>{passwordHint ?? 'La estructura es válida.'}</li> : null}
-        </ul>
-      </div>
-
-      <Button
-        type="submit"
-        disabled={recoveryLoading}
-        className="h-12 w-full rounded-2xl bg-[linear-gradient(135deg,#0F1F52_0%,#0B2F7D_100%)] text-sm font-semibold text-white shadow-[0_14px_30px_rgba(15,31,82,0.26)] transition hover:opacity-95"
-      >
-        {recoveryLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-        Guardar nueva contraseña
+        Solicitar enlace
       </Button>
     </form>
   );
@@ -481,11 +336,11 @@ export default function LoginPage() {
   const renderRecoverSuccess = () => (
     <div className="space-y-5">
       <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-4 text-sm text-emerald-900">
-        Tu contraseña fue actualizada correctamente. Ya podés volver al panel e ingresar con la nueva clave.
+        Si el email corresponde a una cuenta administradora, vas a recibir un enlace para elegir otra contraseña.
       </div>
       <Button
         type="button"
-        onClick={resetRecoveryState}
+        onClick={backToLogin}
         className="h-12 w-full rounded-2xl bg-[linear-gradient(135deg,#0F1F52_0%,#0B2F7D_100%)] text-sm font-semibold text-white shadow-[0_14px_30px_rgba(15,31,82,0.26)] transition hover:opacity-95"
       >
         Volver al inicio de sesión
@@ -493,32 +348,17 @@ export default function LoginPage() {
     </div>
   );
 
-  if (view === 'recover-dni') {
+  if (view === 'recover') {
     return (
       <AuthPortalShell
         roleLabel="Panel Admin"
         title="Recuperar contraseña"
-        subtitle="Ingresá tu DNI para validar tu identidad y continuar con el cambio de contraseña."
+        subtitle="Ingresá el email que usás para entrar al panel."
         icon={<ShieldCheck className="h-9 w-9" />}
         backLabel="Volver al login"
-        onBack={resetRecoveryState}
+        onBack={recoveryLoading ? undefined : backToLogin}
       >
-        {renderRecoverDni()}
-      </AuthPortalShell>
-    );
-  }
-
-  if (view === 'recover-reset') {
-    return (
-      <AuthPortalShell
-        roleLabel="Panel Admin"
-        title="Nueva contraseña"
-        subtitle="Definí una nueva clave segura. El acceso de recuperación es temporal y de un solo uso."
-        icon={<KeyRound className="h-9 w-9" />}
-        backLabel="Volver al login"
-        onBack={resetRecoveryState}
-      >
-        {renderRecoverReset()}
+        {renderRecovery()}
       </AuthPortalShell>
     );
   }
@@ -527,8 +367,8 @@ export default function LoginPage() {
     return (
       <AuthPortalShell
         roleLabel="Panel Admin"
-        title="Contraseña actualizada"
-        subtitle="El proceso finalizó correctamente y tu cuenta ya quedó protegida con la nueva contraseña."
+        title="Revisá tu correo"
+        subtitle="El enlace de recuperación es temporal y de un solo uso."
         icon={<Check className="h-9 w-9" />}
         status="success"
       >
