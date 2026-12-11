@@ -87,16 +87,16 @@ Se solicita el correo de la cuenta y se envía un enlace de Firebase para elegir
 ## Flujo de autenticación
 
 1. Al montar la página se valida el dominio actual mediante `validateAdminDomain()`.
-2. Una sesión de Firebase activa muestra el selector de paneles según los roles confirmados por `/api/auth/access`.
+2. Una sesión de Firebase activa consulta sus roles en `/api/auth/access`.
 3. Al enviar el login se bloquea el formulario, se configura la persistencia y se llama a `signInWithEmailAndPassword`.
-4. Si el acceso es correcto, se limpian los intentos previos y se abre el selector. Incluso cuando hay un solo panel habilitado, se ingresa al hacer clic.
+4. Si el acceso es correcto, se limpian los intentos previos y se entra a **Administración** si la cuenta tiene ese permiso, o al **Portal de Vendedores** si tiene solo ese rol. La cuenta reservada para Superadministrador completa la verificación de correo si todavía está pendiente.
 5. Si falla, se muestra un toast contextual según el código de Firebase.
 6. Cinco fallos dentro de una ventana de 15 minutos bloquean temporalmente el email durante 15 minutos. El contador se actualiza cada segundo en la interfaz.
 7. Entre intentos se exige una espera mínima de 3 segundos.
 
 La opción “Recordarme” selecciona `browserLocalPersistence`; si se desmarca, se usa `browserSessionPersistence`. Además se guarda una sesión propia con email, UID, dispositivo, fecha de login, última actividad y preferencia de persistencia.
 
-`/vendedor/login` redirige al formulario común en `/admin/login`. Si un vendedor ya tenía marcada una contraseña temporal, el formulario común solicita el cambio antes de llevarlo al portal.
+`/vendedor/login` redirige al formulario común en `/admin/login`. Una cuenta con ambos permisos puede abrir el **Portal de vendedores** desde la barra superior de Administración y usar **Volver a Administración** desde Vendedores, con la misma sesión. Si el vendedor todavía usa una contraseña temporal, el portal le pide cambiarla antes de mostrar sus datos.
 
 ## Recuperación de contraseña
 

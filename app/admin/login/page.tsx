@@ -1,9 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { sendEmailVerification, signInWithEmailAndPassword, type User } from 'firebase/auth';
+import { sendEmailVerification, signInWithEmailAndPassword } from 'firebase/auth';
 import { operationsFetch } from '@/lib/operations/client';
 import {
   AlertTriangle,
@@ -23,7 +22,6 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import AuthPortalShell from '@/components/auth/AuthPortalShell';
-import VendorPasswordChange from '@/components/auth/VendorPasswordChange';
 import { SessionManager } from '@/lib/auth/sessionManager';
 import { configureAuthPersistence, validateAdminDomain } from '@/lib/auth/authConfig';
 import { VendorApiError } from '@/lib/vendor-client';
@@ -52,11 +50,14 @@ export default function LoginPage() {
 
   const [view, setView] = useState<ViewState>('login');
   const [recoveryLoading, setRecoveryLoading] = useState(false);
-  const [passwordChange, setPasswordChange] = useState<{ user: User; vendorId: string } | null>(null);
   const [access, setAccess] = useState<AccountAccess | null>(null);
   const [accessError, setAccessError] = useState('');
   const [reloadAccess, setReloadAccess] = useState(0);
   const [sendingVerification, setSendingVerification] = useState(false);
+  const current = user && access?.uid === user.uid ? access : null;
+  const destination = current && !current.needsSuperAdminVerification
+    ? current.admin && domainAllowed ? '/admin' : current.vendor ? '/vendedor' : null
+    : null;
 
   useEffect(() => {
     if (!user || loading || view !== 'login' || access?.uid === user.uid) return;
@@ -66,6 +67,10 @@ export default function LoginPage() {
       .catch((error) => { if (!cancelled) setAccessError(error instanceof Error ? error.message : 'No se pudieron consultar tus accesos.'); });
     return () => { cancelled = true; };
   }, [user, loading, view, access?.uid, reloadAccess]);
+
+  useEffect(() => {
+    if (!loading && view === 'login' && destination) router.replace(destination);
+  }, [destination, loading, router, view]);
 
   useEffect(() => {
     const allowed = validateAdminDomain();
@@ -368,19 +373,9 @@ export default function LoginPage() {
     </div>
   );
 
-  if (passwordChange) {
-    return <VendorPasswordChange
-      user={passwordChange.user}
-      vendorId={passwordChange.vendorId}
-      onComplete={() => { toast.success('Contraseña actualizada'); router.replace('/vendedor'); }}
-      onCancel={async () => setPasswordChange(null)}
-    />;
-  }
-
   if (user && view === 'login') {
-    const current = access?.uid === user.uid ? access : null;
     return <AuthPortalShell
-      roleLabel="BAFT" title="Elegí un panel"
+      roleLabel="BAFT" title={current?.needsSuperAdminVerification ? 'Verificá tu correo' : 'Acceso a BAFT'}
       subtitle={user.email || 'Accesos de tu cuenta'}
       icon={<ShieldCheck className="h-9 w-9" />}
     >
@@ -403,12 +398,8 @@ export default function LoginPage() {
             setReloadAccess((value) => value + 1);
           }}>Ya verifiqué mi correo</Button>
         </div>}
-        {current?.superAdmin && <p className="text-sm font-semibold text-[#24335B]">Superadministrador</p>}
-        {current?.admin && domainAllowed && <Button asChild className="w-full"><Link href="/admin">Administración</Link></Button>}
-        {current?.vendor && (current.passwordChangeVendorId
-          ? <Button type="button" variant="outline" className="w-full"
-            onClick={() => setPasswordChange({ user, vendorId: current.passwordChangeVendorId! })}>Vendedores</Button>
-          : <Button asChild variant="outline" className="w-full"><Link href="/vendedor">Vendedores</Link></Button>)}
+        {destination && <p role="status">Abriendo {destination === '/admin' ? 'Administración' : 'el Portal de Vendedores'}…</p>}
+        {current?.admin && !domainAllowed && !current.vendor && <p role="alert">Este dominio no está autorizado para Administración.</p>}
         {current && !current.admin && !current.vendor && !current.needsSuperAdminVerification &&
           <p>Tu cuenta todavía no tiene un rol asignado. Contactá a un administrador.</p>}
         <Button type="button" variant="ghost" className="w-full" onClick={() => {

@@ -112,7 +112,7 @@ test('el ingreso con DNI queda retirado y sus enlaces viejos llevan al login com
   }
 });
 
-test('la cuenta superadministradora verifica su correo y el login espera la elección del panel', async ({ page }) => {
+test('la cuenta superadministradora entra a Administración después de verificar su correo', async ({ page }) => {
   const uid = 'superadministrador-de-prueba';
   const email = 'tucsdigital@gmail.com';
   const now = Math.floor(Date.now() / 1000);
@@ -142,36 +142,38 @@ test('la cuenta superadministradora verifica su correo y el login espera la elec
   await page.route('**/api/auth/access', (route) => route.fulfill({
     json: { uid, admin: verified, vendor: false, superAdmin: verified, needsSuperAdminVerification: !verified, passwordChangeVendorId: null },
   }));
+  await page.route('**/api/admin/reportes?*', (route) => route.fulfill({ status: 503, json: { error: 'Sin datos de prueba' } }));
   await page.goto('/admin/login');
   await page.getByRole('textbox', { name: 'Email' }).fill(email);
   await page.getByLabel('Contraseña', { exact: true }).fill('Clave-de-prueba-123!');
   await page.getByRole('button', { name: 'Iniciar sesión' }).click();
   await page.getByRole('button', { name: 'Enviar enlace de verificación' }).click();
   await expect(page.getByText('Enlace de verificación enviado')).toBeVisible();
-  const adminPanel = page.getByRole('link', { name: 'Administración', exact: true });
-  await expect(adminPanel).toHaveCount(0);
+  await expect(page).toHaveURL(/\/admin\/login$/);
 
   verified = true;
   const refreshedToken = page.waitForResponse('https://securetoken.googleapis.com/**');
   await page.getByRole('button', { name: 'Ya verifiqué mi correo' }).click();
   expect((await refreshedToken).ok()).toBe(true);
-  await expect(page.getByText('Superadministrador', { exact: true })).toBeVisible();
-  await expect(adminPanel).toHaveAttribute('href', '/admin');
-  await expect(page.getByRole('link', { name: 'Vendedores', exact: true })).toHaveCount(0);
-  await expect(page).toHaveURL(/\/admin\/login$/);
+  await expect(page).toHaveURL(/\/admin$/, { timeout: 15_000 });
+  await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Ir al portal de vendedores' })).toHaveCount(0);
 });
 
 for (const admin of [false, true]) {
-test(`el login espera que la cuenta ${admin ? 'con ambos roles' : 'vendedora'} elija un panel`, async ({ page }) => {
+test(admin ? 'la cuenta con ambos roles entra a Administración y cambia de portal en un clic' : 'la cuenta vendedora entra directo a su portal', async ({ page }) => {
   const email = 'vendedor@example.test';
   const password = 'Clave-de-prueba-123!';
   const uid = 'vendedor-de-prueba';
   const now = Math.floor(Date.now() / 1000);
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
   const fixtureToken = `${encode({ typ: 'JWT' })}.${encode({ sub: uid, auth_time: now, iat: now, exp: now + 3600, ...(admin ? { baftAdmin: true } : {}) })}.fixture`;
+  let signIns = 0;
+  let mustChangePassword = false;
   await page.route('https://identitytoolkit.googleapis.com/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('accounts:signInWithPassword')) {
+      signIns++;
       expect(route.request().postDataJSON()).toMatchObject({ email, password });
       return route.fulfill({ json: { localId: uid, idToken: fixtureToken, refreshToken: 'fixture', expiresIn: '3600' } });
     }
@@ -181,11 +183,12 @@ test(`el login espera que la cuenta ${admin ? 'con ambos roles' : 'vendedora'} e
     return route.abort();
   });
   await page.route('**/api/auth/access', (route) => route.fulfill({
-    json: { uid, admin, vendor: true, superAdmin: false, needsSuperAdminVerification: false, passwordChangeVendorId: null },
+    json: { uid, admin, vendor: true, superAdmin: false, needsSuperAdminVerification: false, passwordChangeVendorId: mustChangePassword ? 'vendedor-demo' : null },
   }));
   await page.route('**/api/admin/auditoria/sesion', (route) => route.fulfill({ json: { ok: true } }));
+  await page.route('**/api/admin/reportes?*', (route) => route.fulfill({ status: 503, json: { error: 'Sin datos de prueba' } }));
   await page.route('**/api/vendor/me', (route) => route.fulfill({
-    json: { vendor: { id: 'vendedor-demo', name: 'Vendedor Prueba', email, mustChangePassword: false, defaultCommission: null, allowedPackages: null } },
+    json: { vendor: { id: 'vendedor-demo', name: 'Vendedor Prueba', email, mustChangePassword, defaultCommission: null, allowedPackages: null } },
   }));
   await page.route('**/api/vendor/dashboard', (route) => route.fulfill({
     json: { totals: { reservations: 0, manual: 0, online: 0 }, links: { active: 0, total: 0 }, byStatus: {}, byCurrency: {}, topLinks: [], recent: [] },
@@ -194,14 +197,22 @@ test(`el login espera que la cuenta ${admin ? 'con ambos roles' : 'vendedora'} e
   await page.getByRole('textbox', { name: 'Email' }).fill(email);
   await page.getByLabel('Contraseña', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Iniciar sesión' }).click();
-  await expect(page.getByRole('heading', { name: 'Elegí un panel' })).toBeVisible();
-  await expect(page).toHaveURL(/\/admin\/login$/);
-  await expect(page.getByRole('link', { name: 'Administración', exact: true })).toHaveCount(admin ? 1 : 0);
-  await page.getByRole('link', { name: 'Vendedores', exact: true }).click();
+
+  const vendorPortal = page.getByRole('link', { name: 'Ir al portal de vendedores' });
+  if (admin) {
+    await expect(page).toHaveURL(/\/admin$/, { timeout: 15_000 });
+    await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
+    await vendorPortal.click();
+  }
   await expect(page).toHaveURL(/\/vendedor$/, { timeout: 15_000 });
   await expect(page.getByRole('heading', { name: 'Hola, Vendedor' })).toBeVisible();
 
+  const adminPortal = page.getByRole('link', { name: 'Volver a Administración' });
   if (admin) {
+    await adminPortal.click();
+    await expect(page).toHaveURL(/\/admin$/);
+    expect(signIns).toBe(1);
+
     const seller = { uid: 'otra-cuenta', name: 'Vendedora Demo', email: 'equipo@example.test',
       disabled: false, admin: false, vendor: true, vendorId: 'ficha-demo', protectedAdmin: false, superAdmin: false };
     const owner = { uid: 'cuenta-reservada', name: 'Cuenta propietaria', email: 'propietaria@example.test',
@@ -227,6 +238,14 @@ test(`el login espera que la cuenta ${admin ? 'con ambos roles' : 'vendedora'} e
     await expect(fields.getByRole('checkbox', { name: 'Vendedor', exact: true })).toBeChecked();
     await fields.getByRole('button', { name: 'Guardar roles' }).click();
     await expect(page.getByRole('row').filter({ hasText: seller.email })).toContainText('Administrador absoluto · Vendedor');
+
+    mustChangePassword = true;
+    await vendorPortal.click();
+    await expect(page).toHaveURL(/\/vendedor$/);
+    await expect(page.getByRole('heading', { name: 'Actualizá tu contraseña' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Hola, Vendedor' })).toHaveCount(0);
+  } else {
+    await expect(adminPortal).toHaveCount(0);
   }
 });
 }

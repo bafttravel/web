@@ -4,15 +4,18 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/hooks/useAuth';
 import { Loader2 } from 'lucide-react';
+import { toast } from 'sonner';
 import { VendorApiError, vendorFetch } from '@/lib/vendor-client';
+import VendorPasswordChange from '@/components/auth/VendorPasswordChange';
 import { VendorContextProvider, type VendorProfile } from '@/components/vendor/VendorContext';
 
 export default function VendorProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { user, loading } = useAuth();
+  const { user, loading, logout } = useAuth();
   const router = useRouter();
-  const [profile, setProfile] = useState<VendorProfile | null>(null);
+  const [sessionProfile, setSessionProfile] = useState<{ uid: string; profile: VendorProfile } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(true);
+  const profile = sessionProfile?.uid === user?.uid ? sessionProfile?.profile : null;
 
   useEffect(() => {
     if (loading) return;
@@ -26,11 +29,7 @@ export default function VendorProtectedRoute({ children }: { children: React.Rea
       try {
         const data = await vendorFetch<{ vendor: VendorProfile }>(user, '/api/vendor/me');
         if (cancelled) return;
-        if (data.vendor.mustChangePassword) {
-          router.replace('/admin/login');
-          return;
-        }
-        setProfile(data.vendor);
+        setSessionProfile({ uid: user.uid, profile: data.vendor });
         setError(null);
       } catch (e) {
         if (cancelled) return;
@@ -70,6 +69,20 @@ export default function VendorProtectedRoute({ children }: { children: React.Rea
       </div>
     );
   }
-  if (!profile) return null;
+  if (!user || !profile) return null;
+  if (profile.mustChangePassword) {
+    return <VendorPasswordChange
+      user={user}
+      vendorId={profile.id}
+      onComplete={() => {
+        setSessionProfile({ uid: user.uid, profile: { ...profile, mustChangePassword: false } });
+        toast.success('Contraseña actualizada');
+      }}
+      onCancel={async () => {
+        await logout();
+        router.replace('/admin/login');
+      }}
+    />;
+  }
   return <VendorContextProvider value={profile}>{children}</VendorContextProvider>;
 }

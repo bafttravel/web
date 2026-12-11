@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { createContext, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/hooks/useAuth';
@@ -8,11 +8,13 @@ import { Loader2, Shield, AlertTriangle } from 'lucide-react';
 import { validateAdminDomain } from '@/lib/auth/authConfig';
 import { loadAccountAccess } from '@/lib/auth/access-client';
 
+export const AdminVendorAccess = createContext(false);
+
 export default function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   const router = useRouter();
   const domainValid = loading || validateAdminDomain();
-  const [decision, setDecision] = useState<{ uid: string; admin: boolean; error?: string } | null>(null);
+  const [decision, setDecision] = useState<{ uid: string; admin: boolean; vendor: boolean; error?: string } | null>(null);
   const access = decision?.uid === user?.uid ? decision : null;
 
   useEffect(() => {
@@ -23,9 +25,9 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
     }
     let cancelled = false;
     loadAccountAccess(user).then((result) => {
-      if (!cancelled) setDecision({ uid: user.uid, admin: result.admin });
+      if (!cancelled) setDecision({ uid: user.uid, admin: result.admin, vendor: result.vendor });
     }).catch((error) => {
-      if (!cancelled) setDecision({ uid: user.uid, admin: false, error: error instanceof Error ? error.message : 'No se pudo verificar el acceso.' });
+      if (!cancelled) setDecision({ uid: user.uid, admin: false, vendor: false, error: error instanceof Error ? error.message : 'No se pudo verificar el acceso.' });
     });
     return () => { cancelled = true; };
   }, [domainValid, loading, router, user]);
@@ -61,7 +63,7 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
           <p className="text-gray-600 mb-4">
             {access.error ?? 'Tu cuenta no tiene el rol Administrador absoluto.'}
           </p>
-          <Link href="/admin/login" className="font-medium underline">Ver mis accesos</Link>
+          <Link href="/admin/login" className="font-medium underline">Volver al acceso de BAFT</Link>
         </div>
       </div>
     );
@@ -87,6 +89,6 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
     return null;
   }
 
-  return <>{children}</>;
+  return <AdminVendorAccess.Provider value={access.vendor}>{children}</AdminVendorAccess.Provider>;
 }
 

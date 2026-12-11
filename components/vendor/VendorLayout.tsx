@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useRouter } from 'next/navigation';
@@ -20,6 +20,7 @@ import {
 import { cn } from '@/lib/utils';
 import { motion } from 'framer-motion';
 import { useVendor } from '@/components/vendor/VendorContext';
+import { loadAccountAccess } from '@/lib/auth/access-client';
 import { getBrandLogoSrc, isRemoteUrl, renderTemplate, siteConfig } from '@/lib/siteConfig';
 
 const navigation = [
@@ -41,9 +42,22 @@ export default function VendorLayout({ children }: { children: React.ReactNode }
   const pathname = usePathname();
   const router = useRouter();
   const { logout, user } = useAuth();
+  const [adminUid, setAdminUid] = useState<string | null>(null);
+  const canAccessAdmin = user !== null && user.uid === adminUid;
   const vendor = useVendor();
   const logoSrc = getBrandLogoSrc();
   const logoAlt = renderTemplate(siteConfig.branding.logo.altTextTemplate || '{{siteName}} Logo');
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    loadAccountAccess(user).then((access) => {
+      if (!cancelled) setAdminUid(access.admin ? access.uid : null);
+    }).catch(() => {
+      if (!cancelled) setAdminUid(null);
+    });
+    return () => { cancelled = true; };
+  }, [user]);
 
   const handleLogout = async () => {
     if (loggingOut) return;
@@ -149,9 +163,9 @@ export default function VendorLayout({ children }: { children: React.ReactNode }
                 <p className="text-xs text-gray-400 truncate">{user.email}</p>
               </div>
             )}
-            <Button asChild variant="ghost" className="w-full justify-start text-gray-200 hover:bg-white/5 hover:text-white">
-              <Link href="/admin/login">Cambiar panel</Link>
-            </Button>
+            {canAccessAdmin && <Button asChild variant="ghost" className="w-full justify-start text-gray-200 hover:bg-white/5 hover:text-white">
+              <Link href="/admin">Volver a Administración</Link>
+            </Button>}
             <Button
               variant="ghost"
               className="w-full justify-start text-gray-200 hover:bg-white/5 hover:text-white disabled:opacity-50"

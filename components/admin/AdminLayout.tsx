@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -13,8 +13,10 @@ import {
 import { useAuth } from '@/hooks/useAuth';
 import { adminNavigation, isAdminNavigationActive } from '@/lib/admin/navigation';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
 import { operationsFetch } from '@/lib/operations/client';
+import { AdminVendorAccess } from '@/components/admin/ProtectedRoute';
 
 const icons: Record<string, Icon> = {
   dashboard: SquaresFour, reservations: CalendarBlank, excursions: Compass, hotels: Buildings,
@@ -24,10 +26,10 @@ const icons: Record<string, Icon> = {
   settings: SlidersHorizontal, documentation: BookOpenText,
 };
 
-type WorkspaceProps = { children: ReactNode; pathname: string; email?: string | null; onLogout?: () => void; loggingOut?: boolean; preview?: boolean };
+type WorkspaceProps = { children: ReactNode; pathname: string; email?: string | null; onLogout?: () => void; loggingOut?: boolean; preview?: boolean; canAccessVendor?: boolean };
 
 /** Presentation is separate from authentication, allowing isolated visual tests with synthetic data. */
-export function AdminWorkspace({ children, pathname, email, onLogout, loggingOut = false, preview = false }: WorkspaceProps) {
+export function AdminWorkspace({ children, pathname, email, onLogout, loggingOut = false, preview = false, canAccessVendor = false }: WorkspaceProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -80,12 +82,25 @@ export function AdminWorkspace({ children, pathname, email, onLogout, loggingOut
         return <Link key={item.href} href={item.href} title={collapsed ? item.label : undefined} aria-label={item.label} aria-current={active ? 'page' : undefined} className="admin-nav-item" onClick={() => setMobileOpen(false)}><Glyph size={19} weight={active ? 'fill' : 'regular'} /><span>{item.label}</span>{active && <span className="admin-nav-dot" />}</Link>;
       })}</div>)}</nav>
       <div className="admin-sidebar-footer">
-        {!preview && <Link href="/admin/login" className="admin-nav-item" title="Cambiar panel" aria-label="Cambiar panel"><SquaresFour size={19} /><span>Cambiar panel</span></Link>}
         <div className="admin-account"><span className="admin-avatar">{(email?.[0] ?? 'A').toUpperCase()}</span><span className="admin-account-copy"><strong>Administrador</strong><span>{email || 'Panel de gestión'}</span></span><button className="admin-icon-button" title="Cerrar sesión" aria-label="Cerrar sesión" disabled={loggingOut || !onLogout} onClick={onLogout}>{loggingOut ? <CircleNotch size={18} className="animate-spin" /> : <SignOut size={18} />}</button></div>
       </div>
     </aside>
 
-    <div className="admin-stage" inert={mobileOpen ? true : undefined}><header className="admin-topbar"><div className="admin-topbar-leading"><button className="admin-icon-button admin-desktop-toggle" title={collapsed ? 'Expandir navegación' : 'Contraer navegación'} aria-label={collapsed ? 'Expandir navegación' : 'Contraer navegación'} aria-expanded={!collapsed} onClick={toggleCollapsed}><SidebarSimple size={20} /></button><button className="admin-icon-button admin-mobile-toggle" aria-label="Abrir menú" aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}><SidebarSimple size={20} /></button><span className="admin-topbar-divider" /><nav aria-label="Ruta actual" className="admin-breadcrumb"><Link href="/admin">Administración</Link><CaretRight size={12} /><span>{current?.label ?? 'Administración'}</span>{subpage && <><CaretRight size={12} /><span>{subpageTitle}</span></>}</nav></div><div className="admin-topbar-actions">{preview && <span className="admin-preview-label">Vista de prueba</span>}<Link href="/" target="_blank" rel="noopener noreferrer" className="admin-site-link">Ver sitio<ArrowUpRight size={15} /></Link><span className="admin-topbar-divider" /><Link href="/admin/ventas/nueva" className="admin-quick-create"><Plus size={16} /><span>Nueva reserva</span></Link></div></header>
+    <div className="admin-stage" inert={mobileOpen ? true : undefined}>
+      <header className="admin-topbar">
+        <div className="admin-topbar-leading"><button className="admin-icon-button admin-desktop-toggle" title={collapsed ? 'Expandir navegación' : 'Contraer navegación'} aria-label={collapsed ? 'Expandir navegación' : 'Contraer navegación'} aria-expanded={!collapsed} onClick={toggleCollapsed}><SidebarSimple size={20} /></button><button className="admin-icon-button admin-mobile-toggle" aria-label="Abrir menú" aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}><SidebarSimple size={20} /></button><span className="admin-topbar-divider" /><nav aria-label="Ruta actual" className="admin-breadcrumb"><Link href="/admin">Administración</Link><CaretRight size={12} /><span>{current?.label ?? 'Administración'}</span>{subpage && <><CaretRight size={12} /><span>{subpageTitle}</span></>}</nav></div>
+        <div className="admin-topbar-actions">
+          {preview && <span className="admin-preview-label">Vista de prueba</span>}
+          {canAccessVendor && <Button asChild variant="outline" size="sm">
+            <Link href="/vendedor" aria-label="Ir al portal de vendedores" title="Ir al portal de vendedores">
+              <UsersThree size={18} aria-hidden="true" /><span className="hidden sm:inline">Portal de vendedores</span>
+            </Link>
+          </Button>}
+          <Link href="/" target="_blank" rel="noopener noreferrer" className="admin-site-link">Ver sitio<ArrowUpRight size={15} /></Link>
+          <span className="admin-topbar-divider" />
+          <Link href="/admin/ventas/nueva" className="admin-quick-create"><Plus size={16} /><span>Nueva reserva</span></Link>
+        </div>
+      </header>
       <main id="admin-main" tabIndex={-1} className="admin-content">{children}</main>
       <footer className="admin-workspace-footer"><span>BAFT · Administración</span><span>Desarrollado por Tucs Digital</span></footer>
     </div>
@@ -96,6 +111,7 @@ export function AdminWorkspace({ children, pathname, email, onLogout, loggingOut
 
 export default function AdminLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname(); const router = useRouter(); const { logout, user } = useAuth();
+  const canAccessVendor = useContext(AdminVendorAccess);
   const [loggingOut, setLoggingOut] = useState(false);
   const handleLogout = async () => {
     if (loggingOut) return;
@@ -109,5 +125,5 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     } catch { toast.error('No se pudo cerrar la sesión. Intentá nuevamente.'); }
     finally { setLoggingOut(false); }
   };
-  return <AdminWorkspace pathname={pathname} email={user?.email} onLogout={() => void handleLogout()} loggingOut={loggingOut}>{children}</AdminWorkspace>;
+  return <AdminWorkspace pathname={pathname} email={user?.email} onLogout={() => void handleLogout()} loggingOut={loggingOut} canAccessVendor={canAccessVendor}>{children}</AdminWorkspace>;
 }
