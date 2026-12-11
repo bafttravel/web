@@ -66,7 +66,11 @@ function UserDirectory() {
         <tbody>{page.accounts.map((account) => <tr key={account.uid}>
           <td><strong>{account.name || account.email}</strong>{account.name && <p className="admin-cell-secondary">{account.email}</p>}</td>
           <td>{account.disabled ? 'Cuenta deshabilitada' :
-            [account.admin && 'Administrador absoluto', account.vendor && 'Vendedor'].filter(Boolean).join(' · ') || 'Sin accesos'}</td>
+            [
+              account.superAdmin ? 'Superadministrador' : account.admin && 'Administrador absoluto',
+              account.protectedAdmin && !account.superAdmin && 'Superadministrador pendiente de activación',
+              account.vendor && 'Vendedor',
+            ].filter(Boolean).join(' · ') || 'Sin accesos'}</td>
           <td><Button type="button" variant="outline" size="sm" onClick={() => setEditing(account)}>Editar roles</Button></td>
         </tr>)}</tbody>
       </table>
@@ -85,11 +89,13 @@ function UserDirectory() {
         <DialogHeader><DialogTitle>Editar roles</DialogTitle><DialogDescription>{editing?.email}</DialogDescription></DialogHeader>
         {editing && <div className="space-y-4">
           <label className="flex items-center gap-2">
-            <Checkbox checked={editing.admin} disabled={saving || editing.disabled && !editing.admin}
+            <Checkbox checked={editing.admin} disabled={saving || editing.protectedAdmin || editing.disabled && !editing.admin}
               onCheckedChange={(value) => setEditing({ ...editing, admin: value === true })} />
-            Administrador absoluto
+            {editing.superAdmin ? 'Superadministrador' : 'Administrador absoluto'}
           </label>
-          <p className="text-sm text-slate-600">Puede usar todo el panel de administración y gestionar permisos de otras cuentas.</p>
+          <p className="text-sm text-slate-600">{editing.protectedAdmin
+            ? 'Este acceso está reservado y no se modifica desde el panel.'
+            : 'Puede usar todo el panel de administración y gestionar permisos de otras cuentas.'}</p>
           <label className="flex items-center gap-2">
             <Checkbox checked={editing.vendor} disabled={saving || editing.disabled || !editing.vendorId}
               onCheckedChange={(value) => setEditing({ ...editing, vendor: value === true })} />

@@ -6,7 +6,8 @@ import type { AuditActor, AuditChange, AuditEventInput } from './audit';
 export const auditCollection = 'adminAuditEvents';
 
 export function auditActor(
-  request: Request, user: { uid?: unknown; localId?: unknown; email?: unknown }, role: AuditActor['role'] = 'admin',
+  request: Request, user: { uid?: unknown; localId?: unknown; email?: unknown; role?: AuditActor['role'] },
+  role: AuditActor['role'] = user.role ?? 'admin',
 ): AuditActor {
   const uid = user.uid ?? user.localId;
   const forwarded = process.env.VERCEL === '1' ? request.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim() : null;

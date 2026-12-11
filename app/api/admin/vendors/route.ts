@@ -6,6 +6,7 @@ import type { UpdateRequest } from 'firebase-admin/auth';
 import type { Firestore } from 'firebase-admin/firestore';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
 import { ADMIN_EMAIL } from '@/lib/constants';
+import { isReservedSuperAdmin, isSuperAdminEmail } from '@/lib/auth/access-server';
 import {
   REFERRAL_LINKS_COLLECTION,
   RESERVATIONS_COLLECTION,
@@ -162,7 +163,9 @@ export async function POST(request: Request) {
 
     let inviteSent = false;
     try {
-      if (existing?.disabled && data.active) await auth.updateUser(user.uid, { disabled: false });
+      if (existing?.disabled && data.active && !isReservedSuperAdmin(existing)) {
+        await auth.updateUser(user.uid, { disabled: false });
+      }
       if (data.active) inviteSent = await sendAccountPasswordLink(auth, data.email, 'create');
     } catch (error) {
       console.error('[vendedores] No se pudo preparar el acceso', error);
@@ -208,6 +211,9 @@ export async function PATCH(request: Request) {
     const previousEmail = String(current.email ?? '').toLowerCase();
     const emailChanged = previousEmail !== data.email;
     if (emailChanged) {
+      if (isSuperAdminEmail(previousEmail) || isSuperAdminEmail(data.email)) {
+        return fail('El correo de la cuenta Superadministradora no se modifica desde Vendedores.', 409);
+      }
       if (data.email === ADMIN_EMAIL || adminEmails().includes(data.email)) return fail('Ese email está reservado para la cuenta inicial.', 400);
       const matching = await vendorsByEmail(db, data.email).get();
       if (matching.docs.some(({ id }) => id !== data.vendorId)) return fail('Ya existe un vendedor con ese email.', 409);
@@ -216,13 +222,17 @@ export async function PATCH(request: Request) {
       const user = await findVendorAuthUser(auth, previousEmail, authUid ?? undefined);
       if (user) {
         authUid = user.uid;
+        const protectedAccount = isReservedSuperAdmin(user);
+        if (emailChanged && protectedAccount) {
+          return fail('El correo de la cuenta Superadministradora no se modifica desde Vendedores.', 409);
+        }
         const update: UpdateRequest = {};
         if (emailChanged) {
           update.email = data.email;
           update.emailVerified = false;
         }
         if (current.name !== data.name) update.displayName = data.name;
-        if (current.active !== data.active && data.active && user.disabled) update.disabled = false;
+        if (current.active !== data.active && data.active && user.disabled && !protectedAccount) update.disabled = false;
         if (Object.keys(update).length) {
           await auth.updateUser(user.uid, update);
           revert = () => auth.updateUser(user.uid, {

@@ -3,9 +3,11 @@ import type { Auth, UserRecord } from 'firebase-admin/auth';
 import type { Firestore } from 'firebase-admin/firestore';
 import { ADMIN_EMAIL } from '@/lib/constants';
 import { adminAuth, adminDb } from '@/lib/firebaseAdmin';
+import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 
 export const accessRolesCollection = 'accessRoleControl';
 export const vendorsCollection = 'vendors';
+export const SUPER_ADMIN_EMAIL = 'tucsdigital@gmail.com';
 
 export class AccessError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -21,6 +23,57 @@ export function adminMembership(db: Firestore, uid: string) {
 
 export async function isAbsoluteAdmin(db: Firestore, account: UserRecord) {
   return hasAdminClaim(account) && (await adminMembership(db, account.uid).get()).get('active') === true;
+}
+
+export function isSuperAdminEmail(email?: string) {
+  return email?.trim().toLowerCase() === SUPER_ADMIN_EMAIL;
+}
+
+export function isReservedSuperAdmin(account: Pick<UserRecord, 'email' | 'customClaims'>) {
+  return isSuperAdminEmail(account.email) || account.customClaims?.baftSuperAdmin === true;
+}
+
+function superAdminOwner(db: Firestore) {
+  return db.collection(accessRolesCollection).doc('super-admin');
+}
+
+export async function isSuperAdmin(db: Firestore, account: UserRecord, admin?: boolean) {
+  if (account.customClaims?.baftSuperAdmin !== true || !(admin ?? await isAbsoluteAdmin(db, account))) return false;
+  const owner = await superAdminOwner(db).get();
+  return owner.get('uid') === account.uid && owner.get('activated') === true;
+}
+
+async function bootstrapSuperAdmin(auth: Auth, db: Firestore, account: UserRecord, request: Request) {
+  if (account.disabled || !account.emailVerified) return account;
+  if (await isSuperAdmin(db, account)) return account;
+
+  return withRoleLock(db, async () => {
+    const current = await auth.getUser(account.uid);
+    if (current.disabled || !current.emailVerified || !isSuperAdminEmail(current.email)) return current;
+    if (await isSuperAdmin(db, current)) return current;
+    if ((await findVendorProfile(db, current))?.get('mustChangePassword') === true) return current;
+
+    // Reserve the UID before touching Auth so retries cannot bind a different account.
+    const ownerRef = superAdminOwner(db);
+    const ownerUid = await db.runTransaction(async (tx) => {
+      const owner = await tx.get(ownerRef);
+      if (owner.exists) return owner.get('uid');
+      tx.create(ownerRef, { uid: current.uid });
+      return current.uid;
+    });
+    if (ownerUid !== current.uid) return current;
+
+    await auth.setCustomUserClaims(current.uid, { ...current.customClaims, baftAdmin: true, baftSuperAdmin: true });
+    const batch = db.batch();
+    batch.set(adminMembership(db, current.uid), { uid: current.uid, active: true });
+    batch.update(ownerRef, { activated: true });
+    appendAuditEvent(db, batch, auditActor(request, current, 'system'), {
+      module: 'users', action: 'permissions', recordId: current.uid, label: SUPER_ADMIN_EMAIL,
+      before: { superadministrador: false }, after: { superadministrador: true },
+    });
+    await batch.commit();
+    return auth.getUser(current.uid);
+  });
 }
 
 export async function verifyAccount(request: Request) {
@@ -43,7 +96,10 @@ export async function verifyAccount(request: Request) {
   }
 }
 
-export async function bootstrapAdmin(auth: Auth, db: Firestore, account: UserRecord) {
+export async function bootstrapAdmin(auth: Auth, db: Firestore, account: UserRecord, request: Request) {
+  if (isSuperAdminEmail(account.email)) {
+    return bootstrapSuperAdmin(auth, db, account, request);
+  }
   if (account.disabled || account.customClaims?.baftAdmin === false ||
       account.email?.toLowerCase() !== ADMIN_EMAIL) return account;
   if ((await adminMembership(db, account.uid).get()).exists) return account;

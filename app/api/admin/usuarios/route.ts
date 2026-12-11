@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 import { guardAdmin } from '@/lib/vendor-admin';
 import {
-  AccessError, accessRolesCollection, adminMembership, findVendorProfile, hasAdminClaim, isAbsoluteAdmin, withRoleLock,
+  AccessError, accessRolesCollection, adminMembership, findVendorProfile, hasAdminClaim, isAbsoluteAdmin, isReservedSuperAdmin, isSuperAdmin, withRoleLock,
 } from '@/lib/auth/access-server';
 import type { EditableAccount } from '@/lib/auth/access';
 
@@ -20,6 +20,8 @@ async function accountRow(db: Firestore, account: UserRecord): Promise<EditableA
   return {
     uid: account.uid, name: account.displayName || vendor?.get('name') || '',
     email: account.email ?? '', disabled: account.disabled, admin,
+    superAdmin: await isSuperAdmin(db, account, admin),
+    protectedAdmin: isReservedSuperAdmin(account),
     vendor: !account.disabled && vendor?.get('active') === true, vendorId: vendor?.id ?? null,
   };
 }
@@ -83,6 +85,9 @@ export async function PATCH(request: Request) {
       const membership = adminMembership(db, target.uid);
       const [before, profile] = await Promise.all([membership.get(), findVendorProfile(db, target)]);
       const hadAdmin = target.customClaims?.baftAdmin === true && before.get('active') === true;
+      if (isReservedSuperAdmin(target) && hadAdmin !== requested.admin) {
+        throw new AccessError('El acceso administrativo de la cuenta Superadministradora se gestiona fuera del panel.', 409);
+      }
       const hadVendor = profile?.get('active') === true;
       const bindVendor = requested.vendor && profile && !profile.get('authUid');
       if ((requested.admin || requested.vendor) && target.disabled) {

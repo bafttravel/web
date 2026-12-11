@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { ADMIN_EMAIL, SITE_URL } from '@/lib/constants';
 import { adminAuth, adminDb } from '@/lib/firebaseAdmin';
 import { findVendorAuthUser, sendAccountPasswordLink } from '@/lib/vendor-admin';
-import { accessRolesCollection, findVendorProfile, isAbsoluteAdmin } from '@/lib/auth/access-server';
+import { accessRolesCollection, findVendorProfile, isAbsoluteAdmin, isReservedSuperAdmin } from '@/lib/auth/access-server';
 
 export const runtime = 'nodejs';
 
@@ -30,7 +30,7 @@ export async function POST(request: Request) {
   try {
     const account = await findVendorAuthUser(auth, email);
     if (!account || account.disabled) return response;
-    let admin = await isAbsoluteAdmin(db, account);
+    let admin = isReservedSuperAdmin(account) || await isAbsoluteAdmin(db, account);
     if (!admin && email === ADMIN_EMAIL && account.customClaims?.baftAdmin !== false) {
       const bootstrap = await db.collection(accessRolesCollection).doc('bootstrap').get();
       admin = !bootstrap.exists || bootstrap.get('uid') === account.uid;

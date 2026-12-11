@@ -14,7 +14,7 @@ export type AuditModule = keyof typeof auditModules;
 export type AuditAction = keyof typeof auditActions;
 
 export type AuditActor = {
-  uid: string | null; email: string | null; role: 'admin' | 'vendor' | 'system' | 'unknown';
+  uid: string | null; email: string | null; role: 'superAdmin' | 'admin' | 'vendor' | 'system' | 'unknown';
   ip: string | null; browser: string | null;
 };
 

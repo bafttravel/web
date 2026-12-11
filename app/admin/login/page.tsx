@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { signInWithEmailAndPassword, type User } from 'firebase/auth';
+import { sendEmailVerification, signInWithEmailAndPassword, type User } from 'firebase/auth';
 import { operationsFetch } from '@/lib/operations/client';
 import {
   AlertTriangle,
@@ -56,6 +56,7 @@ export default function LoginPage() {
   const [access, setAccess] = useState<AccountAccess | null>(null);
   const [accessError, setAccessError] = useState('');
   const [reloadAccess, setReloadAccess] = useState(0);
+  const [sendingVerification, setSendingVerification] = useState(false);
 
   useEffect(() => {
     if (!user || loading || view !== 'login' || access?.uid === user.uid) return;
@@ -388,12 +389,28 @@ export default function LoginPage() {
           ? <><p role="alert">{accessError}</p><Button type="button" variant="outline" className="w-full"
             onClick={() => { setAccessError(''); setReloadAccess((value) => value + 1); }}>Reintentar</Button></>
           : <p role="status">Consultando tus accesos…</p>)}
+        {current?.needsSuperAdminVerification && <div className="space-y-2">
+          <p>Verificá el correo de tu cuenta para activar el rol Superadministrador.</p>
+          <Button type="button" variant="outline" className="w-full" disabled={sendingVerification} onClick={() => {
+            setSendingVerification(true);
+            void sendEmailVerification(user).then(() => toast.success('Enlace de verificación enviado'))
+              .catch(() => toast.error('No se pudo enviar el enlace. Intentá más tarde.'))
+              .finally(() => setSendingVerification(false));
+          }}>Enviar enlace de verificación</Button>
+          <Button type="button" variant="ghost" className="w-full" onClick={() => {
+            setAccess(null);
+            setAccessError('');
+            setReloadAccess((value) => value + 1);
+          }}>Ya verifiqué mi correo</Button>
+        </div>}
+        {current?.superAdmin && <p className="text-sm font-semibold text-[#24335B]">Superadministrador</p>}
         {current?.admin && domainAllowed && <Button asChild className="w-full"><Link href="/admin">Administración</Link></Button>}
         {current?.vendor && (current.passwordChangeVendorId
           ? <Button type="button" variant="outline" className="w-full"
             onClick={() => setPasswordChange({ user, vendorId: current.passwordChangeVendorId! })}>Vendedores</Button>
           : <Button asChild variant="outline" className="w-full"><Link href="/vendedor">Vendedores</Link></Button>)}
-        {current && !current.admin && !current.vendor && <p>Tu cuenta todavía no tiene un rol asignado. Contactá a un administrador.</p>}
+        {current && !current.admin && !current.vendor && !current.needsSuperAdminVerification &&
+          <p>Tu cuenta todavía no tiene un rol asignado. Contactá a un administrador.</p>}
         <Button type="button" variant="ghost" className="w-full" onClick={() => {
           void getAuthInstance().signOut().then(() => {
             sessionManager.clearSession();

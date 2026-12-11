@@ -113,6 +113,8 @@ El servidor resuelve los accesos de la cuenta a partir del correo. Firebase vali
 
 En **Administración → Usuarios y roles** se asignan los accesos **Administrador absoluto** y **Vendedor** por cuenta de Firebase. El primer ingreso de la cuenta administradora existente conserva su acceso y lo vincula a su UID. La baja de la ficha de vendedor conserva la cuenta y sus otros roles.
 
+`tucsdigital@gmail.com` es la cuenta reservada para **Superadministrador**. El rol se activa al consultar los accesos después de iniciar sesión con esa cuenta de Firebase y su correo verificado, y queda vinculado a su UID. Si todavía usa una contraseña temporal de vendedor, debe cambiarla antes. La activación queda registrada en Auditoría. Los demás administradores no pueden cambiar su acceso administrativo ni su correo desde Vendedores.
+
 Para las pantallas que consultan Firestore desde el navegador, reemplazar las condiciones que autorizaban por el correo administrador por este predicado. Las API de administración verifican la cuenta y el rol actuales en el servidor. El reemplazo de las reglas debe estar aplicado antes de revocar el rol del administrador inicial.
 
 ```text

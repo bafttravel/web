@@ -25,7 +25,7 @@ export function adminEmails(): string[] {
     .filter(Boolean);
 }
 
-type GuardOk = { auth: Auth; db: Firestore; user: { email?: string; localId?: string; uid?: string } };
+type GuardOk = { auth: Auth; db: Firestore; user: Awaited<ReturnType<typeof requireAdminToken>> };
 
 /** Verifica que Firebase Admin esté configurado y que quien llama sea admin. */
 export async function guardAdmin(request: Request): Promise<GuardOk | NextResponse> {

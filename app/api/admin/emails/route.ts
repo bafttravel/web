@@ -247,7 +247,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  let actor: { email?: string; localId?: string };
+  let actor: Awaited<ReturnType<typeof requireAdminToken>>;
   try { actor = await requireAdminToken(request); } catch {
     return NextResponse.json({ error: 'Necesitás iniciar sesión como administrador.' }, { status: 401 });
   }

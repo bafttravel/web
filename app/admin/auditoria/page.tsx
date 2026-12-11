@@ -49,6 +49,7 @@ const fieldLabels: Record<string, string> = {
   customerName: 'Nombre del cliente', customerEmail: 'Email del cliente', customerPhone: 'Teléfono del cliente',
   customerDocument: 'Documento del cliente', passengerDetails: 'Datos de los pasajeros',
   selectedExtras: 'Adicionales', snapshotId: 'Identificador de la copia', nextAttemptAt: 'Próximo intento',
+  superadministrador: 'Superadministrador',
 };
 function actorName(actor: AuditEvent['actor']) {
   return actor.email ?? (actor.uid && actor.role === 'system' ? serviceNames[actor.uid] || actor.uid : actor.uid)
@@ -198,7 +199,7 @@ function AuditWorkspace() {
             <div><dt>Identificador</dt><dd className="break-all">{selection.data.recordId}</dd></div>
             <div><dt>Hora exacta (UTC)</dt><dd>{selection.data.recordedAt ?? '—'}</dd></div>
             <div><dt>Usuario</dt><dd className="break-all">{actorName(selection.data.actor)}</dd></div>
-            <div><dt>Rol</dt><dd>{{ admin: 'Administrador', vendor: 'Vendedor', system: 'Sistema', unknown: 'No registrado' }[selection.data.actor.role]}</dd></div>
+            <div><dt>Rol</dt><dd>{{ superAdmin: 'Superadministrador', admin: 'Administrador', vendor: 'Vendedor', system: 'Sistema', unknown: 'No registrado' }[selection.data.actor.role]}</dd></div>
             <div><dt>IP</dt><dd>{selection.data.actor.ip ?? 'No registrada'}</dd></div>
             <div><dt>Navegador informado</dt><dd className="break-all">{selection.data.actor.browser ?? 'No registrado'}</dd></div>
           </dl>

@@ -112,6 +112,55 @@ test('el ingreso con DNI queda retirado y sus enlaces viejos llevan al login com
   }
 });
 
+test('la cuenta superadministradora verifica su correo y el login espera la elección del panel', async ({ page }) => {
+  const uid = 'superadministrador-de-prueba';
+  const email = 'tucsdigital@gmail.com';
+  const now = Math.floor(Date.now() / 1000);
+  const token = (claims: object) => [
+    { typ: 'JWT' }, { sub: uid, auth_time: now, iat: now, exp: now + 3600, ...claims },
+  ].map((part) => Buffer.from(JSON.stringify(part)).toString('base64url')).join('.') + '.fixture';
+  const initialToken = token({});
+  const adminToken = token({ baftAdmin: true, baftSuperAdmin: true });
+  let verified = false;
+  await page.route('https://identitytoolkit.googleapis.com/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('accounts:signInWithPassword')) {
+      return route.fulfill({ json: { localId: uid, idToken: initialToken, refreshToken: 'fixture', expiresIn: '3600' } });
+    }
+    if (path.endsWith('accounts:lookup')) {
+      return route.fulfill({ json: { users: [{ localId: uid, email, emailVerified: verified }] } });
+    }
+    if (path.endsWith('accounts:sendOobCode')) {
+      expect(route.request().postDataJSON()).toMatchObject({ requestType: 'VERIFY_EMAIL', idToken: initialToken });
+      return route.fulfill({ json: { email } });
+    }
+    return route.abort();
+  });
+  await page.route('https://securetoken.googleapis.com/**', (route) => route.fulfill({
+    json: { access_token: adminToken, refresh_token: 'fixture', expires_in: '3600' },
+  }));
+  await page.route('**/api/auth/access', (route) => route.fulfill({
+    json: { uid, admin: verified, vendor: false, superAdmin: verified, needsSuperAdminVerification: !verified, passwordChangeVendorId: null },
+  }));
+  await page.goto('/admin/login');
+  await page.getByRole('textbox', { name: 'Email' }).fill(email);
+  await page.getByLabel('Contraseña', { exact: true }).fill('Clave-de-prueba-123!');
+  await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+  await page.getByRole('button', { name: 'Enviar enlace de verificación' }).click();
+  await expect(page.getByText('Enlace de verificación enviado')).toBeVisible();
+  const adminPanel = page.getByRole('link', { name: 'Administración', exact: true });
+  await expect(adminPanel).toHaveCount(0);
+
+  verified = true;
+  const refreshedToken = page.waitForResponse('https://securetoken.googleapis.com/**');
+  await page.getByRole('button', { name: 'Ya verifiqué mi correo' }).click();
+  expect((await refreshedToken).ok()).toBe(true);
+  await expect(page.getByText('Superadministrador', { exact: true })).toBeVisible();
+  await expect(adminPanel).toHaveAttribute('href', '/admin');
+  await expect(page.getByRole('link', { name: 'Vendedores', exact: true })).toHaveCount(0);
+  await expect(page).toHaveURL(/\/admin\/login$/);
+});
+
 for (const admin of [false, true]) {
 test(`el login espera que la cuenta ${admin ? 'con ambos roles' : 'vendedora'} elija un panel`, async ({ page }) => {
   const email = 'vendedor@example.test';
@@ -132,7 +181,7 @@ test(`el login espera que la cuenta ${admin ? 'con ambos roles' : 'vendedora'} e
     return route.abort();
   });
   await page.route('**/api/auth/access', (route) => route.fulfill({
-    json: { uid, admin, vendor: true, passwordChangeVendorId: null },
+    json: { uid, admin, vendor: true, superAdmin: false, needsSuperAdminVerification: false, passwordChangeVendorId: null },
   }));
   await page.route('**/api/admin/auditoria/sesion', (route) => route.fulfill({ json: { ok: true } }));
   await page.route('**/api/vendor/me', (route) => route.fulfill({
@@ -149,21 +198,31 @@ test(`el login espera que la cuenta ${admin ? 'con ambos roles' : 'vendedora'} e
   await expect(page).toHaveURL(/\/admin\/login$/);
   await expect(page.getByRole('link', { name: 'Administración', exact: true })).toHaveCount(admin ? 1 : 0);
   await page.getByRole('link', { name: 'Vendedores', exact: true }).click();
-  await expect(page).toHaveURL(/\/vendedor$/);
+  await expect(page).toHaveURL(/\/vendedor$/, { timeout: 15_000 });
   await expect(page.getByRole('heading', { name: 'Hola, Vendedor' })).toBeVisible();
 
   if (admin) {
     const seller = { uid: 'otra-cuenta', name: 'Vendedora Demo', email: 'equipo@example.test',
-      disabled: false, admin: false, vendor: true, vendorId: 'ficha-demo' };
-    await page.route('**/api/admin/usuarios?*', (route) => route.fulfill({ json: { accounts: [seller], next: null } }));
+      disabled: false, admin: false, vendor: true, vendorId: 'ficha-demo', protectedAdmin: false, superAdmin: false };
+    const owner = { uid: 'cuenta-reservada', name: 'Cuenta propietaria', email: 'propietaria@example.test',
+      disabled: false, admin: true, vendor: false, vendorId: null, protectedAdmin: true, superAdmin: true };
+    await page.route('**/api/admin/usuarios?*', (route) => route.fulfill({ json: { accounts: [owner, seller], next: null } }));
     await page.route('**/api/admin/usuarios', (route) => {
       expect(route.request().method()).toBe('PATCH');
       expect(route.request().postDataJSON()).toEqual({ uid: seller.uid, admin: true, vendor: true });
       return route.fulfill({ json: { account: { ...seller, admin: true } } });
     });
     await page.goto('/admin/usuarios');
-    await page.getByRole('button', { name: 'Editar roles' }).click();
     const fields = page.getByRole('dialog');
+    const ownerRow = page.getByRole('row').filter({ hasText: owner.email });
+    await expect(ownerRow).toContainText('Superadministrador');
+    await ownerRow.getByRole('button', { name: 'Editar roles' }).click();
+    const ownerRole = fields.getByRole('checkbox', { name: 'Superadministrador' });
+    await expect(ownerRole).toBeChecked();
+    await expect(ownerRole).toBeDisabled();
+    await page.keyboard.press('Escape');
+
+    await page.getByRole('row').filter({ hasText: seller.email }).getByRole('button', { name: 'Editar roles' }).click();
     await fields.getByRole('checkbox', { name: 'Administrador absoluto' }).click();
     await expect(fields.getByRole('checkbox', { name: 'Vendedor', exact: true })).toBeChecked();
     await fields.getByRole('button', { name: 'Guardar roles' }).click();

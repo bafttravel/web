@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { appendAuditEvent, auditActor, recordAuditEvent } from '@/lib/admin/audit-server';
 import { z } from 'zod';
 import { Timestamp } from 'firebase-admin/firestore';
+import { isReservedSuperAdmin } from '@/lib/auth/access-server';
 import {
   VENDORS_COLLECTION,
   createVendorAuthUser,
@@ -57,7 +58,7 @@ export async function POST(request: Request) {
 
     if (action === 'create') {
       const user = existing ?? await createVendorAuthUser(auth, { email, name: vendor.name });
-      if (existing?.disabled) await auth.updateUser(user.uid, { disabled: false });
+      if (existing?.disabled && !isReservedSuperAdmin(existing)) await auth.updateUser(user.uid, { disabled: false });
       const batch = db.batch();
       batch.update(ref, { authUid: user.uid, active: true, updatedAt: Timestamp.now() });
       appendAuditEvent(db, batch, actor, {
@@ -70,7 +71,7 @@ export async function POST(request: Request) {
     }
 
     const enable = action === 'enable';
-    if (enable && existing?.disabled) await auth.updateUser(existing.uid, { disabled: false });
+    if (enable && existing?.disabled && !isReservedSuperAdmin(existing)) await auth.updateUser(existing.uid, { disabled: false });
     const batch = db.batch();
     batch.update(ref, { active: enable, updatedAt: Timestamp.now() });
     appendAuditEvent(db, batch, actor, {
