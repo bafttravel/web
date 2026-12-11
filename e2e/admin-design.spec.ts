@@ -1326,6 +1326,73 @@ test('file selection works with a keyboard and independent image pickers on mobi
   await expect(page.locator('body')).not.toContainText(/Choose File|No file chosen/);
 });
 
+test('excursion hotel commissions apply to all active hotels or one hotel without changing other rates', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/e2e/admin-design?screen=excursion-hotels');
+  const search = page.getByRole('searchbox', { name: 'Buscar hotel' });
+  const hotels = page.getByRole('list', { name: 'Hoteles del directorio' });
+  const configure = page.getByRole('button', { name: 'Configurar comisión' });
+  const dialog = page.getByRole('dialog', { name: 'Configurar comisión' });
+  const method = dialog.getByRole('combobox', { name: 'Medio de pago' });
+  const condition = dialog.getByRole('combobox', { name: 'Condición de comisión' });
+  const amount = dialog.getByRole('spinbutton', { name: 'Comisión: valor' });
+  const apply = dialog.getByRole('button', { name: 'Aplicar comisión' });
+  const result = page.getByLabel('Condiciones de prueba');
+
+  await expect(configure).toBeDisabled();
+  await search.fill('hosteria bosque');
+  await search.press('Enter');
+  await expect(result).toBeEmpty();
+  await expect(hotels.getByRole('checkbox')).toHaveCount(1);
+  await expect(hotels.getByRole('checkbox', { name: 'Hostería del Bosque' })).toBeVisible();
+  await page.getByRole('button', { name: 'Seleccionar todos los hoteles activos' }).click();
+  await expect(page.getByText('3 hoteles seleccionados', { exact: true })).toBeVisible();
+  await search.clear();
+  await expect(hotels.getByRole('checkbox', { name: 'Estancia del Sur' })).not.toBeChecked();
+
+  await configure.click();
+  await method.selectOption('creditCard');
+  await expect(dialog.getByText(/Se reemplazará 1 condición existente/)).toBeVisible();
+  await condition.selectOption('custom');
+  await amount.fill('101');
+  await apply.click();
+  await expect(dialog.getByRole('alert')).toHaveText('Ingresá un porcentaje entre 0 y 100.');
+  await amount.fill('12');
+  await apply.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(hotels.getByText(/Tarjeta de crédito: 12%/)).toHaveCount(3);
+
+  await page.getByRole('button', { name: 'Limpiar selección' }).click();
+  await hotels.getByRole('checkbox', { name: 'Patagonia Suites' }).check();
+  await configure.click();
+  await method.selectOption('creditCard');
+  await expect(amount).toHaveValue('12');
+  await dialog.getByRole('combobox', { name: 'Comisión: tipo' }).selectOption('per_booking');
+  await dialog.getByRole('combobox', { name: 'Comisión: moneda' }).selectOption('USD');
+  await amount.fill('25.50');
+  await apply.click();
+  await expect(hotels.getByText(/Tarjeta de crédito: 25,5 USD por reserva/)).toHaveCount(1);
+
+  await page.getByRole('button', { name: 'Guardar excursión de prueba' }).click();
+  const saved = JSON.parse(await result.textContent() ?? '[]');
+  const percentage = (value: number) => ({ type: 'percent', value, currency: 'ARS' });
+  expect(saved).toEqual(expect.arrayContaining([
+    { hotelId: 'fixture-h1', cash: percentage(8), deposit: percentage(7), creditCard: percentage(12) },
+    { hotelId: 'fixture-h2', cash: null, deposit: null, creditCard: { type: 'per_booking', value: 25.5, currency: 'USD' } },
+    { hotelId: 'fixture-h3', cash: null, deposit: null, creditCard: percentage(12) },
+    { hotelId: 'fixture-h4', cash: percentage(5), deposit: null, creditCard: null },
+  ]));
+  expect(saved).toHaveLength(4);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+  await configure.click();
+  await method.selectOption('creditCard');
+  await condition.selectOption('default');
+  await apply.click();
+  await page.getByRole('button', { name: 'Guardar excursión de prueba' }).click();
+  expect(JSON.parse(await result.textContent() ?? '[]')).toEqual(saved.filter(({ hotelId }: { hotelId: string }) => hotelId !== 'fixture-h2'));
+});
+
 test('seller hotel search filters active hotels and commits only catalog choices on desktop and mobile', async ({ page }, testInfo) => {
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 });

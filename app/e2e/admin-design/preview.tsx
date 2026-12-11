@@ -5,11 +5,13 @@ import { AdminWorkspace } from '@/components/admin/AdminLayout';
 import BusinessReports, { initialDashboardFilters, type DashboardData } from '@/components/admin/BusinessReports';
 import CounterpartiesManager from '@/components/admin/CounterpartiesManager';
 import FinanceManager, { type FinanceData } from '@/components/admin/FinanceManager';
+import PackageHotelCommissions from '@/components/admin/PackageHotelCommissions';
 import { buildReport, type ReportData, type ReportFilters } from '@/lib/operations/reports';
 import { buildBaftravelLiquidation, buildFinancialDashboard, sortFinanceRecordsByCreation } from '@/lib/operations/finance';
 import { buildFinanceReservationDetail, type FinanceDetailTarget } from '@/lib/operations/finance-detail';
 import { hotelReservationsWithoutCurrency } from '@/lib/operations/hotel-accounts';
-import { EMPTY_RESERVATION_OPERATIONS, type Counterparty, type PaymentRecord } from '@/lib/operations/types';
+import { EMPTY_PACKAGE_OPERATIONS, EMPTY_RESERVATION_OPERATIONS, type Counterparty, type PaymentRecord } from '@/lib/operations/types';
+import { packageOperationsSchema } from '@/lib/operations/schemas';
 import type { BusinessReservation } from '@/lib/operations/calculations';
 import ReferralReservationsTable, { type ReferralTableRow } from '@/components/admin/ReferralReservationsTable';
 import { referralStatuses } from '@/lib/admin/referrals';
@@ -52,7 +54,26 @@ function fixtureData(): ReportData {
   return { reservations, payments, ledger, counterparties, packages };
 }
 
-export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashboard' | 'hotels' | 'providers' | 'finance' | 'commissions' | 'datepickers' | 'uploads' | 'manual-reservation' | 'reservation-form' | 'voucher' | 'emails' | 'communication'; legacy?: 'referral' | 'currencies' }) {
+function ExcursionHotelsPreview({ hotels }: { hotels: Counterparty[] }) {
+  const [terms, setTerms] = useState(() => packageOperationsSchema.parse({
+    ...EMPTY_PACKAGE_OPERATIONS,
+    hotels: [
+      { hotelId: 'fixture-h1', cash: { type: 'percent', value: 8, currency: 'ARS' }, bank: { type: 'percent', value: 7, currency: 'ARS' } },
+      { hotelId: 'fixture-h4', cash: { type: 'percent', value: 5, currency: 'ARS' } },
+    ],
+  }).hotels);
+  const [submitted, setSubmitted] = useState('');
+  return <form className="space-y-4" onSubmit={(event) => {
+    event.preventDefault();
+    setSubmitted(JSON.stringify(packageOperationsSchema.parse({ ...EMPTY_PACKAGE_OPERATIONS, hotels: terms }).hotels));
+  }}>
+    <PackageHotelCommissions hotels={hotels} value={terms} onChange={setTerms} />
+    <button type="submit">Guardar excursión de prueba</button>
+    <output aria-label="Condiciones de prueba" className="sr-only">{submitted}</output>
+  </form>;
+}
+
+export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashboard' | 'hotels' | 'providers' | 'finance' | 'commissions' | 'datepickers' | 'uploads' | 'manual-reservation' | 'reservation-form' | 'voucher' | 'emails' | 'communication' | 'excursion-hotels'; legacy?: 'referral' | 'currencies' }) {
   const [selected, setSelected] = useState<string[]>([]);
   const data = useMemo(() => {
     const fixture = fixtureData();
@@ -113,6 +134,7 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
   if (screen === 'uploads') return <div className="admin-scope"><AdminWorkspace pathname="/admin" email="demo@example.test" preview><UploadsPreview /></AdminWorkspace></div>;
   if (screen === 'manual-reservation') return <div className="admin-scope"><AdminWorkspace pathname="/admin/ventas/nueva" email="demo@example.test" preview><ManualReservationPreview /></AdminWorkspace></div>;
   if (screen === 'reservation-form') return <div className="admin-scope"><AdminWorkspace pathname="/admin/ventas/nueva" email="demo@example.test" preview><ReservationFormPreview /></AdminWorkspace></div>;
+  if (screen === 'excursion-hotels') return <div className="admin-scope"><AdminWorkspace pathname="/admin/excursiones/nuevo" email="demo@example.test" preview><ExcursionHotelsPreview hotels={data.counterparties.filter(({ kind }) => kind === 'hotel')} /></AdminWorkspace></div>;
   if (screen === 'voucher') return <div className="admin-scope"><AdminWorkspace pathname="/admin/ventas/fixture-voucher" email="demo@example.test" preview><VoucherPreview /></AdminWorkspace></div>;
   if (screen === 'communication') return <div className="admin-scope"><AdminWorkspace pathname="/admin/ventas/fixture-voucher" email="demo@example.test" preview><ReservationCommunicationPreview /></AdminWorkspace></div>;
   if (screen === 'emails') return <div className="admin-scope"><AdminWorkspace pathname="/admin/emails" email="demo@example.test" preview><EmailQueuePreview /></AdminWorkspace></div>;

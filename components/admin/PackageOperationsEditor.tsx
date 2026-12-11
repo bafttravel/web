@@ -5,13 +5,14 @@ import { EMPTY_RULE, type Counterparty } from '@/lib/operations/types';
 import type { PackageOperationsFormValue } from '@/lib/operations/schemas';
 import CommissionRuleEditor from './CommissionRuleEditor';
 import AdminCatalogSelect from './AdminCatalogSelect';
+import PackageHotelCommissions from './PackageHotelCommissions';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import AdminTimePicker from './AdminTimePicker';
 import { MAX_SERVICE_COMPLETION_DELAY_HOURS } from '@/lib/reservas/service-completion';
 
 export default function PackageOperationsEditor({ value, onChange }: { value: PackageOperationsFormValue; onChange: (value: PackageOperationsFormValue) => void }) {
-  const [parties, setParties] = useState<Counterparty[]>([]);
+  const [parties, setParties] = useState<Counterparty[] | null>(null);
   const [error, setError] = useState('');
   useEffect(() => { operationsFetch<{ counterparties: Counterparty[] }>('/api/admin/counterparties').then((d) => setParties(d.counterparties)).catch((e) => setError(e.message)); }, []);
   const updateProviders = (providers: PackageOperationsFormValue['providers']) => onChange({ ...value, providers, costsComplete: false });
@@ -36,23 +37,20 @@ export default function PackageOperationsEditor({ value, onChange }: { value: Pa
     <h2 className="text-lg font-semibold">Comisiones de hoteles y costos de proveedores</h2>
     <p className="text-sm text-gray-500">Estos cambios se aplican a nuevas reservas, no a las existentes. Los servicios adicionales no generan comisión.</p>
     {error && <p role="alert" className="text-red-700">{error}</p>}
-     {value.hotels.map((row, index) => <div key={row.hotelId || index} className="space-y-3 border-b pb-4">
-      <div className="flex gap-3">
-        <AdminCatalogSelect label="Hotel comisionista" className="flex-1" value={row.hotelId} onValueChange={(hotelId) => onChange({ ...value, hotels: value.hotels.map((r, i) => i === index ? { ...r, hotelId } : r) })}
-          options={parties.filter((p) => p.kind === 'hotel' && (p.active || p.id === row.hotelId) && !value.hotels.some((h, i) => i !== index && h.hotelId === p.id))
-            .map((p) => ({ value: p.id, label: p.active ? p.name : `${p.name} (inactivo)`, detail: p.address }))} />
-        <Button type="button" variant="outline" onClick={() => onChange({ ...value, hotels: value.hotels.filter((_, i) => i !== index) })}>Quitar</Button>
-      </div>
-        <div className="grid gap-3 md:grid-cols-2">{([['cash', 'efectivo', 'Efectivo'], ['deposit', 'depósito / transferencia', 'Depósito / transferencia'], ['creditCard', 'tarjeta de crédito', 'Tarjeta de crédito']] as const).map(([key, label, editorLabel]) => { const rule = row[key]; return <div key={key} className="space-y-2"><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={rule === null} onChange={(e) => onChange({ ...value, hotels: value.hotels.map((r, i) => i === index ? { ...r, [key]: e.target.checked ? null : { ...EMPTY_RULE } } : r) })} />Usar comisión de {label} del hotel</label>{rule && <CommissionRuleEditor label={editorLabel} value={rule} onChange={(nextRule) => onChange({ ...value, hotels: value.hotels.map((r, i) => i === index ? { ...r, [key]: nextRule } : r) })} />}</div>; })}</div>
-    </div>)}
-     <Button type="button" variant="outline" onClick={() => onChange({ ...value, hotels: [...value.hotels, { hotelId: '', cash: null, deposit: null, creditCard: null }] })}>Agregar condición por hotel</Button>
+    <section aria-label="Hoteles" className="space-y-3 border-b pb-5">
+      <h3 className="font-semibold">Hoteles</h3>
+      <p className="text-sm text-gray-500">Seleccioná uno o varios hoteles del directorio para configurar una comisión para esta excursión.</p>
+      {parties ? <PackageHotelCommissions hotels={parties.filter(({ kind }) => kind === 'hotel')} value={value.hotels}
+        onChange={(hotels) => onChange({ ...value, hotels })} />
+        : !error && <p role="status" className="text-sm text-gray-500">Cargando hoteles…</p>}
+    </section>
     <h3 className="font-semibold">Proveedores y costos acordados</h3>
      {!value.providers.length && <p className="text-sm text-gray-500">Sin costo de proveedor cargado.</p>}
     {value.providers.map((row, index) => <div key={row.providerId || index} className="space-y-3 border-b pb-4">
       <div className="flex gap-3">
         <AdminCatalogSelect label="Proveedor" className="flex-1" value={row.providerId}
            onValueChange={(providerId) => updateProviders(value.providers.map((r, i) => i === index ? { ...r, providerId } : r))}
-          options={parties.filter((p) => p.kind === 'provider' && (p.active || p.id === row.providerId) && !value.providers.some((r, i) => i !== index && r.providerId === p.id))
+          options={(parties ?? []).filter((p) => p.kind === 'provider' && (p.active || p.id === row.providerId) && !value.providers.some((r, i) => i !== index && r.providerId === p.id))
             .map((p) => ({ value: p.id, label: p.active ? p.name : `${p.name} (inactivo)`, detail: p.taxId }))} />
         <Button type="button" variant="outline" onClick={() => updateProviders(value.providers.filter((_, i) => i !== index))}>Quitar</Button>
       </div>

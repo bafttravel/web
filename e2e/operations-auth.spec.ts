@@ -170,6 +170,10 @@ test(admin ? 'la cuenta con ambos roles entra a Administración y cambia de port
   const fixtureToken = `${encode({ typ: 'JWT' })}.${encode({ sub: uid, auth_time: now, iat: now, exp: now + 3600, ...(admin ? { baftAdmin: true } : {}) })}.fixture`;
   let signIns = 0;
   let mustChangePassword = false;
+  let releaseAccess: () => void = () => {};
+  let releaseAudit: () => void = () => {};
+  const accessReady = new Promise<void>((resolve) => { releaseAccess = resolve; });
+  const auditReady = new Promise<void>((resolve) => { releaseAudit = resolve; });
   await page.route('https://identitytoolkit.googleapis.com/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('accounts:signInWithPassword')) {
@@ -182,10 +186,16 @@ test(admin ? 'la cuenta con ambos roles entra a Administración y cambia de port
     }
     return route.abort();
   });
-  await page.route('**/api/auth/access', (route) => route.fulfill({
-    json: { uid, admin, vendor: true, superAdmin: false, needsSuperAdminVerification: false, passwordChangeVendorId: mustChangePassword ? 'vendedor-demo' : null },
-  }));
-  await page.route('**/api/admin/auditoria/sesion', (route) => route.fulfill({ json: { ok: true } }));
+  await page.route('**/api/auth/access', async (route) => {
+    await accessReady;
+    await route.fulfill({
+      json: { uid, admin, vendor: true, superAdmin: false, needsSuperAdminVerification: false, passwordChangeVendorId: mustChangePassword ? 'vendedor-demo' : null },
+    });
+  });
+  await page.route('**/api/admin/auditoria/sesion', async (route) => {
+    await auditReady;
+    await route.fulfill({ json: { ok: true } });
+  });
   await page.route('**/api/admin/reportes?*', (route) => route.fulfill({ status: 503, json: { error: 'Sin datos de prueba' } }));
   await page.route('**/api/vendor/me', (route) => route.fulfill({
     json: { vendor: { id: 'vendedor-demo', name: 'Vendedor Prueba', email, mustChangePassword, defaultCommission: null, allowedPackages: null } },
@@ -196,12 +206,26 @@ test(admin ? 'la cuenta con ambos roles entra a Administración y cambia de port
   await page.goto('/admin/login');
   await page.getByRole('textbox', { name: 'Email' }).fill(email);
   await page.getByLabel('Contraseña', { exact: true }).fill(password);
+  const accessRequest = page.waitForRequest('**/api/auth/access');
+  const auditRequest = admin ? page.waitForRequest('**/api/admin/auditoria/sesion') : null;
   await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+  try {
+    await accessRequest;
+    await expect(page.getByRole('heading')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Cerrar sesión' })).toHaveCount(0);
+  } finally {
+    releaseAccess();
+  }
 
   const vendorPortal = page.getByRole('link', { name: 'Ir al portal de vendedores' });
-  if (admin) {
-    await expect(page).toHaveURL(/\/admin$/, { timeout: 15_000 });
-    await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
+  if (auditRequest) {
+    try {
+      expect((await auditRequest).postDataJSON()).toEqual({ action: 'login' });
+      await expect(page).toHaveURL(/\/admin$/, { timeout: 15_000 });
+      await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
+    } finally {
+      releaseAudit();
+    }
     await vendorPortal.click();
   }
   await expect(page).toHaveURL(/\/vendedor$/, { timeout: 15_000 });

@@ -4,6 +4,7 @@ import { DEFAULT_SERVICE_COMPLETION_DELAY_HOURS, MAX_SERVICE_COMPLETION_DELAY_HO
 
 export const currencySchema = z.enum(['ARS', 'USD', 'BRL', 'EUR']);
 export const dateOnlySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((v) => !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v, 'Fecha inválida');
+export const MAX_PACKAGE_COMMISSION_HOTELS = 300;
 export const commissionRuleSchema = z.object({
   type: z.enum(['percent', 'per_person', 'per_booking']),
   value: z.number().finite().min(0).max(999999999),
@@ -19,7 +20,7 @@ export const reservationProviderRateSchema = z.object({
 export const packageOperationsSchema = z.object({
   serviceStartTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^$/).default(''),
   serviceCompletionDelayHours: z.number().int().min(0).max(MAX_SERVICE_COMPLETION_DELAY_HOURS).default(DEFAULT_SERVICE_COMPLETION_DELAY_HOURS),
-  hotels: z.array(z.object({ hotelId: z.string().min(1), cash: commissionRuleSchema.nullable(), deposit: commissionRuleSchema.nullable().optional(), creditCard: commissionRuleSchema.nullable().optional(), bank: commissionRuleSchema.nullable().optional() })).max(300),
+  hotels: z.array(z.object({ hotelId: z.string().min(1), cash: commissionRuleSchema.nullable(), deposit: commissionRuleSchema.nullable().optional(), creditCard: commissionRuleSchema.nullable().optional(), bank: commissionRuleSchema.nullable().optional() })).max(MAX_PACKAGE_COMMISSION_HOTELS),
   providers: z.array(z.object({ providerId: z.string().min(1), rule: commissionRuleSchema })).max(30),
   // Liquidaciones uses this confirmation to distinguish an agreed zero cost from the initial value.
   costsComplete: z.boolean().default(false),

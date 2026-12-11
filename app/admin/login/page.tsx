@@ -32,7 +32,7 @@ type ViewState = 'login' | 'recover' | 'recover-success';
 
 export default function LoginPage() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, loading: restoringSession } = useAuth();
   const [sessionManager] = useState(() => SessionManager.getInstance());
 
   const [email, setEmail] = useState('');
@@ -157,10 +157,12 @@ export default function LoginPage() {
       setAccess(granted);
       setAccessError('');
       if (granted.admin) {
-        await operationsFetch('/api/admin/auditoria/sesion', { method: 'POST', body: JSON.stringify({ action: 'login' }) },
-          () => account.getIdToken()).catch((error) => console.error('[auditoria] inicio de sesión', error));
+        void operationsFetch('/api/admin/auditoria/sesion', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'login' }),
+          keepalive: true,
+        }, () => account.getIdToken()).catch((error) => console.error('[auditoria] inicio de sesión', error));
       }
-      toast.success('Sesión iniciada');
     } catch (error) {
       sessionManager.recordLoginAttempt(address, false);
 
@@ -373,17 +375,19 @@ export default function LoginPage() {
     </div>
   );
 
+  if (view === 'login' && restoringSession) return null;
+
   if (user && view === 'login') {
+    if (loading || destination || (!current && !accessError)) return null;
+
     return <AuthPortalShell
-      roleLabel="BAFT" title={current?.needsSuperAdminVerification ? 'Verificá tu correo' : 'Acceso a BAFT'}
+      roleLabel="BAFT" title={current?.needsSuperAdminVerification ? 'Verificá tu correo' : 'Acceso no disponible'}
       subtitle={user.email || 'Accesos de tu cuenta'}
       icon={<ShieldCheck className="h-9 w-9" />}
     >
       <div className="space-y-3">
-        {!current && (accessError
-          ? <><p role="alert">{accessError}</p><Button type="button" variant="outline" className="w-full"
-            onClick={() => { setAccessError(''); setReloadAccess((value) => value + 1); }}>Reintentar</Button></>
-          : <p role="status">Consultando tus accesos…</p>)}
+        {!current && <><p role="alert">{accessError}</p><Button type="button" variant="outline" className="w-full"
+          onClick={() => { setAccessError(''); setReloadAccess((value) => value + 1); }}>Reintentar</Button></>}
         {current?.needsSuperAdminVerification && <div className="space-y-2">
           <p>Verificá el correo de tu cuenta para activar el rol Superadministrador.</p>
           <Button type="button" variant="outline" className="w-full" disabled={sendingVerification} onClick={() => {
@@ -398,7 +402,6 @@ export default function LoginPage() {
             setReloadAccess((value) => value + 1);
           }}>Ya verifiqué mi correo</Button>
         </div>}
-        {destination && <p role="status">Abriendo {destination === '/admin' ? 'Administración' : 'el Portal de Vendedores'}…</p>}
         {current?.admin && !domainAllowed && !current.vendor && <p role="alert">Este dominio no está autorizado para Administración.</p>}
         {current && !current.admin && !current.vendor && !current.needsSuperAdminVerification &&
           <p>Tu cuenta todavía no tiene un rol asignado. Contactá a un administrador.</p>}

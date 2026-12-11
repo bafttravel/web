@@ -35,9 +35,18 @@ export async function POST(request: Request) {
       const [existing, previousOperations] = await tx.getAll(ref, operationsRef);
       if (id && !existing.exists) throw new Error('La excursión no existe');
       const selections = [...operations.hotels.map((p) => ({ id: p.hotelId, kind: 'hotel' })), ...operations.providers.map((p) => ({ id: p.providerId, kind: 'provider' }))];
-      for (const selected of selections) {
-        const party = await tx.get(guard.db.collection('counterparties').doc(selected.id));
-        if (!party.exists || party.data()?.kind !== selected.kind) throw new Error('Revisá los hoteles y proveedores seleccionados');
+      const parties = selections.length
+        ? await tx.getAll(...selections.map(({ id }) => guard.db.collection('counterparties').doc(id)))
+        : [];
+      const previousHotels = previousOperations.get('hotels');
+      const previousHotelIds = new Set(Array.isArray(previousHotels) ? previousHotels.map((hotel) => hotel?.hotelId) : []);
+      for (const [index, party] of parties.entries()) {
+        const selected = selections[index];
+        const data = party.data();
+        if (data?.kind !== selected.kind) throw new Error('Revisá los hoteles y proveedores seleccionados');
+        if (selected.kind === 'hotel' && data.active !== true && !previousHotelIds.has(selected.id)) {
+          throw new Error(`El hotel ${data.name || selected.id} está inactivo. Quitá sus condiciones antes de guardar.`);
+        }
       }
       tx.set(ref, { ...publicData, updatedAt: FieldValue.serverTimestamp(), ...(!id ? { fechaCreacion: FieldValue.serverTimestamp() } : {}), ...(removeSpecialPrice ? { precioDescuentoPrimerosCupos: FieldValue.delete(), tarifaEspecialFechaLimite: FieldValue.delete() } : {}) }, { merge: true });
       tx.set(operationsRef, { ...operations, updatedAt: FieldValue.serverTimestamp() });
