@@ -70,7 +70,7 @@ test('the audit page builds and its archive download is protected', async ({ req
 });
 
 test('un vendedor recupera su contraseña por correo desde el login común', async ({ page, request }) => {
-  await page.route('**/api/vendor/password-reset', (route) => {
+  await page.route('**/api/auth/password-recovery/start', (route) => {
     expect(route.request().method()).toBe('POST');
     expect(route.request().postDataJSON()).toEqual({ email: 'vendedor@example.test' });
     return route.fulfill({ json: { ok: true } });
@@ -112,13 +112,14 @@ test('el ingreso con DNI queda retirado y sus enlaces viejos llevan al login com
   }
 });
 
-test('un vendedor ingresa con su contraseña desde el login común y llega directo a su portal', async ({ page }) => {
+for (const admin of [false, true]) {
+test(`el login espera que la cuenta ${admin ? 'con ambos roles' : 'vendedora'} elija un panel`, async ({ page }) => {
   const email = 'vendedor@example.test';
   const password = 'Clave-de-prueba-123!';
   const uid = 'vendedor-de-prueba';
   const now = Math.floor(Date.now() / 1000);
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
-  const fixtureToken = `${encode({ typ: 'JWT' })}.${encode({ sub: uid, iat: now, exp: now + 3600 })}.fixture`;
+  const fixtureToken = `${encode({ typ: 'JWT' })}.${encode({ sub: uid, auth_time: now, iat: now, exp: now + 3600, ...(admin ? { baftAdmin: true } : {}) })}.fixture`;
   await page.route('https://identitytoolkit.googleapis.com/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('accounts:signInWithPassword')) {
@@ -130,6 +131,10 @@ test('un vendedor ingresa con su contraseña desde el login común y llega direc
     }
     return route.abort();
   });
+  await page.route('**/api/auth/access', (route) => route.fulfill({
+    json: { uid, admin, vendor: true, passwordChangeVendorId: null },
+  }));
+  await page.route('**/api/admin/auditoria/sesion', (route) => route.fulfill({ json: { ok: true } }));
   await page.route('**/api/vendor/me', (route) => route.fulfill({
     json: { vendor: { id: 'vendedor-demo', name: 'Vendedor Prueba', email, mustChangePassword: false, defaultCommission: null, allowedPackages: null } },
   }));
@@ -140,6 +145,35 @@ test('un vendedor ingresa con su contraseña desde el login común y llega direc
   await page.getByRole('textbox', { name: 'Email' }).fill(email);
   await page.getByLabel('Contraseña', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+  await expect(page.getByRole('heading', { name: 'Elegí un panel' })).toBeVisible();
+  await expect(page).toHaveURL(/\/admin\/login$/);
+  await expect(page.getByRole('link', { name: 'Administración', exact: true })).toHaveCount(admin ? 1 : 0);
+  await page.getByRole('link', { name: 'Vendedores', exact: true }).click();
   await expect(page).toHaveURL(/\/vendedor$/);
   await expect(page.getByRole('heading', { name: 'Hola, Vendedor' })).toBeVisible();
+
+  if (admin) {
+    const seller = { uid: 'otra-cuenta', name: 'Vendedora Demo', email: 'equipo@example.test',
+      disabled: false, admin: false, vendor: true, vendorId: 'ficha-demo' };
+    await page.route('**/api/admin/usuarios?*', (route) => route.fulfill({ json: { accounts: [seller], next: null } }));
+    await page.route('**/api/admin/usuarios', (route) => {
+      expect(route.request().method()).toBe('PATCH');
+      expect(route.request().postDataJSON()).toEqual({ uid: seller.uid, admin: true, vendor: true });
+      return route.fulfill({ json: { account: { ...seller, admin: true } } });
+    });
+    await page.goto('/admin/usuarios');
+    await page.getByRole('button', { name: 'Editar roles' }).click();
+    const fields = page.getByRole('dialog');
+    await fields.getByRole('checkbox', { name: 'Administrador absoluto' }).click();
+    await expect(fields.getByRole('checkbox', { name: 'Vendedor', exact: true })).toBeChecked();
+    await fields.getByRole('button', { name: 'Guardar roles' }).click();
+    await expect(page.getByRole('row').filter({ hasText: seller.email })).toContainText('Administrador absoluto · Vendedor');
+  }
+});
+}
+
+test('la consulta y edición de roles requieren una sesión', async ({ request }) => {
+  expect((await request.get('/api/auth/access')).status()).toBe(401);
+  const write = await request.patch('/api/admin/usuarios', { data: { uid: 'cuenta-prueba', admin: true, vendor: true } });
+  expect([401, 403, 500]).toContain(write.status());
 });

@@ -3,8 +3,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import ProtectedRoute from '@/components/admin/ProtectedRoute';
 import AdminLayout from '@/components/admin/AdminLayout';
-import { collection, getDocs, orderBy, query } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+import Link from 'next/link';
+import { operationsFetch } from '@/lib/operations/client';
 import type { Vendor } from '@/types/vendor';
 import { currencyCode } from '@/lib/operations/currency';
 import { Button } from '@/components/ui/button';
@@ -64,10 +64,8 @@ export default function VendedoresPage() {
     const load = async () => {
       setLoading(true);
       try {
-        const q = query(collection(db, 'vendors'), orderBy('name', 'asc'));
-        const snap = await getDocs(q);
-        const list = snap.docs.map(d => ({ id: d.id, ...(d.data() as any) })) as Vendor[];
-        setVendors(list);
+        const { vendors } = await operationsFetch<{ vendors: Vendor[] }>('/api/admin/vendors?view=directory');
+        setVendors(vendors.sort((a, b) => a.name.localeCompare(b.name, 'es')));
       } catch (e) {
         toast.error('No se pudo cargar vendedores');
       } finally {
@@ -212,11 +210,11 @@ export default function VendedoresPage() {
       if (v.active) {
         await callVendorAuth('disable', v);
         setVendors(prev => prev.map(x => x.id === v.id ? { ...x, active: false } : x));
-        toast.success('Vendedor deshabilitado');
+        toast.success('Acceso al portal de vendedores deshabilitado');
       } else {
         await callVendorAuth('enable', v);
         setVendors(prev => prev.map(x => x.id === v.id ? { ...x, active: true } : x));
-        toast.success('Vendedor habilitado');
+        toast.success('Acceso al portal de vendedores habilitado');
       }
     } catch (e: any) {
       toast.error(e.message || 'No se pudo actualizar el estado');
@@ -404,6 +402,9 @@ export default function VendedoresPage() {
                                       </DropdownMenuItem>
                                     ) : (
                                       <>
+                                        <DropdownMenuItem asChild>
+                                          <Link href={`/admin/usuarios?uid=${encodeURIComponent(v.authUid)}`}>Editar roles</Link>
+                                        </DropdownMenuItem>
                                          <DropdownMenuItem disabled={!v.active} onClick={() => resetPassword(v)}>
                                           <KeyRound className="h-4 w-4" />
                                            Enviar enlace de contraseña

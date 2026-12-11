@@ -4,7 +4,6 @@ import { z } from 'zod';
 import { Timestamp } from 'firebase-admin/firestore';
 import {
   VENDORS_COLLECTION,
-  adminEmails,
   createVendorAuthUser,
   errorMessage,
   findVendorAuthUser,
@@ -33,7 +32,7 @@ export async function POST(request: Request) {
   if (!snap.exists) return NextResponse.json({ error: 'Vendedor no encontrado' }, { status: 404 });
   const vendor = snap.data()!;
   const email = String(vendor.email ?? '').trim().toLowerCase();
-  if (!email || adminEmails().includes(email)) {
+  if (!email) {
     return NextResponse.json({ error: 'Revisá el email de acceso del vendedor.' }, { status: 400 });
   }
   const actor = auditActor(request, guard.user);
@@ -57,7 +56,7 @@ export async function POST(request: Request) {
     }
 
     if (action === 'create') {
-      const user = existing ?? await createVendorAuthUser(auth, { email, name: vendor.name, active: true });
+      const user = existing ?? await createVendorAuthUser(auth, { email, name: vendor.name });
       if (existing?.disabled) await auth.updateUser(user.uid, { disabled: false });
       const batch = db.batch();
       batch.update(ref, { authUid: user.uid, active: true, updatedAt: Timestamp.now() });
@@ -71,7 +70,7 @@ export async function POST(request: Request) {
     }
 
     const enable = action === 'enable';
-    if (existing) await auth.updateUser(existing.uid, { disabled: !enable });
+    if (enable && existing?.disabled) await auth.updateUser(existing.uid, { disabled: false });
     const batch = db.batch();
     batch.update(ref, { active: enable, updatedAt: Timestamp.now() });
     appendAuditEvent(db, batch, actor, {

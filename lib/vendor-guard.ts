@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
-import { adminAuth, adminDb } from '@/lib/firebaseAdmin';
-import { VENDORS_COLLECTION } from '@/lib/vendor-admin';
+import { AccessError, findVendorProfile, verifyAccount } from '@/lib/auth/access-server';
 
 export type VendorContext = {
   db: FirebaseFirestore.Firestore;
@@ -13,40 +12,23 @@ export type VendorContext = {
 
 /** Verifica el token del vendedor y devuelve su documento (solo vendedores activos). */
 export async function guardVendor(request: Request): Promise<VendorContext | NextResponse> {
-  if (!adminAuth || !adminDb) {
-    return NextResponse.json({ error: 'Firebase Admin no está configurado en el servidor.' }, { status: 500 });
-  }
-  const header = request.headers.get('authorization') ?? '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
-  if (!token) return NextResponse.json({ error: 'Necesitás iniciar sesión.' }, { status: 401 });
-
-  let uid: string;
-  let email: string;
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    uid = decoded.uid;
-    email = String(decoded.email ?? '').toLowerCase();
-  } catch {
-    return NextResponse.json({ error: 'Sesión inválida. Volvé a iniciar sesión.' }, { status: 401 });
+    const { db, account } = await verifyAccount(request);
+    const doc = await findVendorProfile(db, account);
+    if (!doc) throw new AccessError('No estás registrado como vendedor.', 403);
+    const vendor = doc.data();
+    if (!vendor.active) throw new AccessError('Tu cuenta de vendedor está deshabilitada.', 403);
+    const allowed = vendor.allowedPackages ?? vendor.allowedExperiences;
+    return {
+      db, vendorId: doc.id, vendor, uid: account.uid,
+      email: String(vendor.email ?? account.email ?? ''),
+      allowedPackages: Array.isArray(allowed) && allowed.length > 0 ? allowed.map(String) : null,
+    };
+  } catch (error) {
+    if (error instanceof AccessError) return NextResponse.json({ error: error.message }, { status: error.status });
+    console.error('[roles] No se pudo verificar el acceso de vendedor', error);
+    return NextResponse.json({ error: 'No se pudo verificar el acceso.' }, { status: 500 });
   }
-
-  const col = adminDb.collection(VENDORS_COLLECTION);
-  let snap = await col.where('authUid', '==', uid).limit(1).get();
-  if (snap.empty && email) snap = await col.where('email', '==', email).limit(1).get();
-  const doc = snap.docs[0];
-  if (!doc) return NextResponse.json({ error: 'No estás registrado como vendedor.' }, { status: 403 });
-  const vendor = doc.data();
-  if (!vendor.active) return NextResponse.json({ error: 'Tu cuenta de vendedor está deshabilitada.' }, { status: 403 });
-
-  const allowed = vendor.allowedPackages ?? vendor.allowedExperiences;
-  return {
-    db: adminDb,
-    vendorId: doc.id,
-    vendor,
-    email: String(vendor.email ?? email),
-    uid,
-    allowedPackages: Array.isArray(allowed) && allowed.length > 0 ? allowed.map(String) : null,
-  };
 }
 
 /** Convierte Timestamps/Date de Firestore a ISO para poder serializar a JSON. */

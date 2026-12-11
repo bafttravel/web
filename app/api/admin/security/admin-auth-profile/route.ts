@@ -3,7 +3,7 @@ import { Timestamp } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { guardAdmin } from '@/lib/vendor-admin';
 import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
-import { ADMIN_EMAIL } from '@/lib/constants';
+import { accessRolesCollection } from '@/lib/auth/access-server';
 import { normalizeDni } from '@/lib/auth/password-recovery';
 
 export const runtime = 'nodejs';
@@ -27,16 +27,19 @@ export async function GET(request: Request) {
   const guard = await guardAdmin(request); if (guard instanceof NextResponse) return guard;
   try {
     const adminUser = guard.user;
-    const snap = await guard.db.collection('config').doc('adminAuth').get();
-    const data = snap.data();
+    const uid = adminUser.uid ?? adminUser.localId!;
+    const own = await guard.db.collection('adminProfiles').doc(uid).get();
+    const bootstrap = own.exists ? null : await guard.db.collection(accessRolesCollection).doc('bootstrap').get();
+    const legacy = bootstrap?.get('uid') === uid ? await guard.db.collection('config').doc('adminAuth').get() : null;
+    const data = own.data() ?? legacy?.data();
 
     return NextResponse.json({
       ok: true,
-      email: String(data?.email ?? adminUser.email ?? ADMIN_EMAIL ?? '').trim().toLowerCase(),
+      email: String(adminUser.email ?? '').trim().toLowerCase(),
       dni: String(data?.dni ?? '').trim(),
       normalizedDni: String(data?.normalizedDni ?? '').trim(),
-      authUid: String(data?.authUid ?? adminUser.localId ?? '').trim(),
-    });
+      authUid: uid,
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch {
     return NextResponse.json({ error: 'Autenticación inválida' }, { status: 401 });
   }
@@ -57,13 +60,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Ingresá un DNI válido.' }, { status: 400 });
   }
 
-  const ref = db.collection('config').doc('adminAuth');
+  const ref = db.collection('adminProfiles').doc(adminUser.uid ?? adminUser.localId!);
   await db.runTransaction(async (tx) => {
     const existing = (await tx.get(ref)).data() ?? {};
     const after = {
       ...buildPayload(existing, {
-        email: String(adminUser.email ?? ADMIN_EMAIL ?? '').trim().toLowerCase(),
-        authUid: String(adminUser.localId ?? '').trim(),
+        email: String(adminUser.email ?? '').trim().toLowerCase(),
+        authUid: ref.id,
         dni,
       }),
       createdAt: existing?.createdAt ?? Timestamp.now(),

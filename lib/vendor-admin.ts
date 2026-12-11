@@ -4,11 +4,12 @@ import type { Auth } from 'firebase-admin/auth';
 import type { Firestore } from 'firebase-admin/firestore';
 import { adminAuth, adminDb } from '@/lib/firebaseAdmin';
 import { requireAdminToken } from '@/lib/adminAuth';
+import { AccessError, vendorsCollection } from '@/lib/auth/access-server';
 import { resend, getFromEmail, isResendConfigured } from '@/lib/resend';
 import { SITE_NAME, SITE_URL } from '@/lib/constants';
 import { siteConfig } from '@/lib/siteConfig';
 
-export const VENDORS_COLLECTION = 'vendors';
+export const VENDORS_COLLECTION = vendorsCollection;
 export const REFERRAL_LINKS_COLLECTION = 'referralLinks';
 export const RESERVATIONS_COLLECTION = 'reservas';
 
@@ -39,12 +40,9 @@ export async function guardAdmin(request: Request): Promise<GuardOk | NextRespon
   }
   try {
     const adminUser = await requireAdminToken(request);
-    const email = String(adminUser.email || '').toLowerCase();
-    if (!email || !adminEmails().includes(email)) {
-      return NextResponse.json({ error: 'No autorizado' }, { status: 403 });
-    }
     return { auth: adminAuth, db: adminDb, user: adminUser };
-  } catch {
+  } catch (error) {
+    if (error instanceof AccessError) return NextResponse.json({ error: error.message }, { status: error.status });
     return NextResponse.json({ error: 'Autenticación inválida' }, { status: 401 });
   }
 }
@@ -65,9 +63,9 @@ export async function findVendorAuthUser(auth: Auth, email: string, uid?: string
   }
 }
 
-export function createVendorAuthUser(auth: Auth, vendor: { email: string; name: string; active: boolean }) {
+export function createVendorAuthUser(auth: Auth, vendor: { email: string; name: string }) {
   return auth.createUser({
-    email: vendor.email, displayName: vendor.name, disabled: !vendor.active,
+    email: vendor.email, displayName: vendor.name,
     password: `${randomBytes(32).toString('base64url')}aA1!`,
   });
 }

@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { Timestamp } from 'firebase-admin/firestore';
 import type { UpdateRequest } from 'firebase-admin/auth';
 import type { Firestore } from 'firebase-admin/firestore';
+import { serializeFirestoreData } from '@/lib/utils/serialize';
+import { ADMIN_EMAIL } from '@/lib/constants';
 import {
   REFERRAL_LINKS_COLLECTION,
   RESERVATIONS_COLLECTION,
@@ -89,6 +91,11 @@ export async function GET(request: Request) {
 
     const include = url.searchParams.get('include')?.trim();
     const snap = await db.collection(VENDORS_COLLECTION).get();
+    if (url.searchParams.get('view') === 'directory') {
+      const vendors = snap.docs.map((doc) => ({ ...doc.data(), id: doc.id }));
+      return NextResponse.json(serializeFirestoreData({ ok: true, vendors }),
+        { headers: { 'Cache-Control': 'private, no-store' } });
+    }
     const vendors = snap.docs
       .map((d) => {
         const v = d.data() as any;
@@ -120,13 +127,14 @@ export async function POST(request: Request) {
   if (!parsed.success) return fail(zodMessage(parsed.error), 400);
   const data = parsed.data;
 
-  if (adminEmails().includes(data.email)) return fail('Ese email pertenece a un administrador.', 400);
-
   try {
     const sameEmail = vendorsByEmail(db, data.email);
     if (!(await sameEmail.get()).empty) return fail('Ya existe un vendedor con ese email.', 409);
 
     const existing = await findVendorAuthUser(auth, data.email);
+    if (!existing && (data.email === ADMIN_EMAIL || adminEmails().includes(data.email))) {
+      return fail('La cuenta de administración todavía no existe en Firebase.', 400);
+    }
     const user = existing ?? await createVendorAuthUser(auth, data);
 
     const now = Timestamp.now();
@@ -154,7 +162,7 @@ export async function POST(request: Request) {
 
     let inviteSent = false;
     try {
-      if (existing && existing.disabled === data.active) await auth.updateUser(user.uid, { disabled: !data.active });
+      if (existing?.disabled && data.active) await auth.updateUser(user.uid, { disabled: false });
       if (data.active) inviteSent = await sendAccountPasswordLink(auth, data.email, 'create');
     } catch (error) {
       console.error('[vendedores] No se pudo preparar el acceso', error);
@@ -189,8 +197,6 @@ export async function PATCH(request: Request) {
   if (!parsed.success) return fail(zodMessage(parsed.error), 400);
   const data = parsed.data;
 
-  if (adminEmails().includes(data.email)) return fail('Ese email pertenece a un administrador.', 400);
-
   const ref = db.collection(VENDORS_COLLECTION).doc(data.vendorId);
   const snap = await ref.get();
   if (!snap.exists) return fail('Vendedor no encontrado.', 404);
@@ -202,6 +208,7 @@ export async function PATCH(request: Request) {
     const previousEmail = String(current.email ?? '').toLowerCase();
     const emailChanged = previousEmail !== data.email;
     if (emailChanged) {
+      if (data.email === ADMIN_EMAIL || adminEmails().includes(data.email)) return fail('Ese email está reservado para la cuenta inicial.', 400);
       const matching = await vendorsByEmail(db, data.email).get();
       if (matching.docs.some(({ id }) => id !== data.vendorId)) return fail('Ya existe un vendedor con ese email.', 409);
     }
@@ -215,13 +222,15 @@ export async function PATCH(request: Request) {
           update.emailVerified = false;
         }
         if (current.name !== data.name) update.displayName = data.name;
-        if (current.active !== data.active) update.disabled = !data.active;
-        await auth.updateUser(user.uid, update);
-        revert = () => auth.updateUser(user.uid, {
-          ...(update.email ? { email: user.email ?? previousEmail, emailVerified: user.emailVerified } : {}),
-          ...(update.displayName !== undefined ? { displayName: user.displayName ?? null } : {}),
-          ...(update.disabled !== undefined ? { disabled: user.disabled } : {}),
-        });
+        if (current.active !== data.active && data.active && user.disabled) update.disabled = false;
+        if (Object.keys(update).length) {
+          await auth.updateUser(user.uid, update);
+          revert = () => auth.updateUser(user.uid, {
+            ...(update.email ? { email: user.email ?? previousEmail, emailVerified: user.emailVerified } : {}),
+            ...(update.displayName !== undefined ? { displayName: user.displayName ?? null } : {}),
+            ...(update.disabled !== undefined ? { disabled: user.disabled } : {}),
+          });
+        }
       } else {
         authUid = null;
       }
@@ -266,11 +275,11 @@ export async function PATCH(request: Request) {
   }
 }
 
-/** Baja: borra usuario de Auth, enlaces de referido y documento. Las ventas históricas se conservan. */
+/** Baja de la ficha y sus enlaces. La cuenta de acceso y las ventas históricas se conservan. */
 export async function DELETE(request: Request) {
   const guard = await guardAdmin(request);
   if (guard instanceof NextResponse) return guard;
-  const { auth, db } = guard;
+  const { db } = guard;
 
   const parsed = deleteSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return fail('Datos inválidos', 400);
@@ -282,20 +291,6 @@ export async function DELETE(request: Request) {
   const vendor = snap.data() as any;
 
   try {
-    const email = String(vendor.email ?? '').toLowerCase();
-    const authUid = String(vendor.authUid ?? '').trim();
-    const uids = new Set<string>();
-    if (authUid) uids.add(authUid);
-    if (email) {
-      const byEmail = await auth.getUserByEmail(email).catch(() => null);
-      if (byEmail) uids.add(byEmail.uid);
-    }
-    for (const uid of uids) {
-      await auth.deleteUser(uid).catch((e: any) => {
-        if (e?.code !== 'auth/user-not-found') throw e;
-      });
-    }
-
     const links = await db.collection(REFERRAL_LINKS_COLLECTION).where('vendorId', '==', vendorId).get();
     for (let i = 0; i < links.docs.length; i += 400) {
       const batch = db.batch();

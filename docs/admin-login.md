@@ -87,9 +87,9 @@ Se solicita el correo de la cuenta y se envía un enlace de Firebase para elegir
 ## Flujo de autenticación
 
 1. Al montar la página se valida el dominio actual mediante `validateAdminDomain()`.
-2. Si ya existe un usuario Firebase cuyo email coincide con el administrador, se redirige a `/admin`.
+2. Una sesión de Firebase activa muestra el selector de paneles según los roles confirmados por `/api/auth/access`.
 3. Al enviar el login se bloquea el formulario, se configura la persistencia y se llama a `signInWithEmailAndPassword`.
-4. Si el acceso es correcto, se limpian los intentos previos, se crea la sesión local y se redirige a `/admin` para la cuenta administradora o al portal del vendedor activo.
+4. Si el acceso es correcto, se limpian los intentos previos y se abre el selector. Incluso cuando hay un solo panel habilitado, se ingresa al hacer clic.
 5. Si falla, se muestra un toast contextual según el código de Firebase.
 6. Cinco fallos dentro de una ventana de 15 minutos bloquean temporalmente el email durante 15 minutos. El contador se actualiza cada segundo en la interfaz.
 7. Entre intentos se exige una espera mínima de 3 segundos.
@@ -104,11 +104,30 @@ La recuperación solicita un enlace de Firebase por correo:
 
 ```text
 POST /api/auth/password-recovery/start
-{ role: 'admin', email }
+{ email }
 ```
 
-Firebase valida el enlace y aplica las reglas de contraseña configuradas en el proyecto.
-Para una cuenta vendedora, el mismo formulario solicita el enlace a `/api/vendor/password-reset`.
+El servidor resuelve los accesos de la cuenta a partir del correo. Firebase valida el enlace y aplica las reglas de contraseña configuradas en el proyecto.
+
+## Roles y reglas de Firestore
+
+En **Administración → Usuarios y roles** se asignan los accesos **Administrador absoluto** y **Vendedor** por cuenta de Firebase. El primer ingreso de la cuenta administradora existente conserva su acceso y lo vincula a su UID. La baja de la ficha de vendedor conserva la cuenta y sus otros roles.
+
+Para las pantallas que consultan Firestore desde el navegador, reemplazar las condiciones que autorizaban por el correo administrador por este predicado. Las API de administración verifican la cuenta y el rol actuales en el servidor. El reemplazo de las reglas debe estar aplicado antes de revocar el rol del administrador inicial.
+
+```text
+function baftAdminMembership(uid) {
+  let id = 'admin-' + uid;
+  return get(/databases/$(database)/documents/accessRoleControl/$(id)).data.active == true;
+}
+function isBaftAdmin() {
+  return request.auth != null
+    && request.auth.token.baftAdmin == true
+    && baftAdminMembership(request.auth.uid);
+}
+```
+
+Los clientes no deben tener permisos de lectura ni escritura directa sobre `accessRoleControl` y `adminProfiles`. Revisar también las reglas amplias o recursivas que puedan alcanzarlas, porque Firestore autoriza si coincide cualquier regla permisiva. Conservar las reglas actuales de catálogo público y las restricciones del portal de vendedores.
 
 ## Paleta para replicar
 

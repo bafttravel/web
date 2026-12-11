@@ -4,7 +4,6 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/hooks/useAuth';
 import { Loader2 } from 'lucide-react';
-import { ADMIN_EMAIL } from '@/lib/constants';
 import { VendorApiError, vendorFetch } from '@/lib/vendor-client';
 import { VendorContextProvider, type VendorProfile } from '@/components/vendor/VendorContext';
 
@@ -21,16 +20,16 @@ export default function VendorProtectedRoute({ children }: { children: React.Rea
       router.replace('/admin/login');
       return;
     }
-    if (user.email && user.email.toLowerCase() === ADMIN_EMAIL) {
-      router.replace('/admin');
-      return;
-    }
     let cancelled = false;
     (async () => {
       setChecking(true);
       try {
         const data = await vendorFetch<{ vendor: VendorProfile }>(user, '/api/vendor/me');
         if (cancelled) return;
+        if (data.vendor.mustChangePassword) {
+          router.replace('/admin/login');
+          return;
+        }
         setProfile(data.vendor);
         setError(null);
       } catch (e) {

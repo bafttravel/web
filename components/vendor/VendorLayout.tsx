@@ -149,6 +149,9 @@ export default function VendorLayout({ children }: { children: React.ReactNode }
                 <p className="text-xs text-gray-400 truncate">{user.email}</p>
               </div>
             )}
+            <Button asChild variant="ghost" className="w-full justify-start text-gray-200 hover:bg-white/5 hover:text-white">
+              <Link href="/admin/login">Cambiar panel</Link>
+            </Button>
             <Button
               variant="ghost"
               className="w-full justify-start text-gray-200 hover:bg-white/5 hover:text-white disabled:opacity-50"

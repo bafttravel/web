@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { signInWithEmailAndPassword, type User } from 'firebase/auth';
 import { operationsFetch } from '@/lib/operations/client';
@@ -25,9 +26,9 @@ import AuthPortalShell from '@/components/auth/AuthPortalShell';
 import VendorPasswordChange from '@/components/auth/VendorPasswordChange';
 import { SessionManager } from '@/lib/auth/sessionManager';
 import { configureAuthPersistence, validateAdminDomain } from '@/lib/auth/authConfig';
-import { ADMIN_EMAIL } from '@/lib/constants';
-import { VendorApiError, vendorFetch } from '@/lib/vendor-client';
-import type { VendorProfile } from '@/components/vendor/VendorContext';
+import { VendorApiError } from '@/lib/vendor-client';
+import { loadAccountAccess } from '@/lib/auth/access-client';
+import type { AccountAccess } from '@/lib/auth/access';
 
 type ViewState = 'login' | 'recover' | 'recover-success';
 
@@ -52,21 +53,18 @@ export default function LoginPage() {
   const [view, setView] = useState<ViewState>('login');
   const [recoveryLoading, setRecoveryLoading] = useState(false);
   const [passwordChange, setPasswordChange] = useState<{ user: User; vendorId: string } | null>(null);
+  const [access, setAccess] = useState<AccountAccess | null>(null);
+  const [accessError, setAccessError] = useState('');
+  const [reloadAccess, setReloadAccess] = useState(0);
 
   useEffect(() => {
-    if (!user || loading || view !== 'login' || passwordChange) return;
-    if (user.email?.toLowerCase() === ADMIN_EMAIL) {
-      router.replace('/admin');
-      return;
-    }
+    if (!user || loading || view !== 'login' || access?.uid === user.uid) return;
     let cancelled = false;
-    vendorFetch<{ vendor: VendorProfile }>(user, '/api/vendor/me').then(({ vendor }) => {
-      if (cancelled) return;
-      if (vendor.mustChangePassword) setPasswordChange({ user, vendorId: vendor.id });
-      else router.replace('/vendedor');
-    }).catch(() => null);
+    loadAccountAccess(user)
+      .then((result) => { if (!cancelled) { setAccess(result); setAccessError(''); } })
+      .catch((error) => { if (!cancelled) setAccessError(error instanceof Error ? error.message : 'No se pudieron consultar tus accesos.'); });
     return () => { cancelled = true; };
-  }, [router, user, loading, view, passwordChange]);
+  }, [user, loading, view, access?.uid, reloadAccess]);
 
   useEffect(() => {
     const allowed = validateAdminDomain();
@@ -141,31 +139,22 @@ export default function LoginPage() {
       await configureAuthPersistence(auth, rememberMe);
       const userCredential = await signInWithEmailAndPassword(auth, address, password);
       const account = userCredential.user;
-      const isAdmin = account.email?.toLowerCase() === ADMIN_EMAIL;
-      let vendor: VendorProfile | null = null;
-      if (isAdmin) {
-        await operationsFetch('/api/admin/auditoria/sesion', { method: 'POST', body: JSON.stringify({ action: 'login' }) },
-          () => account.getIdToken()).catch((error) => console.error('[auditoria] inicio de sesión', error));
-      } else {
-        try {
-          ({ vendor } = await vendorFetch<{ vendor: VendorProfile }>(account, '/api/vendor/me'));
-        } catch (error) {
-          await auth.signOut().catch(() => null);
-          throw error;
-        }
-      }
-
       sessionManager.recordLoginAttempt(address, true);
       sessionManager.clearLoginAttempts(address);
       sessionManager.createSession(account, rememberMe);
       setPassword('');
-
-      if (vendor?.mustChangePassword) {
-        setPasswordChange({ user: account, vendorId: vendor.id });
-        return;
+      const granted = await loadAccountAccess(account).catch((error) => {
+        setAccessError(error instanceof Error ? error.message : 'No se pudieron consultar tus accesos.');
+        return null;
+      });
+      if (!granted) return;
+      setAccess(granted);
+      setAccessError('');
+      if (granted.admin) {
+        await operationsFetch('/api/admin/auditoria/sesion', { method: 'POST', body: JSON.stringify({ action: 'login' }) },
+          () => account.getIdToken()).catch((error) => console.error('[auditoria] inicio de sesión', error));
       }
       toast.success('Sesión iniciada');
-      router.replace(isAdmin ? '/admin' : '/vendedor');
     } catch (error) {
       sessionManager.recordLoginAttempt(address, false);
 
@@ -214,11 +203,10 @@ export default function LoginPage() {
     if (!domainAllowed) return;
     setRecoveryLoading(true);
     try {
-      const isAdmin = address === ADMIN_EMAIL;
-      const response = await fetch(isAdmin ? '/api/auth/password-recovery/start' : '/api/vendor/password-reset', {
+      const response = await fetch('/api/auth/password-recovery/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: address, ...(isAdmin ? { role: 'admin' } : {}) }),
+        body: JSON.stringify({ email: address }),
       });
       const data = await response.json().catch(() => null);
       if (!response.ok || !data?.ok) throw new Error(data?.error || 'No se pudo solicitar el enlace.');
@@ -384,12 +372,37 @@ export default function LoginPage() {
       user={passwordChange.user}
       vendorId={passwordChange.vendorId}
       onComplete={() => { toast.success('Contraseña actualizada'); router.replace('/vendedor'); }}
-      onCancel={async () => {
-        await getAuthInstance().signOut();
-        sessionManager.clearSession();
-        setPasswordChange(null);
-      }}
+      onCancel={async () => setPasswordChange(null)}
     />;
+  }
+
+  if (user && view === 'login') {
+    const current = access?.uid === user.uid ? access : null;
+    return <AuthPortalShell
+      roleLabel="BAFT" title="Elegí un panel"
+      subtitle={user.email || 'Accesos de tu cuenta'}
+      icon={<ShieldCheck className="h-9 w-9" />}
+    >
+      <div className="space-y-3">
+        {!current && (accessError
+          ? <><p role="alert">{accessError}</p><Button type="button" variant="outline" className="w-full"
+            onClick={() => { setAccessError(''); setReloadAccess((value) => value + 1); }}>Reintentar</Button></>
+          : <p role="status">Consultando tus accesos…</p>)}
+        {current?.admin && domainAllowed && <Button asChild className="w-full"><Link href="/admin">Administración</Link></Button>}
+        {current?.vendor && (current.passwordChangeVendorId
+          ? <Button type="button" variant="outline" className="w-full"
+            onClick={() => setPasswordChange({ user, vendorId: current.passwordChangeVendorId! })}>Vendedores</Button>
+          : <Button asChild variant="outline" className="w-full"><Link href="/vendedor">Vendedores</Link></Button>)}
+        {current && !current.admin && !current.vendor && <p>Tu cuenta todavía no tiene un rol asignado. Contactá a un administrador.</p>}
+        <Button type="button" variant="ghost" className="w-full" onClick={() => {
+          void getAuthInstance().signOut().then(() => {
+            sessionManager.clearSession();
+            setAccess(null);
+            setAccessError('');
+          }).catch(() => toast.error('No se pudo cerrar la sesión.'));
+        }}>Cerrar sesión</Button>
+      </div>
+    </AuthPortalShell>;
   }
 
   if (view === 'recover') {

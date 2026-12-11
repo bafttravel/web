@@ -1,23 +1,34 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/hooks/useAuth';
 import { Loader2, Shield, AlertTriangle } from 'lucide-react';
 import { validateAdminDomain } from '@/lib/auth/authConfig';
-import { ADMIN_EMAIL } from '@/lib/constants';
+import { loadAccountAccess } from '@/lib/auth/access-client';
 
 export default function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   const router = useRouter();
   const domainValid = loading || validateAdminDomain();
-  const emailAllowed = user?.email?.toLowerCase() === ADMIN_EMAIL;
+  const [decision, setDecision] = useState<{ uid: string; admin: boolean; error?: string } | null>(null);
+  const access = decision?.uid === user?.uid ? decision : null;
 
   useEffect(() => {
-    if (domainValid && !loading && !emailAllowed) {
+    if (!domainValid || loading) return;
+    if (!user) {
       router.replace('/admin/login');
+      return;
     }
-  }, [domainValid, loading, router, emailAllowed]);
+    let cancelled = false;
+    loadAccountAccess(user).then((result) => {
+      if (!cancelled) setDecision({ uid: user.uid, admin: result.admin });
+    }).catch((error) => {
+      if (!cancelled) setDecision({ uid: user.uid, admin: false, error: error instanceof Error ? error.message : 'No se pudo verificar el acceso.' });
+    });
+    return () => { cancelled = true; };
+  }, [domainValid, loading, router, user]);
 
   // Mostrar error de dominio no autorizado
   if (!domainValid) {
@@ -39,8 +50,7 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
     );
   }
 
-  // Mostrar error de email no autorizado
-  if (user && !emailAllowed) {
+  if (access && !access.admin) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
         <div className="max-w-md mx-auto text-center p-8">
@@ -49,15 +59,16 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
           </div>
           <h1 className="text-lg font-bold text-gray-900 mb-2">Acceso Denegado</h1>
           <p className="text-gray-600 mb-4">
-            Solo <span className="font-semibold">{ADMIN_EMAIL}</span> puede acceder al panel.
+            {access.error ?? 'Tu cuenta no tiene el rol Administrador absoluto.'}
           </p>
+          <Link href="/admin/login" className="font-medium underline">Ver mis accesos</Link>
         </div>
       </div>
     );
   }
 
   // Mostrar loading
-  if (loading) {
+  if (loading || (user && !access)) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
         <div className="text-center">
@@ -72,7 +83,7 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
   }
 
   // Si no hay usuario, no mostrar nada (se redirige al login)
-  if (!user) {
+  if (!user || !access?.admin) {
     return null;
   }
 
