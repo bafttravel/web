@@ -8,6 +8,10 @@ import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 export const accessRolesCollection = 'accessRoleControl';
 export const vendorsCollection = 'vendors';
 export const SUPER_ADMIN_EMAIL = 'tucsdigital@gmail.com';
+const invalidSessionCodes = new Set([
+  'auth/argument-error', 'auth/invalid-argument', 'auth/invalid-id-token', 'auth/id-token-expired',
+  'auth/id-token-revoked', 'auth/user-not-found', 'auth/user-disabled',
+]);
 
 export class AccessError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -91,8 +95,13 @@ export async function verifyAccount(request: Request) {
       throw new AccessError('Sesión inválida. Volvé a iniciar sesión.', 401);
     }
     return { auth, db, account, user: { uid: account.uid, localId: account.uid, email: account.email, authTime: decoded.auth_time } };
-  } catch {
-    throw new AccessError('Sesión inválida. Volvé a iniciar sesión.', 401);
+  } catch (error) {
+    if (error instanceof AccessError) throw error;
+    if (invalidSessionCodes.has((error as { code?: string } | null)?.code ?? '')) {
+      throw new AccessError('Sesión inválida. Volvé a iniciar sesión.', 401);
+    }
+    console.error('[sesión] Firebase no pudo comprobar la sesión', (error as { code?: string } | null)?.code);
+    throw new AccessError('No se pudo comprobar la sesión. Intentá nuevamente.', 503);
   }
 }
 

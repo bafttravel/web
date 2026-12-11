@@ -11,16 +11,15 @@ import { commissionRuleSchema, currencySchema } from '@/lib/operations/schemas';
 import { EMPTY_RULE, type CommissionRule } from '@/lib/operations/types';
 import { reservationServiceExecuted } from '@/lib/reservas/business-status';
 import CommissionRuleEditor from './CommissionRuleEditor';
-import ReservationProviderField, { useReservationProviders } from './ReservationProviderField';
+import ReservationProviderField, { type ReservationCatalogState } from './ReservationProviderField';
 
-export default function ReservationProviderEditor({ reservation, payments, value, onChange, getToken }: {
+export default function ReservationProviderEditor({ reservation, payments, value, onChange, catalog }: {
   reservation: Reservation;
   payments: readonly ReservaPaymentEvent[];
   value: ReservationOperationDraft;
   onChange: (value: ReservationOperationDraft) => void;
-  getToken?: () => Promise<string>;
+  catalog: ReservationCatalogState;
 }) {
-  const catalog = useReservationProviders(reservation.packageId || reservation.experienceId, getToken);
   const assigned = reservation.operations?.providers ?? [];
   const cancelled = reservation.status === 'cancelled';
   const selectionLocked = cancelled || reservationServiceExecuted(reservation);

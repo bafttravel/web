@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { FieldValue } from 'firebase-admin/firestore';
 import { guardAdmin } from '@/lib/vendor-admin';
 import { reservationOperationsSchema, reservationProviderRateSchema } from '@/lib/operations/schemas';
-import { listReservationProviders, snapshotOperations } from '@/lib/operations/server';
+import { loadReservationCatalog, snapshotOperations } from '@/lib/operations/server';
 import { EMPTY_RESERVATION_OPERATIONS } from '@/lib/operations/types';
 import type { LedgerEntry, PackageOperations, PaymentRecord, ReservationOperations } from '@/lib/operations/types';
 import { reservationServiceExecuted } from '@/lib/reservas/business-status';
@@ -29,10 +29,10 @@ export async function GET(request: Request) {
   const packageId = idSchema.safeParse(new URL(request.url).searchParams.get('packageId'));
   if (!packageId.success) return NextResponse.json({ error: 'Excursión inválida.' }, { status: 400 });
   try {
-    const providers = await listReservationProviders(guard.db, packageId.data);
-    return NextResponse.json({ providers }, { headers: { 'Cache-Control': 'private, no-store' } });
+    const catalog = await loadReservationCatalog(guard.db, packageId.data);
+    return NextResponse.json(catalog, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch {
-    return NextResponse.json({ error: 'No se pudieron cargar los proveedores de la excursión.' }, { status: 500 });
+    return NextResponse.json({ error: 'No se pudieron cargar los hoteles y proveedores de la excursión.' }, { status: 500 });
   }
 }
 
@@ -80,7 +80,8 @@ export async function PATCH(request: Request) {
         ...(input ?? EMPTY_RESERVATION_OPERATIONS), providerId: useCurrentRate ? providerRate.providerId : providerId,
       }, packageOps?.data() as PackageOperations | undefined, {
         db: guard.db, tx, selectProvider: readCatalogProvider,
-        allowInactive: previous ? [previous.sellerHotelId, previous.pickupHotelId] : [],
+        allowInactive: previous ? [previous.pickupHotelId] : [],
+        previousSeller: input ? previous : undefined,
         preserveProviders: readCatalogProvider ? undefined : { providers: previousProviders, costsComplete: previous?.costsComplete ?? false },
       }) : undefined;
       const updatedCatalogProviders = next?.providers ?? previousProviders;
@@ -110,7 +111,6 @@ export async function PATCH(request: Request) {
       const savedOperations = input && next ? {
         ...next, serviceExecuted, automaticEmails: true,
         ...(previous && 'room' in previous ? { room: previous.room } : {}),
-        ...(previous?.sellerHotelId === next.sellerHotelId ? { commissions: previous.commissions, sellerHotelName: previous.sellerHotelName } : {}),
         ...(previous?.pickupHotelId === next.pickupHotelId ? { pickupAddress: input.pickupAddress } : {}),
       } : previous ?? next;
       if (!savedOperations) throw new Error('No se pudieron determinar los datos operativos de la reserva.');

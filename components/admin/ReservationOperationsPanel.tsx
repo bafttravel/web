@@ -14,6 +14,7 @@ import { salesChannelLabel } from '@/lib/admin/sales-channels';
 import { ExternalLink, FileDown, Pencil } from 'lucide-react';
 import { SiWhatsapp } from 'react-icons/si';
 import ReservationProviderEditor from './ReservationProviderEditor';
+import { useReservationCatalog } from './ReservationProviderField';
 import { reservationOperationLabels } from '@/lib/admin/reservation-operation-labels';
 import type { ReservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
 
@@ -33,6 +34,7 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
   getProviderToken?: () => Promise<string>;
 }) {
   const [editing, setEditing] = useState(false);
+  const catalog = useReservationCatalog(editing ? reservation.packageId || reservation.experienceId : '', getProviderToken);
   const [downloading, setDownloading] = useState(false);
   const summaryHintId = useId();
   const operation = reservationOperationLabels(reservation);
@@ -88,8 +90,9 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
       <p>Horario: <strong>{operation.pickupTime || 'A confirmar'}</strong></p>
       <p>Proveedor: <strong>{operation.providers}</strong></p>
     </div>
-     {editing && <form className="admin-sale-operations-form" onSubmit={(event) => event.preventDefault()}><fieldset disabled={disabled} className="admin-sale-operations-fieldset"><ReservationOperationsFields value={value} onChange={onChange} />
-        <ReservationProviderEditor reservation={reservation} payments={payments} value={value} onChange={onChange} getToken={getProviderToken} />
+     {editing && <form className="admin-sale-operations-form" onSubmit={(event) => event.preventDefault()}><fieldset disabled={disabled} className="admin-sale-operations-fieldset">
+        <ReservationOperationsFields value={value} onChange={onChange} catalog={catalog} existing={reservation.operations} getToken={getProviderToken} />
+        <ReservationProviderEditor reservation={reservation} payments={payments} value={value} onChange={onChange} catalog={catalog} />
       </fieldset>
       <div className="admin-sale-inline-hint">Los cambios de esta sección se aplicarán con el botón flotante de guardar.</div>
     </form>}

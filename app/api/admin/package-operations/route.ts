@@ -26,7 +26,7 @@ export async function POST(request: Request) {
   const parsed = schema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: 'Revisá las condiciones comerciales de la excursión' }, { status: 400 });
   try {
-    const { id, package: raw, operations, removeSpecialPrice } = parsed.data;
+    const { id, package: raw, operations: submittedOperations, removeSpecialPrice } = parsed.data;
     const { operations: _private, id: _id, fechaCreacion: _created, ...publicData } = raw;
     void _private; void _id; void _created;
     const ref = id ? guard.db.collection('paquetes').doc(id) : guard.db.collection('paquetes').doc();
@@ -34,18 +34,28 @@ export async function POST(request: Request) {
     await guard.db.runTransaction(async (tx) => {
       const [existing, previousOperations] = await tx.getAll(ref, operationsRef);
       if (id && !existing.exists) throw new Error('La excursión no existe');
-      const selections = [...operations.hotels.map((p) => ({ id: p.hotelId, kind: 'hotel' })), ...operations.providers.map((p) => ({ id: p.providerId, kind: 'provider' }))];
-      const parties = selections.length
-        ? await tx.getAll(...selections.map(({ id }) => guard.db.collection('counterparties').doc(id)))
-        : [];
+      const previousSellerIds = previousOperations.get('sellerHotelIds') as string[] | undefined;
+      const sellerHotelIds = submittedOperations.sellerHotelIds ?? (id ? previousSellerIds : []);
+      const operations = { ...submittedOperations, ...(sellerHotelIds ? { sellerHotelIds } : {}) };
       const previousHotels = previousOperations.get('hotels');
-      const previousHotelIds = new Set(Array.isArray(previousHotels) ? previousHotels.map((hotel) => hotel?.hotelId) : []);
-      for (const [index, party] of parties.entries()) {
-        const selected = selections[index];
+      const pastOverrides = new Set(Array.isArray(previousHotels) ? previousHotels.map((hotel) => hotel?.hotelId) : []);
+      const pastSellers = new Set(previousSellerIds);
+      const sellers = new Set(sellerHotelIds);
+      const overrides = new Set(operations.hotels.map(({ hotelId }) => hotelId));
+      const providers = new Set(operations.providers.map(({ providerId }) => providerId));
+      const partyIds = [...new Set([...sellers, ...overrides, ...providers])];
+      const parties = partyIds.length
+        ? await tx.getAll(...partyIds.map((partyId) => guard.db.collection('counterparties').doc(partyId)))
+        : [];
+      for (const party of parties) {
         const data = party.data();
-        if (data?.kind !== selected.kind) throw new Error('Revisá los hoteles y proveedores seleccionados');
-        if (selected.kind === 'hotel' && data.active !== true && !previousHotelIds.has(selected.id)) {
-          throw new Error(`El hotel ${data.name || selected.id} está inactivo. Quitá sus condiciones antes de guardar.`);
+        if (providers.has(party.id) && data?.kind !== 'provider') throw new Error('Revisá los proveedores seleccionados.');
+        if (!sellers.has(party.id) && !overrides.has(party.id)) continue;
+        const newSeller = sellers.has(party.id) && !pastSellers.has(party.id);
+        const newOverride = overrides.has(party.id) && !pastOverrides.has(party.id);
+        // Keep saved references to hotels that left the directory; only active hotels can be added.
+        if ((data && data.kind !== 'hotel') || (data?.active !== true && (newSeller || newOverride))) {
+          throw new Error(`El hotel ${data?.name ?? party.id} no está disponible. Revisá la selección.`);
         }
       }
       tx.set(ref, { ...publicData, updatedAt: FieldValue.serverTimestamp(), ...(!id ? { fechaCreacion: FieldValue.serverTimestamp() } : {}), ...(removeSpecialPrice ? { precioDescuentoPrimerosCupos: FieldValue.delete(), tarifaEspecialFechaLimite: FieldValue.delete() } : {}) }, { merge: true });

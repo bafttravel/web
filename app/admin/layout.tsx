@@ -1,4 +1,5 @@
 import { Poppins } from 'next/font/google';
+import { AdminPanelLayout } from '@/components/admin/ProtectedRoute';
 import './workspace.css';
 
 const poppins = Poppins({
@@ -8,5 +9,5 @@ const poppins = Poppins({
 });
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
-  return <div className={`${poppins.className} admin-scope`}>{children}</div>;
+  return <div className={`${poppins.className} admin-scope`}><AdminPanelLayout>{children}</AdminPanelLayout></div>;
 }

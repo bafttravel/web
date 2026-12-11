@@ -647,16 +647,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
       );
     }
 
-    const packageOperationsDoc = await adminDb?.collection('packageOperations').doc(paquete.id).get();
     const operationInput = { ...(payload.operations ?? { ...EMPTY_RESERVATION_OPERATIONS }), serviceExecuted: false, automaticEmails: true };
-    let operations;
-    try {
-      operations = await snapshotOperations(operationInput, packageOperationsDoc?.data() as PackageOperations | undefined, {
-        selectProvider: !isVendor,
-      });
-    } catch (error) {
-      return NextResponse.json({ error: getErrorMessage(error, 'No se pudo validar la operación de la reserva') }, { status: 400 });
-    }
     const firestore = adminDb;
     if (!firestore) return NextResponse.json({ error: 'Firestore Admin no disponible.' }, { status: 503 });
     const reservas = firestore.collection(COLLECTION);
@@ -676,6 +667,10 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
         if (payload.requestId && (await tx.get(firestore.collection('reservationDeletionArchives').doc(reservaRef.id))).exists) {
           throw new Error('La solicitud corresponde a una reserva archivada.');
         }
+        const packageOperationsDoc = await tx.get(firestore.collection('packageOperations').doc(paquete.id));
+        const operations = await snapshotOperations(operationInput, packageOperationsDoc.data() as PackageOperations | undefined, {
+          db: firestore, tx, selectProvider: !isVendor,
+        });
         const templateSnap = seatsNeeded ? await tx.get(firestore.collection('seatLayouts').doc(seatLayoutId)) : null;
         const seatResSnap = seatsNeeded ? await tx.get(seatResRef) : null;
 

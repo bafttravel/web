@@ -3,12 +3,13 @@
 import { AdminCatalogMultiSelect } from './AdminCatalogSelect';
 import AdminDatePicker from './AdminDatePicker';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import PackageEditorHeader, { PackageEditorNavigation } from './PackageEditorHeader';
 import PackageOperationsEditor from './PackageOperationsEditor';
 import { EMPTY_PACKAGE_OPERATIONS } from '@/lib/operations/types';
 import type { Control, FieldErrors, UseFormRegister, UseFormSetValue, UseFormWatch } from 'react-hook-form';
-import { Controller } from 'react-hook-form';
-import { AlertTriangle, ArrowLeft, ChevronDown, ChevronUp, Loader2, Plus, Trash2 } from 'lucide-react';
+import { Controller, useFormState } from 'react-hook-form';
+import { AlertTriangle, ChevronDown, ChevronUp, Loader2, Plus, Save, Trash2 } from 'lucide-react';
 import Link from 'next/link';
 import RichTextEditor from '@/components/admin/RichTextEditor';
 import ItineraryStepsEditor from '@/components/admin/ItineraryStepsEditor';
@@ -76,10 +77,7 @@ type Props = {
   loading: boolean;
   submitState?: 'idle' | 'validating' | 'saving' | 'error';
   submitMessage?: string;
-  title: string;
-  subtitle: string;
-  submitLabel: string;
-  submittingLabel: string;
+  savedVisible?: boolean;
 };
 
 export default function PackageForm(props: Props) {
@@ -91,7 +89,7 @@ export default function PackageForm(props: Props) {
     register,
     control,
     watch,
-    setValue,
+    setValue: updateField,
     errors,
     includeItems,
     onIncludeItemsChange,
@@ -121,13 +119,14 @@ export default function PackageForm(props: Props) {
     loading,
     submitState = 'idle',
     submitMessage,
-    title,
-    subtitle,
-    submitLabel,
-    submittingLabel,
+    savedVisible,
   } = props;
   const [newTypeLabel, setNewTypeLabel] = useState('');
   const [creatingType, setCreatingType] = useState(false);
+  const { isDirty } = useFormState({ control });
+  const setValue: UseFormSetValue<PackageAdminFormData> = (name, value, options) => {
+    updateField(name, value, { shouldDirty: true, ...options });
+  };
 
   const visible = watch('visible');
   const destacado = watch('destacado');
@@ -142,6 +141,21 @@ export default function PackageForm(props: Props) {
   const manualBookingEnabled = watch('manualBookingEnabled');
   const titulo = watch('titulo');
   const isBusy = loading || submitState === 'validating' || submitState === 'saving';
+  const submitLabel = mode === 'create' ? 'Crear excursión' : 'Guardar cambios';
+  const submittingLabel = mode === 'create' ? 'Creando…' : 'Guardando…';
+  const SubmitIcon = isBusy ? Loader2 : mode === 'create' ? Plus : Save;
+  const submitButton = <Button type="submit" className="admin-excursion-submit" disabled={isBusy}>
+    <SubmitIcon size={17} className={isBusy ? 'animate-spin' : undefined} aria-hidden="true" />
+    {isBusy ? submitState === 'validating' ? 'Validando…' : submittingLabel : submitLabel}
+  </Button>;
+  const content = useMemo(() => JSON.stringify([includeItems, selectedTransportes, noIncludeItems, condicionesItems, addons, salidas]),
+    [includeItems, selectedTransportes, noIncludeItems, condicionesItems, addons, salidas]);
+  const media = [imagenTarjetaPreview, imagenPortadaMobilePreview, imagenPortadaDesktopPreview, galeriaPreview];
+  const [initialDraft] = useState(() => ({ content, media }));
+  const hasChanges = isDirty || content !== initialDraft.content || media.some((images, index) => {
+    const initial = initialDraft.media[index];
+    return images.length !== initial.length || images.some((image, i) => image !== initial[i]);
+  });
   const excursionTypeOptions = [
     ...excursionTypes,
     ...normalizePackageTypes(tipos || [])
@@ -176,22 +190,14 @@ export default function PackageForm(props: Props) {
   };
 
   return (
-    <div className="max-w-6xl mx-auto space-y-6 pb-12">
-      <div className="flex items-center gap-4">
-        <Button asChild variant="outline" size="sm">
-          <Link href="/admin/paquetes">
-            <ArrowLeft className="mr-2 h-4 w-4" />
-            Volver
-          </Link>
-        </Button>
-        <div>
-          <h1 className="text-lg font-semibold text-gray-900 tracking-tight">{title}</h1>
-          <p className="text-gray-600 mt-1">{subtitle}</p>
-        </div>
-      </div>
+    <div className="admin-package-form mx-auto space-y-6 pb-12">
+      <PackageEditorHeader mode={mode} name={titulo ?? ''} visible={Boolean(visible)} savedVisible={savedVisible}
+        cover={imagenPortadaDesktopPreview[0] || imagenPortadaMobilePreview[0] || imagenTarjetaPreview[0]}
+        hasChanges={hasChanges} submit={submitButton} />
 
       {submitState !== 'idle' ? (
         <div
+          role={submitState === 'error' ? 'alert' : 'status'}
           className={`rounded-2xl border px-4 py-3 ${
             submitState === 'error'
               ? 'border-red-200 bg-red-50 text-red-700'
@@ -217,7 +223,7 @@ export default function PackageForm(props: Props) {
       ) : null}
 
       <div className="space-y-5">
-        <nav className="admin-editor-nav" aria-label="Secciones de la excursión"><a href="#editor-basics">Información</a><a href="#editor-content">Contenido</a><a href="#salidas-section">Fechas y salidas</a><a href="#editor-operations">Operación y costos</a><a href="#editor-publication">Publicación</a><a href="#imagenes-section">Imágenes</a></nav>
+        <PackageEditorNavigation />
         <Card id="editor-basics">
           <CardHeader className="pb-4">
             <CardTitle>Información de la excursión</CardTitle>
@@ -981,16 +987,7 @@ export default function PackageForm(props: Props) {
           <Button type="button" variant="outline" asChild size="lg">
             <Link href="/admin/paquetes">Cancelar</Link>
           </Button>
-          <Button type="submit" size="lg" className="bg-black hover:bg-gray-800 text-white min-w-[180px]" disabled={isBusy}>
-            {isBusy ? (
-              <>
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                {submitState === 'validating' ? 'Validando...' : submittingLabel}
-              </>
-            ) : (
-              submitLabel
-            )}
-          </Button>
+          {submitButton}
         </div>
       </div>
     </div>

@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { operationsFetch } from '@/lib/operations/client';
+import { EMPTY_PACKAGE_OPERATIONS } from '@/lib/operations/types';
 import { collection, Timestamp, getDocs } from 'firebase/firestore';
 import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { db } from '@/lib/firebase';
@@ -56,7 +57,7 @@ export default function NuevoPaquetePage() {
     formState: { errors },
   } = useForm<PackageAdminFormData>({
     resolver: zodResolver(packageAdminFormSchema),
-    defaultValues: packageAdminDefaultValues,
+    defaultValues: { ...packageAdminDefaultValues, operations: { ...EMPTY_PACKAGE_OPERATIONS, sellerHotelIds: [] } },
   });
 
   // Cargar categorías y contar destacados
@@ -269,57 +270,51 @@ export default function NuevoPaquetePage() {
   return (
     <ProtectedRoute>
       <AdminLayout>
-        <div className="max-w-5xl mx-auto space-y-6 pb-12">
-          <form
-            onSubmitCapture={() => {
-              setSubmitState('validating');
-              setSubmitMessage('Validando datos de la excursion...');
-            }}
-            onSubmit={handleSubmit(onSubmit, onInvalid)}
-          >
-            <PackageForm
-              mode="create"
-              categorias={categorias}
-              excursionTypes={excursionTypes}
-              onCreateExcursionType={handleCreateExcursionType}
-              register={register}
-              control={control}
-              watch={watch}
-              setValue={setValue}
-              errors={errors}
-              includeItems={editor.includeItems}
-              onIncludeItemsChange={editor.setIncludeItems}
-              selectedTransportes={editor.selectedTransportes}
-              onSelectedTransportesChange={editor.setSelectedTransportes}
-              noIncludeItems={editor.noIncludeItems}
-              onNoIncludeItemsChange={editor.setNoIncludeItems}
-              condicionesItems={editor.condicionesItems}
-              onCondicionesItemsChange={editor.setCondicionesItems}
-              addons={editor.addons}
-              onAddonsChange={editor.setAddons}
-              salidas={editor.salidas}
-              onSalidasChange={editor.setSalidas}
-              imagenTarjetaPreview={editor.imagenTarjetaPreview}
-              onImagenTarjetaChange={editor.setImagenTarjetaPreview}
-              imagenPortadaMobilePreview={editor.imagenPortadaMobilePreview}
-              onImagenPortadaMobileChange={editor.setImagenPortadaMobilePreview}
-              imagenPortadaDesktopPreview={editor.imagenPortadaDesktopPreview}
-              onImagenPortadaDesktopChange={editor.setImagenPortadaDesktopPreview}
-              galeriaPreview={editor.galeriaPreview}
-              onGaleriaChange={editor.setGaleriaPreview}
-              destacadosCount={destacadosCount}
-              selectedDestacadoPosition={selectedDestacadoPosition}
-              onSelectedDestacadoPositionChange={setSelectedDestacadoPosition}
-              loading={loading}
-              submitState={submitState}
-              submitMessage={submitMessage}
-              title="Nueva Excursion"
-              subtitle="Crea una nueva excursion"
-              submitLabel="Crear Excursion"
-              submittingLabel="Creando..."
-            />
-          </form>
-        </div>
+        <form
+          onSubmitCapture={() => {
+            setSubmitState('validating');
+            setSubmitMessage('Validando datos de la excursion...');
+          }}
+          onSubmit={handleSubmit(onSubmit, onInvalid)}
+        >
+          <PackageForm
+            mode="create"
+            categorias={categorias}
+            excursionTypes={excursionTypes}
+            onCreateExcursionType={handleCreateExcursionType}
+            register={register}
+            control={control}
+            watch={watch}
+            setValue={setValue}
+            errors={errors}
+            includeItems={editor.includeItems}
+            onIncludeItemsChange={editor.setIncludeItems}
+            selectedTransportes={editor.selectedTransportes}
+            onSelectedTransportesChange={editor.setSelectedTransportes}
+            noIncludeItems={editor.noIncludeItems}
+            onNoIncludeItemsChange={editor.setNoIncludeItems}
+            condicionesItems={editor.condicionesItems}
+            onCondicionesItemsChange={editor.setCondicionesItems}
+            addons={editor.addons}
+            onAddonsChange={editor.setAddons}
+            salidas={editor.salidas}
+            onSalidasChange={editor.setSalidas}
+            imagenTarjetaPreview={editor.imagenTarjetaPreview}
+            onImagenTarjetaChange={editor.setImagenTarjetaPreview}
+            imagenPortadaMobilePreview={editor.imagenPortadaMobilePreview}
+            onImagenPortadaMobileChange={editor.setImagenPortadaMobilePreview}
+            imagenPortadaDesktopPreview={editor.imagenPortadaDesktopPreview}
+            onImagenPortadaDesktopChange={editor.setImagenPortadaDesktopPreview}
+            galeriaPreview={editor.galeriaPreview}
+            onGaleriaChange={editor.setGaleriaPreview}
+            destacadosCount={destacadosCount}
+            selectedDestacadoPosition={selectedDestacadoPosition}
+            onSelectedDestacadoPositionChange={setSelectedDestacadoPosition}
+            loading={loading}
+            submitState={submitState}
+            submitMessage={submitMessage}
+          />
+        </form>
       </AdminLayout>
     </ProtectedRoute>
   );

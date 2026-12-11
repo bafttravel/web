@@ -20,6 +20,8 @@ export const reservationProviderRateSchema = z.object({
 export const packageOperationsSchema = z.object({
   serviceStartTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^$/).default(''),
   serviceCompletionDelayHours: z.number().int().min(0).max(MAX_SERVICE_COMPLETION_DELAY_HOURS).default(DEFAULT_SERVICE_COMPLETION_DELAY_HOURS),
+  sellerHotelIds: z.array(z.string().min(1).max(128).refine((id) => !id.includes('/')))
+    .refine((ids) => new Set(ids).size === ids.length, 'No se puede confirmar el mismo hotel más de una vez').optional(),
   hotels: z.array(z.object({ hotelId: z.string().min(1), cash: commissionRuleSchema.nullable(), deposit: commissionRuleSchema.nullable().optional(), creditCard: commissionRuleSchema.nullable().optional(), bank: commissionRuleSchema.nullable().optional() })).max(MAX_PACKAGE_COMMISSION_HOTELS),
   providers: z.array(z.object({ providerId: z.string().min(1), rule: commissionRuleSchema })).max(30),
   // Liquidaciones uses this confirmation to distinguish an agreed zero cost from the initial value.

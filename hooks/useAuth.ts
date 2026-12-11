@@ -1,97 +1,105 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
-import { User, onAuthStateChanged, signOut } from 'firebase/auth';
+import { useSyncExternalStore } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { getAuthInstance } from '@/lib/firebase';
 import { SessionManager } from '@/lib/auth/sessionManager';
-import { configureAuthPersistence, validateAdminDomain } from '@/lib/auth/authConfig';
+import { validateAdminDomain } from '@/lib/auth/authConfig';
+
+type AuthState = { user: User | null; loading: boolean; error: string | null };
+
+const initialState: AuthState = { user: null, loading: true, error: null };
+const listeners = new Set<() => void>();
+const groupStorageKey = 'baft:auth:window-group';
+const logoutPrefix = 'baft:auth:closed:';
+let state = initialState;
+let started = false;
+
+function publish(next: AuthState) {
+  state = next;
+  for (const listener of listeners) listener();
+}
+
+function getLogoutKey() {
+  try {
+    let group = window.sessionStorage.getItem(groupStorageKey);
+    if (!group) {
+      group = window.crypto.randomUUID();
+      window.sessionStorage.setItem(groupStorageKey, group);
+    }
+    return `${logoutPrefix}${group}`;
+  } catch {
+    return null;
+  }
+}
+
+function forgetWindowGroup() {
+  try { window.sessionStorage.removeItem(groupStorageKey); } catch { /* Storage may be disabled. */ }
+}
+
+export async function logout() {
+  const auth = getAuthInstance();
+  const uid = auth.currentUser?.uid;
+  const logoutKey = getLogoutKey();
+  await signOut(auth);
+  forgetWindowGroup();
+  if (uid && logoutKey) {
+    try { window.localStorage.setItem(logoutKey, uid); } catch { /* Firebase still closes this tab. */ }
+  }
+  try { SessionManager.getInstance().clearSession(); } catch { /* Session metadata does not control Firebase. */ }
+}
+
+function observeAuth() {
+  if (!validateAdminDomain()) {
+    publish({ user: null, loading: false, error: null });
+    return;
+  }
+
+  try {
+    // An internal tab has already received a copy of sessionStorage when it opens.
+    if (window.opener) window.opener = null;
+    const auth = getAuthInstance();
+    const handleError = () => publish({ user: null, loading: false, error: 'No se pudo restaurar la sesión de BAFT.' });
+    const closeLocalSession = () => {
+      publish({ user: null, loading: false, error: null });
+      void signOut(auth).catch(handleError);
+    };
+    window.addEventListener('storage', (event) => {
+      if (event.key?.startsWith(logoutPrefix) && event.key === getLogoutKey() &&
+          auth.currentUser && event.newValue === auth.currentUser.uid) closeLocalSession();
+    });
+    onAuthStateChanged(auth, (user) => {
+      if (!user) forgetWindowGroup();
+      else {
+        const logoutKey = getLogoutKey();
+        let closed = false;
+        try { closed = logoutKey !== null && window.localStorage.getItem(logoutKey) === user.uid; }
+        catch { /* A blocked storage provider is not an invalid Firebase session. */ }
+        if (closed) {
+          closeLocalSession();
+          return;
+        }
+      }
+      publish({ user, loading: false, error: null });
+    }, handleError);
+  } catch {
+    publish({ user: null, loading: false, error: 'No se pudo iniciar la autenticación de BAFT.' });
+  }
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  if (!started) {
+    started = true;
+    observeAuth();
+  }
+  return () => { listeners.delete(listener); };
+}
+
+const getState = () => state;
+const getInitialState = () => initialState;
 
 export function useAuth() {
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [sessionManager] = useState(() => SessionManager.getInstance());
-
-  // Función para cerrar sesión de forma segura
-  const logout = useCallback(async () => {
-    try {
-      const auth = getAuthInstance();
-      sessionManager.clearSession();
-      await signOut(auth);
-      console.log('✅ Sesión cerrada correctamente');
-    } catch (error) {
-      console.error('❌ Error cerrando sesión:', error);
-    }
-  }, [sessionManager]);
-
-  useEffect(() => {
-    // Validar dominio permitido
-    if (!validateAdminDomain()) {
-      console.warn('⚠️ Dominio no autorizado para panel admin');
-      setLoading(false);
-      return;
-    }
-
-    // Lazy load auth solo cuando sea necesario
-    const auth = getAuthInstance();
-    
-    // Configurar persistencia por defecto
-    configureAuthPersistence(auth, true).catch(console.error);
-
-    // Listener de cambios de autenticación
-    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
-      if (firebaseUser) {
-        // Verificar sesión existente
-        const existingSession = sessionManager.getSession();
-        
-        if (existingSession && existingSession.userId === firebaseUser.uid) {
-          // Sesión válida existente
-          setUser(firebaseUser);
-          console.log('✅ Sesión restaurada para:', firebaseUser.email);
-        } else if (existingSession && existingSession.userId !== firebaseUser.uid) {
-          // Sesión de otro usuario, limpiar
-          console.warn('⚠️ Sesión de usuario diferente detectada, limpiando...');
-          sessionManager.clearSession();
-          signOut(getAuthInstance());
-          setUser(null);
-        } else {
-          // Nueva sesión, crear registro
-          sessionManager.createSession(firebaseUser, true);
-          setUser(firebaseUser);
-          console.log('✅ Nueva sesión creada para:', firebaseUser.email);
-        }
-      } else {
-        // No hay usuario autenticado
-        sessionManager.clearSession();
-        setUser(null);
-      }
-      
-      setLoading(false);
-    });
-
-    // Verificar sesión al cargar
-    const existingSession = sessionManager.getSession();
-    if (existingSession) {
-      console.log('🔄 Verificando sesión existente...');
-    }
-
-    // Cleanup al desmontar
-    return () => {
-      unsubscribe();
-    };
-  }, [sessionManager]);
-
-  // Cleanup al desmontar el componente
-  useEffect(() => {
-    return () => {
-      // No destruir sessionManager aquí ya que es singleton
-    };
-  }, []);
-
-  return { 
-    user, 
-    loading, 
-    logout,
-    sessionManager 
-  };
+  return { ...useSyncExternalStore(subscribe, getState, getInitialState), logout };
 }
 

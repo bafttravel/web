@@ -5,7 +5,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import type { Reservation } from '../components/landing-reserva/types.ts';
 import { reservationOperationLabels } from '../lib/admin/reservation-operation-labels.ts';
 import { normalizeSalesReservationCode, salesReservationCodeQuery, salesReservationCodeValues } from '../lib/admin/sales-search.ts';
-import { listReservationProviders, snapshotOperations } from '../lib/operations/server.ts';
+import { loadReservationCatalog, snapshotOperations } from '../lib/operations/server.ts';
 import { EMPTY_PACKAGE_OPERATIONS, EMPTY_RESERVATION_OPERATIONS } from '../lib/operations/types.ts';
 import { reservationBusinessStatus, reservationServiceExecuted } from '../lib/reservas/business-status.ts';
 import { repriceItinerary } from '../lib/reservas/itinerary-pricing.ts';
@@ -347,9 +347,10 @@ test('la operación usa únicamente proveedores activos de la excursión y conse
       refs.map(({ id }) => ({ id, exists: id in counterparties, data: () => counterparties[id] })),
   } as unknown as Firestore;
   const options = { selectProvider: true, db };
-  assert.deepEqual(await listReservationProviders(db, 'excursion'), [
-    { id: 'norte', name: 'Operador Norte', rule }, { id: 'sur', name: 'Operador Sur', rule },
-  ]);
+  assert.deepEqual(await loadReservationCatalog(db, 'excursion'), {
+    providers: [{ id: 'norte', name: 'Operador Norte', rule }, { id: 'sur', name: 'Operador Sur', rule }],
+    sellerHotelIds: null,
+  });
   await assert.rejects(snapshotOperations(EMPTY_RESERVATION_OPERATIONS, packageOps, options), /Seleccioná un proveedor/);
   for (const providerId of ['inactivo', 'otro']) {
     await assert.rejects(snapshotOperations({ ...EMPTY_RESERVATION_OPERATIONS, providerId }, packageOps, options), /no está disponible/);
@@ -372,6 +373,42 @@ test('la operación usa únicamente proveedores activos de la excursión y conse
       pickupHotelId: 'retiro', pickupHotelName: 'Hotel Centro', pickupAddress: 'Av. Roca 100', pickupTime: '07:30' },
   }), { sellerHotel: 'Hotel Lago', pickupLabel: 'Hotel de retiro', pickup: 'Hotel Centro — Av. Roca 100', pickupTime: '07:30', providers: 'Operador Sur' });
   assert.equal(reservationOperationLabels({ customerHotel: 'Hostería histórica' }).pickup, 'Hostería histórica');
+});
+
+test('los hoteles confirmados limitan asignaciones nuevas y cambios de vendedor, sin tocar el retiro ni la comisión histórica', async () => {
+  const rate = { type: 'percent', value: 12, currency: 'ARS' } as const;
+  const historicalRate = { ...rate, value: 8 };
+  const counterparties = {
+    nuevo: { kind: 'hotel', active: true, name: 'Hotel confirmado', commissions: { cash: rate } },
+    retiro: { kind: 'hotel', active: true, name: 'Hotel de retiro', address: 'Avenida 123' },
+    anterior: { kind: 'hotel', active: true, name: 'Hotel anterior', commissions: { cash: rate } },
+    inactivo: { kind: 'hotel', active: false, name: 'Hotel inactivo' },
+  };
+  let packageOps = { ...EMPTY_PACKAGE_OPERATIONS, sellerHotelIds: ['nuevo', 'inactivo'] };
+  const db = {
+    collection: () => ({ doc: (id: string) => ({ id, get: async () => ({ data: () => packageOps }) }) }),
+    getAll: async (...refs: Array<{ id: keyof typeof counterparties }>) =>
+      refs.map(({ id }) => ({ id, exists: id in counterparties, data: () => counterparties[id] })),
+  } as unknown as Firestore;
+  const input = { ...EMPTY_RESERVATION_OPERATIONS, sellerHotelId: 'nuevo', pickupHotelId: 'retiro', pickupType: 'hotel', commissionMethod: 'cash' } as const;
+  assert.deepEqual((await loadReservationCatalog(db, 'excursion')).sellerHotelIds, ['nuevo', 'inactivo']);
+  const current = await snapshotOperations(input, packageOps, { db });
+  assert.deepEqual(current.commissions, { cash: rate });
+  assert.equal(current.pickupAddress, 'Avenida 123');
+  await assert.rejects(snapshotOperations({ ...input, sellerHotelId: 'inactivo' }, packageOps, { db }), /está inactivo/);
+  await assert.rejects(snapshotOperations({ ...input, sellerHotelId: 'anterior' }, packageOps, { db }), /ya no está confirmado/);
+  const history = { sellerHotelId: 'fuera-del-directorio', sellerHotelName: 'Nombre guardado', commissions: { cash: historicalRate } };
+  const saved = await snapshotOperations({ ...input, sellerHotelId: history.sellerHotelId, notes: 'Nuevo horario acordado' }, packageOps, { db, previousSeller: history });
+  assert.equal(saved.sellerHotelName, history.sellerHotelName);
+  assert.deepEqual(saved.commissions, history.commissions);
+  assert.equal(saved.notes, 'Nuevo horario acordado');
+  assert.deepEqual((await snapshotOperations(input, packageOps, { db, previousSeller: history })).commissions, { cash: rate });
+  packageOps = { ...packageOps, sellerHotelIds: [] };
+  assert.deepEqual((await loadReservationCatalog(db, 'excursion')).sellerHotelIds, []);
+  await assert.rejects(snapshotOperations(input, packageOps, { db, previousSeller: history }), /ya no está confirmado/);
+  assert.equal((await snapshotOperations({ ...input, sellerHotelId: '' }, packageOps, { db })).pickupHotelId, 'retiro');
+  assert.equal((await snapshotOperations(input, EMPTY_PACKAGE_OPERATIONS, { db })).sellerHotelName, 'Hotel confirmado');
+  assert.equal(packageOperationsSchema.safeParse({ ...packageOps, sellerHotelIds: ['nuevo', 'nuevo'] }).success, false);
 });
 
 function configureStatusLinkTest(t: TestContext) {

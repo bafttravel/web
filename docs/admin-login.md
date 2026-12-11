@@ -96,6 +96,8 @@ Se solicita el correo de la cuenta y se envía un enlace de Firebase para elegir
 
 La opción “Recordarme” selecciona `browserLocalPersistence`; si se desmarca, se usa `browserSessionPersistence`. Además se guarda una sesión propia con email, UID, dispositivo, fecha de login, última actividad y preferencia de persistencia.
 
+El panel reutiliza una sola sesión de Firebase por pestaña y consulta los permisos en segundo plano. **Abrir en otra pestaña** en el menú o en el buscador mantiene la sesión, incluso si es temporal. Cerrar una pestaña deja las demás abiertas; **Cerrar sesión** también cierra las pestañas que comparten esa sesión. La persistencia solo cambia al iniciar sesión.
+
 `/vendedor/login` redirige al formulario común en `/admin/login`. Una cuenta con ambos permisos puede abrir el **Portal de vendedores** desde la barra superior de Administración y usar **Volver a Administración** desde Vendedores, con la misma sesión. Si el vendedor todavía usa una contraseña temporal, el portal le pide cambiarla antes de mostrar sus datos.
 
 ## Recuperación de contraseña

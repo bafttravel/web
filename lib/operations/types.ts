@@ -33,6 +33,8 @@ export type Counterparty = {
 export type PackageOperations = {
   serviceStartTime?: string;
   serviceCompletionDelayHours?: number;
+  /** Older excursions without a confirmed list admit any active seller; an empty list admits none. */
+  sellerHotelIds?: string[];
   hotels: Array<{ hotelId: string; cash: CommissionRule | null; deposit?: CommissionRule | null; creditCard?: CommissionRule | null; bank?: CommissionRule | null }>;
   providers: Array<{ providerId: string; rule: CommissionRule }>;
   costsComplete: boolean;
@@ -62,6 +64,7 @@ export type ReservationOperations = Omit<ReservationOperationsInput, 'providerId
   version: 1;
 };
 export type ReservationProviderOption = { id: string; name: string; rule?: CommissionRule };
+export type ReservationCatalog = { providers: ReservationProviderOption[]; sellerHotelIds: string[] | null };
 export type PaymentRecord = {
   id: string;
   reservationId: string;

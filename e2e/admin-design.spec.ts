@@ -11,7 +11,7 @@ async function chooseCatalog(input: Locator, query: string, option = query) {
 test('reservation operations preview replacement, current and custom supplier rates', async ({ page }) => {
   await page.route('**/api/admin/reservation-operations?*', (route) => {
     expect(route.request().headers().authorization).toBe('Bearer test-only');
-    return route.fulfill({ json: { providers: [
+    return route.fulfill({ json: { sellerHotelIds: null, providers: [
       { id: 'fixture-guide', name: 'Guía local', rule: { type: 'per_person', value: 5250.25, currency: 'ARS' } },
       { id: 'fixture-other-guide', name: 'Guía del sur', rule: { type: 'per_booking', value: 16000, currency: 'ARS' } },
     ] } });
@@ -41,6 +41,34 @@ test('reservation operations preview replacement, current and custom supplier ra
   await expect(assigned.getByRole('button', { name: 'Editar tarifa para esta reserva' })).toBeEnabled();
   await page.getByLabel('Estado de prueba').selectOption({ label: 'Cancelada' });
   await expect(assigned.getByRole('button', { name: 'Editar tarifa para esta reserva' })).toHaveCount(0);
+});
+
+test('editing an existing reservation updates the seller list and keeps pickup independent', async ({ page }) => {
+  let sellerHotelIds = ['fixture-seller-a'];
+  const counterparties = [
+    { id: 'fixture-hotel', kind: 'hotel', active: true, name: 'Hostería de Prueba', address: 'Avenida del Lago 100' },
+    { id: 'fixture-seller-a', kind: 'hotel', active: true, name: 'Hotel Austral' },
+    { id: 'fixture-seller-b', kind: 'hotel', active: true, name: 'Hotel Patagonia' },
+  ];
+  await page.route('**/api/admin/counterparties', (route) => route.fulfill({ json: { counterparties } }));
+  await page.route('**/api/admin/reservation-operations?*', (route) => route.fulfill({ json: { providers: [], sellerHotelIds } }));
+  await page.goto('/e2e/admin-design?screen=voucher');
+  await page.getByRole('button', { name: 'Editar operación', exact: true }).click();
+  const seller = page.getByRole('combobox', { name: 'Hotel que realizó la venta' });
+  const pickup = page.getByRole('combobox', { name: 'Hotel de retiro' });
+  await page.getByRole('group', { name: '¿Quién realizó la venta?' }).getByRole('button', { name: 'Hotel', exact: true }).click();
+  await expect(pickup).toHaveValue('Hostería de Prueba');
+  await expect(seller).toBeEnabled();
+  await seller.click();
+  await expect(page.getByRole('listbox', { name: 'Hotel que realizó la venta' }).getByRole('option')).toHaveText(['Hotel Austral']);
+  await chooseCatalog(seller, 'Hotel Austral');
+  sellerHotelIds = ['fixture-seller-b'];
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.getByText('El hotel elegido ya no está disponible para esta excursión.')).toBeVisible();
+  await chooseCatalog(seller, 'Hotel Patagonia');
+  await expect(seller).toHaveValue('Hotel Patagonia');
+  await expect(pickup).toHaveValue('Hostería de Prueba');
+  await expect(page.getByText('Avenida del Lago 100', { exact: true })).toBeVisible();
 });
 
 test('reservation attachment thumbnails render images and the first PDF page with a fallback for other files', async ({ page }) => {
@@ -235,7 +263,7 @@ test('Comunicación consulta cada envío y se actualiza sin perder el formulario
 });
 
 test('la reserva manual permite elegir una excursión oculta habilitada y excluye borradores', async ({ page }) => {
-  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [] } }));
+  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [], sellerHotelIds: null } }));
   await page.route('**/api/admin/reservas', async (route) => {
     expect(route.request().method()).toBe('POST');
     expect(route.request().postDataJSON()).toMatchObject({ packageId: 'fixture-internal', date: '2030-01-17' });
@@ -254,7 +282,7 @@ test('la reserva manual permite elegir una excursión oculta habilitada y excluy
 });
 
 test('manual creation opens and closes its single addon catalog with the right icon and no room field', async ({ page }, testInfo) => {
-  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [] } }));
+  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [], sellerHotelIds: null } }));
   await page.goto('/e2e/admin-design?screen=reservation-form');
   const open = page.getByRole('button', { name: 'Buscar adicionales', exact: true });
   await expect(open).toHaveCount(1);
@@ -278,7 +306,7 @@ test('manual creation opens and closes its single addon catalog with the right i
   await expect(open).toHaveAttribute('aria-expanded', 'false');
 });
 
-test('manual reservation only offers providers of the selected excursion', async ({ page }) => {
+test('manual reservation only offers hotels and providers of the selected excursion', async ({ page }) => {
   await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [] } }));
   await page.route('**/api/admin/reservation-operations?*', (route) => {
     expect(route.request().headers().authorization).toBe('Bearer preview-test-token');
@@ -286,26 +314,33 @@ test('manual reservation only offers providers of the selected excursion', async
     const providers = id === 'fixture-trekking'
       ? [{ id: 'ice', name: 'Navegación Sur' }, { id: 'snow', name: 'Patagonia Trek' }]
       : id === 'fixture-glaciers' ? [{ id: 'boat', name: 'Glaciares Aventura' }] : [];
-    return route.fulfill({ json: { providers } });
+    const sellerHotelIds = id === 'fixture-trekking' ? ['hotel-1'] : id === 'fixture-glaciers' ? ['hotel-0'] : [];
+    return route.fulfill({ json: { providers, sellerHotelIds } });
   });
   await page.route('**/api/admin/reservas', (route) => {
-    expect(route.request().postDataJSON()).toMatchObject({ packageId: 'fixture-trekking', operations: { providerId: 'snow' } });
+    expect(route.request().postDataJSON()).toMatchObject({ packageId: 'fixture-trekking', operations: { providerId: 'snow', sellerHotelId: 'hotel-1' } });
     return route.fulfill({ json: { id: 'demo-proveedor' } });
   });
   await page.goto('/e2e/admin-design?screen=reservation-form');
   const excursion = page.getByRole('combobox', { name: 'Excursión', exact: true });
   const provider = page.getByRole('combobox', { name: 'Proveedor de la excursión', exact: true });
+  const seller = page.getByRole('combobox', { name: 'Hotel que realizó la venta' });
   const summary = page.getByRole('complementary', { name: 'Resumen de la reserva' });
   await chooseCatalog(provider, 'Navegación Sur');
   await expect(summary).toContainText('Navegación Sur');
   await chooseCatalog(excursion, 'Todo Glaciares');
   await expect(provider).toHaveCount(0);
   await expect(page.getByText(/Se asigna automáticamente/)).toContainText('Glaciares Aventura');
+  await page.getByRole('group', { name: '¿Quién realizó la venta?' }).getByRole('button', { name: 'Hotel', exact: true }).click();
+  await chooseCatalog(seller, 'Hotel Lago Austral');
   await chooseCatalog(excursion, 'Servicio a coordinar');
   await expect(page.getByText('No hay proveedores activos configurados para esta excursión.')).toBeVisible();
+  await expect(seller).toBeDisabled();
   await chooseCatalog(excursion, 'Minitrekking');
   await expect(summary).toContainText('Por seleccionar');
   await chooseCatalog(provider, 'Patagonia Trek');
+  await chooseCatalog(seller, 'Patagonia Suites');
+  await page.getByRole('combobox', { name: 'Medio de pago de la reserva' }).selectOption('cash');
   await page.getByRole('textbox', { name: 'Nombre', exact: true }).fill('Nombre de prueba');
   await page.getByRole('textbox', { name: 'Apellido', exact: true }).fill('Ejemplo');
   await page.getByRole('button', { name: 'Crear reserva', exact: true }).click();
@@ -313,7 +348,7 @@ test('manual reservation only offers providers of the selected excursion', async
 });
 
 test('complete reservation form has semantic typography on desktop and mobile', async ({ page }) => {
-  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [] } }));
+  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [], sellerHotelIds: null } }));
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto('/e2e/admin-design?screen=reservation-form');
@@ -339,7 +374,7 @@ test('manual reservations attach files after saving and retry only the failed fi
   let creations = 0;
   const attempts: string[] = [];
   const genericUploads: string[] = [];
-  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [] } }));
+  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [], sellerHotelIds: null } }));
   await page.route('**/api/upload', async (route) => {
     genericUploads.push(route.request().method());
     await route.abort();
@@ -387,7 +422,7 @@ test('manual reservations attach files after saving and retry only the failed fi
 });
 
 test('manual reservation offers all initial states and requires a matching real collection', async ({ page }) => {
-  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [] } }));
+  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [], sellerHotelIds: null } }));
   const creations: Record<string, unknown>[] = [];
   await page.route('**/api/admin/reservas', async (route) => {
     creations.push(route.request().postDataJSON());
@@ -444,7 +479,7 @@ test('manual reservation offers all initial states and requires a matching real 
 });
 
 test('complete manual editor keeps excursion dates, pickup time and one live summary together', async ({ page }, testInfo) => {
-  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [] } }));
+  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [], sellerHotelIds: null } }));
   await page.setViewportSize({ width: 1440, height: 1100 });
   await page.goto('/e2e/admin-design?screen=reservation-form');
   const summary = page.getByRole('complementary', { name: 'Resumen de la reserva', exact: true });
@@ -1326,71 +1361,216 @@ test('file selection works with a keyboard and independent image pickers on mobi
   await expect(page.locator('body')).not.toContainText(/Choose File|No file chosen/);
 });
 
-test('excursion hotel commissions apply to all active hotels or one hotel without changing other rates', async ({ page }) => {
+test('excursion edit header follows the draft title, visibility and unsaved changes', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/e2e/admin-design?screen=excursion-edit');
+  const header = page.locator('.admin-excursion-header');
+  const title = page.locator('#titulo');
+  const nav = page.getByRole('navigation', { name: 'Secciones de la excursión' });
+  await expect(header.getByRole('heading', { name: 'Pasarelas del glaciar' })).toBeVisible();
+  await expect(header.locator('img')).toHaveCount(1);
+  await expect(header.getByText('Visible en la web', { exact: true })).toBeVisible();
+  await expect(header.getByText('Cambios sin guardar')).toHaveCount(0);
+  await expect(header.getByRole('link', { name: 'Volver a Excursiones' })).toHaveAttribute('href', '/admin/paquetes');
+
+  await title.fill('Pasarelas del glaciar al amanecer');
+  await expect(header.getByRole('heading', { name: 'Pasarelas del glaciar al amanecer' })).toBeVisible();
+  await expect(header.getByText('Cambios sin guardar')).toBeVisible();
+  await title.fill('Pasarelas del glaciar');
+  await expect(header.getByText('Cambios sin guardar')).toHaveCount(0);
+
+  const publication = nav.getByRole('link', { name: 'Publicación', exact: true });
+  await publication.click();
+  await expect(publication).toHaveAttribute('aria-current', 'location');
+  await page.locator('#visible').click();
+  await expect(header.getByText('Oculta al guardar', { exact: true })).toBeVisible();
+  await expect(header.getByText('Cambios sin guardar')).toBeVisible();
+  await page.locator('#visible').click();
+  await expect(header.getByText('Visible en la web', { exact: true })).toBeVisible();
+  await expect(header.getByText('Cambios sin guardar')).toHaveCount(0);
+
+  const inclusion = page.getByPlaceholder('Ej: Vuelos ida y vuelta');
+  await inclusion.fill('Guía bilingüe');
+  await inclusion.press('Enter');
+  await expect(header.getByText('Cambios sin guardar')).toBeVisible();
+  await header.getByRole('button', { name: 'Guardar cambios', exact: true }).click();
+  await expect(page.getByLabel('Resultado del formulario de prueba')).toHaveText('Formulario enviado: Pasarelas del glaciar');
+});
+
+test('excursion create header submits the form and keeps mobile navigation synchronized', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/e2e/admin-design?screen=excursion-create');
+  const header = page.locator('.admin-excursion-header');
+  const title = page.locator('#titulo');
+  const nav = page.getByRole('navigation', { name: 'Secciones de la excursión' });
+  const create = header.getByRole('button', { name: 'Crear excursión', exact: true });
+  await expect(header.getByRole('heading', { name: 'Nueva excursión' })).toBeVisible();
+  await expect(header.getByText('Sin guardar', { exact: true })).toBeVisible();
+  await expect(header.getByText('Visible al crear', { exact: true })).toBeVisible();
+  await create.click();
+  await expect(page.getByLabel('Resultado del formulario de prueba')).toHaveText('Formulario inválido');
+
+  const name = 'Navegación por el lago entre bosques, glaciares y miradores de la Patagonia';
+  await title.fill(name);
+  await expect(header.getByRole('heading', { name })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await create.click();
+  await expect(page.getByLabel('Resultado del formulario de prueba')).toHaveText(`Formulario enviado: ${name}`);
+
+  const addons = nav.getByRole('link', { name: 'Adicionales', exact: true });
+  await addons.click();
+  await expect(page).toHaveURL(/#adicionales-section$/);
+  await expect(addons).toHaveAttribute('aria-current', 'location');
+  await expect.poll(() => nav.evaluate((element) => Math.round(element.getBoundingClientRect().top))).toBe(60);
+  await page.locator('#imagenes-section').evaluate((element) => element.scrollIntoView({ behavior: 'instant', block: 'start' }));
+  await expect(nav.getByRole('link', { name: 'Imágenes', exact: true })).toHaveAttribute('aria-current', 'location');
+  expect(await nav.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+});
+
+test('excursion hotel table confirms single and selected hotels and edits their commissions', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/e2e/admin-design?screen=excursion-hotels');
   const search = page.getByRole('searchbox', { name: 'Buscar hotel' });
-  const hotels = page.getByRole('list', { name: 'Hoteles del directorio' });
-  const configure = page.getByRole('button', { name: 'Configurar comisión' });
+  const hotels = page.getByRole('table', { name: 'Hoteles del directorio' });
   const dialog = page.getByRole('dialog', { name: 'Configurar comisión' });
   const method = dialog.getByRole('combobox', { name: 'Medio de pago' });
   const condition = dialog.getByRole('combobox', { name: 'Condición de comisión' });
+  const ruleType = dialog.getByRole('combobox', { name: 'Comisión: tipo' });
   const amount = dialog.getByRole('spinbutton', { name: 'Comisión: valor' });
   const apply = dialog.getByRole('button', { name: 'Aplicar comisión' });
   const result = page.getByLabel('Condiciones de prueba');
+  const firstHotel = hotels.getByRole('row').filter({ hasText: 'Hotel Lago Austral' });
+  const master = hotels.getByRole('checkbox', { name: 'Seleccionar todos los hoteles activos' });
+  const editSelection = page.getByRole('button', { name: 'Editar comisiones', exact: true });
+  const confirmSelection = page.getByRole('button', { name: 'Confirmar seleccionados', exact: true });
+  const save = page.getByRole('button', { name: 'Guardar excursión de prueba' });
 
-  await expect(configure).toBeDisabled();
+  await expect(page.getByText('Alcance de edición')).toHaveCount(0);
+  await expect(firstHotel.getByText('8%', { exact: true })).toBeVisible();
+  await expect(firstHotel.getByText('Personalizada')).toHaveCount(3);
+  await expect(master).not.toBeChecked();
+  await expect(hotels.getByRole('checkbox', { name: 'Seleccionar Estancia del Sur' })).toBeDisabled();
+  await expect(editSelection).toBeDisabled();
+  const hosteria = hotels.getByRole('row').filter({ hasText: 'Hostería del Bosque' });
+  await hosteria.getByRole('button', { name: 'Confirmar hotel Hostería del Bosque' }).click();
+  await expect(hosteria).toContainText('Incluido en la excursión');
+  await save.click();
+  const individual = JSON.parse(await result.textContent() ?? '{}');
+  expect(individual.sellerHotelIds).toEqual(['fixture-h3']);
+  expect(individual.hotels.map(({ hotelId }: { hotelId: string }) => hotelId)).toEqual(['fixture-h1', 'fixture-h4']);
+  await page.getByRole('combobox', { name: 'Tipo de comisión' }).selectOption('inherited');
+  await expect(hotels.locator('tbody').getByRole('row')).toHaveCount(2);
+  await expect(firstHotel).toHaveCount(0);
+
   await search.fill('hosteria bosque');
   await search.press('Enter');
-  await expect(result).toBeEmpty();
-  await expect(hotels.getByRole('checkbox')).toHaveCount(1);
-  await expect(hotels.getByRole('checkbox', { name: 'Hostería del Bosque' })).toBeVisible();
-  await page.getByRole('button', { name: 'Seleccionar todos los hoteles activos' }).click();
-  await expect(page.getByText('3 hoteles seleccionados', { exact: true })).toBeVisible();
-  await search.clear();
-  await expect(hotels.getByRole('checkbox', { name: 'Estancia del Sur' })).not.toBeChecked();
+  await expect(result).toHaveText(JSON.stringify(individual));
+  await hotels.getByRole('checkbox', { name: 'Seleccionar Hostería del Bosque' }).check();
+  await search.fill('Patagonia');
+  await hotels.getByRole('checkbox', { name: 'Seleccionar Patagonia Suites' }).check();
+  await expect(page.getByText('2 hoteles seleccionados', { exact: true })).toBeVisible();
+  await expect(page.getByText('1 fuera de los filtros actuales.', { exact: true })).toBeVisible();
+  await expect(master).toHaveAttribute('aria-checked', 'mixed');
+  await editSelection.click();
+  await method.selectOption('deposit');
+  await condition.selectOption('custom');
+  await ruleType.selectOption('per_person');
+  await amount.fill('1500');
+  await expect(dialog.getByLabel('Resumen del cambio')).toContainText('2 de 2');
+  await apply.click();
+  await expect(dialog).toHaveCount(0);
 
-  await configure.click();
+  await master.check();
+  await expect(page.getByText('3 hoteles seleccionados', { exact: true })).toBeVisible();
+  await master.uncheck();
+  await page.getByRole('button', { name: 'Todos', exact: true }).click();
+  await expect(master).toBeChecked();
+  await confirmSelection.click();
+  await expect(confirmSelection).toBeDisabled();
+  await editSelection.click();
   await method.selectOption('creditCard');
-  await expect(dialog.getByText(/Se reemplazará 1 condición existente/)).toBeVisible();
+  const replacement = dialog.getByRole('combobox', { name: /^Condiciones personalizadas/ });
+  await expect(replacement).toHaveValue('keep');
   await condition.selectOption('custom');
   await amount.fill('101');
   await apply.click();
   await expect(dialog.getByRole('alert')).toHaveText('Ingresá un porcentaje entre 0 y 100.');
   await amount.fill('12');
+  await expect(dialog.getByLabel('Resumen del cambio')).toContainText('2 de 3');
   await apply.click();
   await expect(dialog).toHaveCount(0);
-  await expect(hotels.getByText(/Tarjeta de crédito: 12%/)).toHaveCount(3);
+  await search.clear();
+  await page.getByRole('combobox', { name: 'Tipo de comisión' }).selectOption('all');
+  await expect(hotels.getByRole('row').filter({ hasText: 'Patagonia Suites' }).getByText('12%', { exact: true })).toBeVisible();
+  await expect(hosteria.getByText('12%', { exact: true })).toBeVisible();
+  await expect(firstHotel.getByText('7%', { exact: true })).toHaveCount(2);
 
-  await page.getByRole('button', { name: 'Limpiar selección' }).click();
-  await hotels.getByRole('checkbox', { name: 'Patagonia Suites' }).check();
-  await configure.click();
+  await editSelection.click();
+  await method.selectOption('creditCard');
+  await replacement.selectOption('replace');
+  await condition.selectOption('custom');
+  await amount.fill('12');
+  await expect(dialog.getByLabel('Resumen del cambio')).toContainText('1 de 3');
+  await apply.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(firstHotel.getByText('12%', { exact: true })).toBeVisible();
+
+  const single = hotels.getByRole('button', { name: 'Editar comisión de Patagonia Suites' });
+  await single.click();
+  await expect(dialog.getByText(/Patagonia Suites.*Solo se modifica/)).toBeVisible();
   await method.selectOption('creditCard');
   await expect(amount).toHaveValue('12');
-  await dialog.getByRole('combobox', { name: 'Comisión: tipo' }).selectOption('per_booking');
+  await ruleType.selectOption('per_booking');
   await dialog.getByRole('combobox', { name: 'Comisión: moneda' }).selectOption('USD');
   await amount.fill('25.50');
   await apply.click();
-  await expect(hotels.getByText(/Tarjeta de crédito: 25,5 USD por reserva/)).toHaveCount(1);
+  await expect(hotels.getByText('25,5 USD por reserva', { exact: true })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Guardar excursión de prueba' }).click();
-  const saved = JSON.parse(await result.textContent() ?? '[]');
+  await save.click();
+  const { hotels: saved, sellerHotelIds: confirmed } = JSON.parse(await result.textContent() ?? '{}');
+  expect([...confirmed].sort()).toEqual(['fixture-h1', 'fixture-h2', 'fixture-h3']);
   const percentage = (value: number) => ({ type: 'percent', value, currency: 'ARS' });
+  const manualDeposit = { type: 'per_person', value: 1500, currency: 'ARS' };
   expect(saved).toEqual(expect.arrayContaining([
     { hotelId: 'fixture-h1', cash: percentage(8), deposit: percentage(7), creditCard: percentage(12) },
-    { hotelId: 'fixture-h2', cash: null, deposit: null, creditCard: { type: 'per_booking', value: 25.5, currency: 'USD' } },
-    { hotelId: 'fixture-h3', cash: null, deposit: null, creditCard: percentage(12) },
+    { hotelId: 'fixture-h2', cash: null, deposit: manualDeposit, creditCard: { type: 'per_booking', value: 25.5, currency: 'USD' } },
+    { hotelId: 'fixture-h3', cash: null, deposit: manualDeposit, creditCard: percentage(12) },
     { hotelId: 'fixture-h4', cash: percentage(5), deposit: null, creditCard: null },
   ]));
   expect(saved).toHaveLength(4);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
-  await configure.click();
+  await single.click();
   await method.selectOption('creditCard');
   await condition.selectOption('default');
   await apply.click();
-  await page.getByRole('button', { name: 'Guardar excursión de prueba' }).click();
-  expect(JSON.parse(await result.textContent() ?? '[]')).toEqual(saved.filter(({ hotelId }: { hotelId: string }) => hotelId !== 'fixture-h2'));
+  await hosteria.getByRole('button', { name: 'Quitar Hostería del Bosque de la excursión' }).click();
+  await save.click();
+  const updated = JSON.parse(await result.textContent() ?? '{}');
+  expect(updated.sellerHotelIds.sort()).toEqual(['fixture-h1', 'fixture-h2']);
+  expect(updated.hotels).toEqual(saved.map((hotel: { hotelId: string }) =>
+    hotel.hotelId === 'fixture-h2' ? { ...hotel, creditCard: null } : hotel));
+});
+
+test('excursion hotel directory expands commission cards on mobile and keeps the editor in view', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/e2e/admin-design?screen=excursion-hotels');
+  const row = page.getByRole('row').filter({ hasText: 'Hotel Lago Austral' });
+  await expect(page.getByRole('checkbox', { name: 'Seleccionar todos los hoteles activos' })).toBeVisible();
+  const details = row.getByRole('button', { name: 'Ver comisiones' });
+  await expect(details).toHaveAttribute('aria-expanded', 'false');
+  await expect(row.getByText('8%', { exact: true })).toBeHidden();
+  await details.click();
+  await expect(row.getByRole('button', { name: 'Ocultar comisiones' })).toHaveAttribute('aria-expanded', 'true');
+  await expect(row.getByText('8%', { exact: true })).toBeVisible();
+  const edit = row.getByRole('button', { name: 'Editar comisión de Hotel Lago Austral' });
+  await edit.click();
+  const dialog = page.getByRole('dialog', { name: 'Configurar comisión' });
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate((element) => element.getBoundingClientRect().right <= innerWidth)).toBe(true);
+  await dialog.getByRole('button', { name: 'Cancelar' }).click();
+  await expect(edit).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
 test('seller hotel search filters active hotels and commits only catalog choices on desktop and mobile', async ({ page }, testInfo) => {

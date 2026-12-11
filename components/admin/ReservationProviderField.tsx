@@ -3,35 +3,39 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { operationsFetch } from '@/lib/operations/client';
-import type { ReservationOperations, ReservationProviderOption } from '@/lib/operations/types';
+import type { ReservationCatalog, ReservationOperations } from '@/lib/operations/types';
 import AdminCatalogSelect from './AdminCatalogSelect';
+import { useCatalogRefresh } from './useCatalogRefresh';
 
-type ProviderCatalog = { providers: ReservationProviderOption[]; status: 'loading' | 'ready' | 'error'; retry: () => void };
+export type ReservationCatalogState = ReservationCatalog & { status: 'loading' | 'ready' | 'error'; retry: () => void };
 
-export function useReservationProviders(packageId: string, getToken?: () => Promise<string>): ProviderCatalog {
-  const [result, setResult] = useState<{ packageId: string; attempt: number; providers: ReservationProviderOption[]; failed?: boolean }>();
-  const [attempt, setAttempt] = useState(0);
+export function useReservationCatalog(packageId: string, getToken?: () => Promise<string>): ReservationCatalogState {
+  const [result, setResult] = useState<{ packageId: string; catalog?: ReservationCatalog }>();
+  const { attempt, retry } = useCatalogRefresh(Boolean(packageId));
   useEffect(() => {
     if (!packageId) return;
-    let active = true;
-    operationsFetch<{ providers: ReservationProviderOption[] }>(`/api/admin/reservation-operations?packageId=${encodeURIComponent(packageId)}`, undefined, getToken)
-      .then(({ providers }) => {
-        if (!Array.isArray(providers)) throw new Error('Catálogo de proveedores inválido.');
-        if (active) setResult({ packageId, attempt, providers });
+    const controller = new AbortController();
+    operationsFetch<ReservationCatalog>(`/api/admin/reservation-operations?packageId=${encodeURIComponent(packageId)}`, { signal: controller.signal }, getToken)
+      .then((catalog) => {
+        if (!Array.isArray(catalog.providers) || (catalog.sellerHotelIds !== null && !Array.isArray(catalog.sellerHotelIds))) {
+          throw new Error('Catálogo de la excursión inválido.');
+        }
+        if (!controller.signal.aborted) setResult({ packageId, catalog });
       })
-      .catch(() => { if (active) setResult({ packageId, attempt, providers: [], failed: true }); });
-    return () => { active = false; };
+      .catch(() => { if (!controller.signal.aborted) setResult({ packageId }); });
+    return () => controller.abort();
   }, [packageId, attempt, getToken]);
-  const current = result?.packageId === packageId && result.attempt === attempt ? result : undefined;
+  const current = result?.packageId === packageId ? result : undefined;
   return {
-    providers: current?.providers ?? [],
-    status: !packageId ? 'ready' : !current ? 'loading' : current.failed ? 'error' : 'ready',
-    retry: () => setAttempt((count) => count + 1),
+    providers: current?.catalog?.providers ?? [],
+    sellerHotelIds: current?.catalog?.sellerHotelIds ?? null,
+    status: !packageId ? 'ready' : !current ? 'loading' : current.catalog ? 'ready' : 'error',
+    retry,
   };
 }
 
 export default function ReservationProviderField({ catalog, value, onChange, existing, disabled = false }: {
-  catalog: ProviderCatalog;
+  catalog: ReservationCatalogState;
   value?: string;
   onChange: (id?: string) => void;
   /** Undefined when creating; an empty array means an existing reservation has no assigned provider. */

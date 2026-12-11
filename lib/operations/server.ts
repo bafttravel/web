@@ -2,7 +2,8 @@ import type { Firestore, Query, QueryDocumentSnapshot, QuerySnapshot, Transactio
 import { FieldPath } from 'firebase-admin/firestore';
 import { adminDb } from '../firebaseAdmin.ts';
 import type { BusinessReservation } from './calculations';
-import type { Counterparty, LedgerEntry, PaymentRecord, ReservationOperations, ReservationOperationsInput, PackageOperations } from './types';
+import type { Counterparty, LedgerEntry, PaymentRecord, ReservationOperations, ReservationOperationsInput, PackageOperations, ReservationCatalog } from './types';
+import { isHotelSellerAllowed, resolveHotelCommissions } from './hotel-commissions.ts';
 
 /** Read every page; never silently cap financial totals at the first 200 records. */
 export async function readAll(query: Query): Promise<Array<Record<string, unknown> & { id: string }>> {
@@ -45,21 +46,24 @@ function activeProviderRules(rules: PackageOperations['providers'], parties: Map
   });
 }
 
-export async function listReservationProviders(db: Firestore, packageId: string) {
+export async function loadReservationCatalog(db: Firestore, packageId: string): Promise<ReservationCatalog> {
   const config = await db.collection('packageOperations').doc(packageId).get();
-  const rules = (config.data() as PackageOperations | undefined)?.providers ?? [];
+  const operations = config.data() as PackageOperations | undefined;
+  const rules = operations?.providers ?? [];
   const parties = await readCounterparties(db, rules.map((row) => row.providerId));
-  return activeProviderRules(rules, parties).map(({ providerId, rule }) => ({ id: providerId, name: parties.get(providerId)!.name, rule }))
+  const providers = activeProviderRules(rules, parties).map(({ providerId, rule }) => ({ id: providerId, name: parties.get(providerId)!.name, rule }))
     .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  return { providers, sellerHotelIds: operations?.sellerHotelIds ?? null };
 }
 
 export async function snapshotOperations(
   input: ReservationOperationsInput,
   packageOps?: PackageOperations,
-  { allowInactive = [], selectProvider = false, preserveProviders, tx, db = adminDb }: {
+  { allowInactive = [], selectProvider = false, preserveProviders, previousSeller, tx, db = adminDb }: {
     allowInactive?: string[];
     selectProvider?: boolean;
     preserveProviders?: Pick<ReservationOperations, 'providers' | 'costsComplete'>;
+    previousSeller?: Pick<ReservationOperations, 'sellerHotelId' | 'sellerHotelName' | 'commissions'>;
     tx?: Transaction;
     db?: Firestore | null;
   } = {},
@@ -67,32 +71,29 @@ export async function snapshotOperations(
   if (!db) throw new Error('Firebase Admin no está configurado');
   const { providerId, ...operationInput } = input;
   const rules = preserveProviders ? [] : packageOps?.providers ?? [];
-  const hotelIds = [input.sellerHotelId, input.pickupType === 'hotel' ? input.pickupHotelId : ''].filter(Boolean);
+  const savedSeller = previousSeller?.sellerHotelId === input.sellerHotelId ? previousSeller : undefined;
+  const sellerId = savedSeller ? '' : input.sellerHotelId;
+  if (sellerId && !isHotelSellerAllowed(packageOps?.sellerHotelIds, sellerId)) {
+    throw new Error('El hotel vendedor ya no está confirmado para esta excursión. Elegí otro hotel.');
+  }
+  const hotelIds = [sellerId, input.pickupType === 'hotel' ? input.pickupHotelId : ''].filter(Boolean);
   const parties = await readCounterparties(db, [...hotelIds, ...rules.map((p) => p.providerId)], tx);
   for (const id of hotelIds) {
     const party = parties.get(id);
     if (!party || party.kind !== 'hotel') throw new Error('El hotel seleccionado ya no está disponible.');
     if (!party.active && !allowInactive.includes(id)) throw new Error(`${party.name} está inactivo`);
   }
-  const seller = parties.get(input.sellerHotelId);
+  const seller = parties.get(sellerId);
   const pickup = input.pickupType === 'hotel' ? parties.get(input.pickupHotelId) : undefined;
   const available = selectProvider ? activeProviderRules(rules, parties) : rules;
   const providerRules = selectProvider && providerId ? available.filter((row) => row.providerId === providerId) : available;
   if (selectProvider && providerId && !providerRules.length) throw new Error('El proveedor seleccionado no está disponible para esta excursión.');
   if (selectProvider && providerRules.length > 1) throw new Error('Seleccioná un proveedor para esta excursión.');
   const override = packageOps?.hotels.find((p) => p.hotelId === seller?.id);
-  const hotelRates = seller?.commissions;
-  const cash = override?.cash ?? hotelRates?.cash;
-  const deposit = override?.deposit !== undefined && override.deposit !== null ? override.deposit : override?.bank ?? hotelRates?.deposit ?? hotelRates?.bank;
-  const creditCard = override?.creditCard !== undefined && override.creditCard !== null ? override.creditCard : override?.bank ?? hotelRates?.creditCard ?? hotelRates?.bank ?? hotelRates?.deposit;
   return {
-    ...operationInput, version: 1, sellerHotelName: seller?.name ?? '', pickupHotelName: pickup?.name ?? '',
+    ...operationInput, version: 1, sellerHotelName: savedSeller?.sellerHotelName ?? seller?.name ?? '', pickupHotelName: pickup?.name ?? '',
     pickupHotelId: pickup?.id ?? '', pickupAddress: pickup?.address || input.pickupAddress,
-    commissions: seller ? {
-      ...(cash ? { cash } : {}),
-      ...(deposit ? { deposit } : {}),
-      ...(creditCard ? { creditCard } : {}),
-    } : null,
+    commissions: savedSeller ? savedSeller.commissions ?? null : seller ? resolveHotelCommissions(seller.commissions, override) : null,
     providers: preserveProviders?.providers ?? providerRules.map((p) => {
       const party = parties.get(p.providerId);
       if (!party || party.kind !== 'provider') throw new Error('Revisá el proveedor configurado para esta excursión.');

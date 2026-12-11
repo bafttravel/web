@@ -12,6 +12,7 @@ const DURATION = 0.2;
  */
 export default function PageTransition({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  if (/^\/(?:admin|vendedor)(?:\/|$)/.test(pathname)) return children;
 
   return (
     <motion.div

@@ -1,6 +1,8 @@
 'use client';
-import ManualReservationFlow, { loadReservationHotels } from './ManualReservationFlow';
-import ReservationProviderField, { useReservationProviders } from './ReservationProviderField';
+import ManualReservationFlow from './ManualReservationFlow';
+import { loadReservationHotels } from './useReservationHotels';
+import ReservationProviderField, { useReservationCatalog } from './ReservationProviderField';
+import { isHotelSellerAllowed } from '@/lib/operations/hotel-commissions';
 import AddonDisclosureButton from './AddonDisclosureButton';
 import { initialReservationStatusError, type InitialPayment } from '@/lib/admin/manual-reservation';
 import AdminDatePicker from './AdminDatePicker';
@@ -224,7 +226,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
       document: traveler.document ?? '',
     }))
   );
-  const providerCatalog = useReservationProviders(hideVendorSelect ? '' : selectedPackageId, getReservationToken);
+  const providerCatalog = useReservationCatalog(hideVendorSelect ? '' : selectedPackageId, getReservationToken);
 
   const selectedPaquete = useMemo(
     () => paquetes.find((item) => item.id === selectedPackageId) ?? null,
@@ -558,7 +560,14 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
     }
     if (!hideVendorSelect && dateOptions.length && !dateOptions.includes(date)) { toast.error('Seleccioná una salida de la excursión elegida'); return; }
     if (!hideVendorSelect && providerCatalog.status !== 'ready') {
-      toast.error('Esperá a que se carguen los proveedores de la excursión.');
+      toast.error('Revisá que se hayan cargado los hoteles y proveedores de la excursión.');
+      return;
+    }
+    if (!hideVendorSelect && operations.sellerHotelId && (
+      !isHotelSellerAllowed(providerCatalog.sellerHotelIds, operations.sellerHotelId) ||
+      !operationalHotels.some(({ id, active }) => id === operations.sellerHotelId && active)
+    )) {
+      toast.error('Elegí un hotel vendedor disponible para esta excursión.');
       return;
     }
     if (!hideVendorSelect && providerCatalog.providers.length > 1 && !operations.providerId) {
@@ -1245,7 +1254,8 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
               ) : null}
               </section>
 
-                {!hideVendorSelect ? <ManualReservationFlow embedded loader={loadManualHotels} onHotelsLoaded={setOperationalHotels} value={operations} onChange={setOperations} total={amountTotal} currency={currency} /> : <section id="reservation-payment" className="space-y-3 rounded-xl border bg-white p-5"><h2 className="font-semibold">Cobro inicial</h2><div className="grid gap-3 sm:grid-cols-2"><label className="text-sm">Medio<select className="h-10 w-full rounded border px-2" value={initialPaymentMethod} onChange={(e) => setInitialPaymentMethod(e.target.value as InitialPayment['method'])}><option value="pending">Sin cobro registrado</option><option value="cash">Efectivo</option><option value="transfer">Transferencia</option><option value="card">Tarjeta</option></select></label><label className="text-sm">Importe (vacío = total)<Input type="number" min="0" step="0.01" disabled={initialPaymentMethod === 'pending'} value={initialAmount} onChange={(e) => setInitialAmount(e.target.value)} /></label></div></section>}
+                 {!hideVendorSelect ? <ManualReservationFlow embedded loader={loadManualHotels} getToken={getReservationToken}
+                   catalog={providerCatalog} onHotelsLoaded={setOperationalHotels} value={operations} onChange={setOperations} total={amountTotal} currency={currency} /> : <section id="reservation-payment" className="space-y-3 rounded-xl border bg-white p-5"><h2 className="font-semibold">Cobro inicial</h2><div className="grid gap-3 sm:grid-cols-2"><label className="text-sm">Medio<select className="h-10 w-full rounded border px-2" value={initialPaymentMethod} onChange={(e) => setInitialPaymentMethod(e.target.value as InitialPayment['method'])}><option value="pending">Sin cobro registrado</option><option value="cash">Efectivo</option><option value="transfer">Transferencia</option><option value="card">Tarjeta</option></select></label><label className="text-sm">Importe (vacío = total)<Input type="number" min="0" step="0.01" disabled={initialPaymentMethod === 'pending'} value={initialAmount} onChange={(e) => setInitialAmount(e.target.value)} /></label></div></section>}
                {!hideVendorSelect && <section id="reservation-payment" aria-labelledby="reservation-payment-title" className="space-y-4">
                  <div className="flex items-center gap-3">
                    <h2 id="reservation-payment-title" className="admin-section-title">04 · Pagos</h2>

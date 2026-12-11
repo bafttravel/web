@@ -105,6 +105,7 @@ test('el ingreso con DNI queda retirado y sus enlaces viejos llevan al login com
   expect(response.status()).toBe(410);
   expect(await response.json()).not.toHaveProperty('customToken');
   for (const path of ['/admin/login/dni', '/vendedor/login/dni']) {
+    await page.goto('about:blank');
     await page.goto(`${path}#enlace-anterior`);
     await expect(page).toHaveURL(/\/admin\/login#inicio$/);
     await expect(page.getByRole('link', { name: 'Ingresar con DNI' })).toHaveCount(0);
@@ -279,3 +280,127 @@ test('la consulta y edición de roles requieren una sesión', async ({ request }
   const write = await request.patch('/api/admin/usuarios', { data: { uid: 'cuenta-prueba', admin: true, vendor: true } });
   expect([401, 403, 500]).toContain(write.status());
 });
+
+for (const remember of [false, true]) {
+  test(`Administración comparte la sesión ${remember ? 'recordada' : 'temporal'} entre pestañas sin borrar el trabajo`, async ({ page, context }) => {
+    test.setTimeout(75_000);
+    const uid = 'admin-pestanas';
+    const email = 'admin@example.test';
+    const now = Math.floor(Date.now() / 1000);
+    const token = [{ typ: 'JWT' }, { sub: uid, auth_time: now, iat: now, exp: now + 3600, baftAdmin: true }]
+      .map((value) => Buffer.from(JSON.stringify(value)).toString('base64url')).join('.') + '.fixture';
+    let signIns = 0;
+    let accessReads = 0;
+    let accessStatus = 200;
+    let admin = true;
+    let accessPending: Promise<void> | undefined;
+    await context.route('https://identitytoolkit.googleapis.com/**', (route) => {
+      const endpoint = new URL(route.request().url()).pathname;
+      if (endpoint.endsWith('accounts:signInWithPassword')) {
+        signIns++;
+        return route.fulfill({ json: { localId: uid, idToken: token, refreshToken: 'fixture', expiresIn: '3600' } });
+      }
+      if (endpoint.endsWith('accounts:lookup')) {
+        return route.fulfill({ json: { users: [{ localId: uid, email, emailVerified: true }] } });
+      }
+      return route.abort();
+    });
+    await context.route('https://firestore.googleapis.com/**', (route) => route.abort());
+    await context.route('**/api/auth/access', async (route) => {
+      accessReads++;
+      expect(route.request().headers()['authorization']).toBe(`Bearer ${token}`);
+      await accessPending;
+      if (accessStatus !== 200) return route.fulfill({ status: accessStatus, json: { error: 'Consulta de acceso rechazada' } });
+      return route.fulfill({ json: { uid, admin, vendor: false, superAdmin: false, needsSuperAdminVerification: false, passwordChangeVendorId: null } });
+    });
+    await context.route('**/api/admin/auditoria/sesion', (route) => route.fulfill({ json: { ok: true } }));
+    await context.route('**/api/admin/reportes?*', (route) => route.fulfill({ status: 503, json: { error: 'Sin datos de prueba' } }));
+    await context.route('**/api/admin/usuarios?*', (route) => route.fulfill({ json: { accounts: [], next: null } }));
+    await context.route('**/api/admin/counterparties', (route) => route.fulfill({ json: { counterparties: [] } }));
+
+    const signIn = async () => {
+      await page.getByRole('textbox', { name: 'Email' }).fill(email);
+      await page.getByLabel('Contraseña', { exact: true }).fill('Clave-de-prueba-123!');
+      if (!remember) await page.getByRole('checkbox', { name: 'Recordarme' }).uncheck();
+      await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+      await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible({ timeout: 20_000 });
+    };
+    await page.goto('/admin/login');
+    await signIn();
+    const sidebar = page.getByRole('complementary', { name: 'Navegación de administración' });
+    await sidebar.evaluate((element) => element.setAttribute('data-prueba-persistencia', 'presente'));
+    await sidebar.getByRole('link', { name: 'Usuarios y roles', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Usuarios y roles' })).toBeVisible({ timeout: 15_000 });
+    await expect(sidebar).toHaveAttribute('data-prueba-persistencia', 'presente');
+    expect(accessReads).toBe(1);
+
+    await page.goto('/admin/excursiones/nuevo');
+    const draft = page.locator('#titulo');
+    await draft.fill('Excursión en edición');
+    let releaseAccess: () => void = () => {};
+    accessPending = new Promise<void>((resolve) => { releaseAccess = resolve; });
+    const [dashboard] = await Promise.all([
+      page.waitForEvent('popup'),
+      sidebar.getByRole('link', { name: 'Abrir Dashboard en otra pestaña' }).click(),
+    ]);
+    try {
+      await expect(dashboard.getByRole('complementary', { name: 'Navegación de administración' })).toBeVisible();
+      await expect(dashboard.getByRole('status', { name: 'Cargando contenido' })).toBeVisible();
+      await expect(dashboard.getByText(/Verificando autenticación/)).toHaveCount(0);
+    } finally {
+      accessPending = undefined;
+      releaseAccess();
+    }
+    await expect(dashboard.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
+    await expect.poll(() => dashboard.evaluate(() => window.opener === null)).toBe(true);
+    await dashboard.close();
+    await expect(draft).toHaveValue('Excursión en edición');
+
+    accessStatus = 503;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(page.getByText(/No se pudieron actualizar tus permisos/)).toBeVisible();
+    await expect(draft).toHaveValue('Excursión en edición');
+    accessStatus = 200;
+    await page.getByRole('button', { name: 'Reintentar', exact: true }).click();
+    await expect(page.getByText(/No se pudieron actualizar tus permisos/)).toHaveCount(0);
+
+    await sidebar.getByRole('button', { name: /Ir a una sección/ }).click();
+    const search = page.getByRole('dialog', { name: 'Ir a una sección' });
+    await search.getByRole('textbox', { name: 'Buscar sección' }).fill('usuarios');
+    const [users] = await Promise.all([
+      page.waitForEvent('popup'),
+      search.getByRole('link', { name: 'Abrir Usuarios y roles en otra pestaña' }).click(),
+    ]);
+    await expect(users.getByRole('heading', { name: 'Usuarios y roles' })).toBeVisible();
+    await expect(draft).toHaveValue('Excursión en edición');
+    expect(signIns).toBe(1);
+
+    const independent = await context.newPage();
+    await independent.goto('/admin');
+    if (remember) {
+      await expect(independent.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
+      await context.route('https://securetoken.googleapis.com/**', (route) => route.abort());
+      admin = false;
+      await independent.evaluate(() => window.dispatchEvent(new Event('online')));
+      await expect(independent.getByRole('heading', { name: 'Acceso denegado' })).toBeVisible();
+      await expect(independent.getByRole('heading', { name: 'Dashboard', exact: true })).toHaveCount(0);
+      admin = true;
+    } else {
+      await expect(independent).toHaveURL(/\/admin\/login$/);
+    }
+    await independent.close();
+    await expect(draft).toHaveValue('Excursión en edición');
+
+    await users.getByRole('button', { name: 'Cerrar sesión', exact: true }).click();
+    await expect(users).toHaveURL(/\/admin\/login$/);
+    await expect(page).toHaveURL(/\/admin\/login$/);
+    await expect(page.getByRole('button', { name: 'Iniciar sesión', exact: true })).toBeVisible();
+    if (!remember) {
+      await signIn();
+      accessStatus = 401;
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await expect(page).toHaveURL(/\/admin\/login$/);
+      await expect(page.getByRole('button', { name: 'Iniciar sesión', exact: true })).toBeVisible();
+    }
+  });
+}

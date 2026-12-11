@@ -1,6 +1,6 @@
 'use client';
 
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -16,7 +16,6 @@ import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/compone
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
 import { operationsFetch } from '@/lib/operations/client';
-import { AdminVendorAccess } from '@/components/admin/ProtectedRoute';
 
 const icons: Record<string, Icon> = {
   dashboard: SquaresFour, reservations: CalendarBlank, excursions: Compass, hotels: Buildings,
@@ -26,10 +25,29 @@ const icons: Record<string, Icon> = {
   settings: SlidersHorizontal, documentation: BookOpenText,
 };
 
-type WorkspaceProps = { children: ReactNode; pathname: string; email?: string | null; onLogout?: () => void; loggingOut?: boolean; preview?: boolean; canAccessVendor?: boolean };
+type WorkspaceProps = {
+  children: ReactNode;
+  pathname: string;
+  email?: string | null;
+  onLogout?: () => void;
+  loggingOut?: boolean;
+  preview?: boolean;
+  canAccessVendor?: boolean;
+  canOpenTabs?: boolean;
+};
+
+const WorkspaceContext = createContext(false);
+
+function OpenSectionTab({ href, label, onClick }: { href: string; label: string; onClick: () => void }) {
+  const description = `Abrir ${label} en otra pestaña`;
+  return <a href={href} target="_blank" rel="opener" className="admin-section-tab"
+    aria-label={description} title={description} onClick={onClick}>
+    <ArrowUpRight size={16} aria-hidden="true" />
+  </a>;
+}
 
 /** Presentation is separate from authentication, allowing isolated visual tests with synthetic data. */
-export function AdminWorkspace({ children, pathname, email, onLogout, loggingOut = false, preview = false, canAccessVendor = false }: WorkspaceProps) {
+export function AdminWorkspace({ children, pathname, email, onLogout, loggingOut = false, preview = false, canAccessVendor = false, canOpenTabs = false }: WorkspaceProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -42,6 +60,7 @@ export function AdminWorkspace({ children, pathname, email, onLogout, loggingOut
   const lastSegment = pathname.split('/').filter(Boolean).at(-1) ?? '';
   const subpageTitle = ['nuevo', 'nueva'].includes(lastSegment) ? 'Nuevo registro' : lastSegment === 'buscar' ? 'Búsqueda' : 'Detalle';
   const results = allItems.filter((item) => item.label.toLocaleLowerCase('es').includes(search.toLocaleLowerCase('es')));
+  const closeSearch = () => { setSearchOpen(false); setMobileOpen(false); };
 
   useEffect(() => {
     const saved = localStorage.getItem('baft:admin:sidebar');
@@ -79,7 +98,12 @@ export function AdminWorkspace({ children, pathname, email, onLogout, loggingOut
       <button className="admin-sidebar-search" onClick={() => { setSearch(''); setSearchOpen(true); }} title="Buscar sección (Ctrl + K)"><MagnifyingGlass size={18} /><span>Ir a una sección</span><kbd>⌘ K</kbd></button>
       <nav className="admin-navigation">{adminNavigation.map((group) => <div className="admin-nav-group" key={group.label}><p className="admin-nav-label">{group.label}</p>{group.items.map((item) => {
         const Glyph = icons[item.icon]; const active = isAdminNavigationActive(pathname, item.href);
-        return <Link key={item.href} href={item.href} title={collapsed ? item.label : undefined} aria-label={item.label} aria-current={active ? 'page' : undefined} className="admin-nav-item" onClick={() => setMobileOpen(false)}><Glyph size={19} weight={active ? 'fill' : 'regular'} /><span>{item.label}</span>{active && <span className="admin-nav-dot" />}</Link>;
+        return <div className="admin-nav-entry" key={item.href}>
+          <Link href={item.href} title={collapsed ? item.label : undefined} aria-label={item.label} aria-current={active ? 'page' : undefined} className="admin-nav-item" onClick={() => setMobileOpen(false)}>
+            <Glyph size={19} weight={active ? 'fill' : 'regular'} /><span>{item.label}</span>{active && <span className="admin-nav-dot" />}
+          </Link>
+          {canOpenTabs && <OpenSectionTab href={item.href} label={item.label} onClick={() => setMobileOpen(false)} />}
+        </div>;
       })}</div>)}</nav>
       <div className="admin-sidebar-footer">
         <div className="admin-account"><span className="admin-avatar">{(email?.[0] ?? 'A').toUpperCase()}</span><span className="admin-account-copy"><strong>Administrador</strong><span>{email || 'Panel de gestión'}</span></span><button className="admin-icon-button" title="Cerrar sesión" aria-label="Cerrar sesión" disabled={loggingOut || !onLogout} onClick={onLogout}>{loggingOut ? <CircleNotch size={18} className="animate-spin" /> : <SignOut size={18} />}</button></div>
@@ -105,25 +129,54 @@ export function AdminWorkspace({ children, pathname, email, onLogout, loggingOut
       <footer className="admin-workspace-footer"><span>BAFT · Administración</span><span>Desarrollado por Tucs Digital</span></footer>
     </div>
 
-    <Dialog open={searchOpen} onOpenChange={setSearchOpen}><DialogContent className="admin-command" onOpenAutoFocus={(event) => { event.preventDefault(); searchRef.current?.focus(); }}><DialogTitle>Ir a una sección</DialogTitle><DialogDescription>Buscá por nombre. Acceso rápido con Ctrl / ⌘ K.</DialogDescription><div className="admin-command-input"><MagnifyingGlass size={20} /><input ref={searchRef} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Reservas, hoteles, finanzas…" aria-label="Buscar sección" /></div><nav className="admin-command-results" aria-label="Resultados de navegación">{results.map((item) => { const Glyph = icons[item.icon]; return <Link key={item.href} href={item.href} onClick={() => { setSearchOpen(false); setMobileOpen(false); }}><Glyph size={19} /><span>{item.label}</span><CaretRight size={14} /></Link>; })}{!results.length && <p>No encontramos esa sección.</p>}</nav></DialogContent></Dialog>
+    <Dialog open={searchOpen} onOpenChange={setSearchOpen}>
+      <DialogContent className="admin-command" onOpenAutoFocus={(event) => { event.preventDefault(); searchRef.current?.focus(); }}>
+        <DialogTitle>Ir a una sección</DialogTitle>
+        <DialogDescription>Buscá por nombre. Acceso rápido con Ctrl / ⌘ K.</DialogDescription>
+        <div className="admin-command-input">
+          <MagnifyingGlass size={20} />
+          <input ref={searchRef} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Reservas, hoteles, finanzas…" aria-label="Buscar sección" />
+        </div>
+        <nav className="admin-command-results" aria-label="Resultados de navegación">
+          {results.map((item) => {
+            const Glyph = icons[item.icon];
+            return <div key={item.href} className="admin-command-entry">
+              <Link href={item.href} onClick={closeSearch}><Glyph size={19} /><span>{item.label}</span><CaretRight size={14} /></Link>
+              {canOpenTabs && <OpenSectionTab href={item.href} label={item.label} onClick={closeSearch} />}
+            </div>;
+          })}
+          {!results.length && <p>No encontramos esa sección.</p>}
+        </nav>
+      </DialogContent>
+    </Dialog>
   </div>;
 }
 
-export default function AdminLayout({ children }: { children: ReactNode }) {
+type AdminLayoutProps = Pick<WorkspaceProps, 'children' | 'canAccessVendor' | 'canOpenTabs'>;
+
+export default function AdminLayout(props: AdminLayoutProps) {
+  const hasWorkspace = useContext(WorkspaceContext);
+  return hasWorkspace ? props.children : <PersistentWorkspace {...props} />;
+}
+
+function PersistentWorkspace({ children, canAccessVendor, canOpenTabs }: AdminLayoutProps) {
   const pathname = usePathname(); const router = useRouter(); const { logout, user } = useAuth();
-  const canAccessVendor = useContext(AdminVendorAccess);
   const [loggingOut, setLoggingOut] = useState(false);
   const handleLogout = async () => {
     if (loggingOut) return;
     setLoggingOut(true);
     try {
-      const token = await user?.getIdToken().catch(() => null);
+      const token = user?.getIdToken().catch(() => null);
       await logout();
-      if (token) await operationsFetch('/api/admin/auditoria/sesion', { method: 'POST', body: JSON.stringify({ action: 'logout' }) }, async () => token)
-        .catch((error) => console.error('[auditoria] cierre de sesión', error));
+      void token?.then((value) => value && operationsFetch('/api/admin/auditoria/sesion', {
+        method: 'POST', body: JSON.stringify({ action: 'logout' }), keepalive: true,
+      }, async () => value)).catch((error) => console.error('[auditoria] cierre de sesión', error));
       router.replace('/admin/login');
     } catch { toast.error('No se pudo cerrar la sesión. Intentá nuevamente.'); }
     finally { setLoggingOut(false); }
   };
-  return <AdminWorkspace pathname={pathname} email={user?.email} onLogout={() => void handleLogout()} loggingOut={loggingOut} canAccessVendor={canAccessVendor}>{children}</AdminWorkspace>;
+  return <WorkspaceContext.Provider value>
+    <AdminWorkspace pathname={pathname} email={user?.email} onLogout={user ? () => void handleLogout() : undefined}
+      loggingOut={loggingOut} canAccessVendor={canAccessVendor} canOpenTabs={canOpenTabs}>{children}</AdminWorkspace>
+  </WorkspaceContext.Provider>;
 }

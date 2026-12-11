@@ -43,7 +43,7 @@ import type { ExcursionTypeOption } from '@/lib/packages/package-types';
 
 export default function EditarPaquetePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  const [loading, setLoading] = useState(true);
+  const [loadedId, setLoadedId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [submitState, setSubmitState] = useState<'idle' | 'validating' | 'saving' | 'error'>('idle');
   const [submitMessage, setSubmitMessage] = useState('');
@@ -62,6 +62,8 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
     handleSubmit,
     watch,
     setValue,
+    getValues,
+    reset,
     control,
     formState: { errors },
   } = useForm<PackageAdminFormData>({
@@ -70,25 +72,31 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
   });
 
   useEffect(() => {
+    const controller = new AbortController();
     const fetchData = async () => {
       try {
         const [catData, destacadosOtros] = await Promise.all([
           fetchActiveCategorias(),
           countFeaturedPackages(id),
         ]);
+        if (controller.signal.aborted) return;
         setCategorias(catData);
         setDestacadosCount(destacadosOtros);
 
         // Cargar paquete
         const docRef = doc(db, 'paquetes', id);
         const docSnap = await getDoc(docRef);
+        if (controller.signal.aborted) return;
 
         if (docSnap.exists()) {
+          const privateData = await operationsFetch<{ operations: NonNullable<PackageAdminFormData['operations']> }>(
+            `/api/admin/package-operations?id=${encodeURIComponent(id)}`, { signal: controller.signal },
+          );
+          if (controller.signal.aborted) return;
           const data = syncPackageCategoryData(docSnap.data() as Paquete, catData);
           setCurrentPackage(data);
           setWasDestacado(data.destacado); // Guardar estado original
           setValue('titulo', data.titulo);
-          const privateData = await operationsFetch<{ operations: NonNullable<PackageAdminFormData['operations']> }>(`/api/admin/package-operations?id=${encodeURIComponent(id)}`);
           setValue('operations', privateData.operations);
           setValue('descripcion', data.descripcionLarga || data.descripcion);
           setValue('descripcionCorta', data.descripcionCorta || '');
@@ -125,22 +133,26 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
           setValue('visible', data.visible);
           setValue('destacado', data.destacado);
           setValue('ctaWhatsApp', data.ctaWhatsApp);
+          reset(getValues());
           hydrateFromPackage(data, { getBlobKeyFromUrl });
         } else {
+          setCurrentPackage(null);
           toast.error('Excursion no encontrada');
           router.push('/admin/paquetes');
         }
       } catch (error) {
+        if (controller.signal.aborted) return;
         setCurrentPackage(null);
         console.error('Error fetching data:', error);
         toast.error('Error al cargar datos');
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoadedId(id);
       }
     };
 
     fetchData();
-  }, [hydrateFromPackage, id, router, setValue]);
+    return () => controller.abort();
+  }, [getValues, hydrateFromPackage, id, reset, router, setValue]);
 
   useEffect(() => {
     const unsubscribe = subscribeExcursionTypes(
@@ -409,7 +421,7 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
     scrollToFormTarget(firstPath);
   };
 
-  if (loading) {
+  if (loadedId !== id) {
     return (
       <ProtectedRoute>
         <AdminLayout>
@@ -432,6 +444,7 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
           onSubmit={handleSubmit(onSubmit, onInvalid)}
         >
           <PackageForm
+            key={id}
             mode="edit"
             categorias={categorias}
             excursionTypes={excursionTypes}
@@ -467,10 +480,7 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
             loading={saving}
             submitState={submitState}
             submitMessage={submitMessage}
-            title="Editar Excursion"
-            subtitle="Modifica la informacion de la excursion"
-            submitLabel="Guardar Cambios"
-            submittingLabel="Guardando..."
+            savedVisible={currentPackage?.visible}
           />
         </form>
       </AdminLayout>

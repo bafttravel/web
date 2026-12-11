@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname, useRouter } from 'next/navigation';
@@ -20,7 +20,8 @@ import {
 import { cn } from '@/lib/utils';
 import { motion } from 'framer-motion';
 import { useVendor } from '@/components/vendor/VendorContext';
-import { loadAccountAccess } from '@/lib/auth/access-client';
+import { useAccountAccess } from '@/lib/auth/access-client';
+import { toast } from 'sonner';
 import { getBrandLogoSrc, isRemoteUrl, renderTemplate, siteConfig } from '@/lib/siteConfig';
 
 const navigation = [
@@ -42,22 +43,11 @@ export default function VendorLayout({ children }: { children: React.ReactNode }
   const pathname = usePathname();
   const router = useRouter();
   const { logout, user } = useAuth();
-  const [adminUid, setAdminUid] = useState<string | null>(null);
-  const canAccessAdmin = user !== null && user.uid === adminUid;
+  const { access } = useAccountAccess(user);
+  const canAccessAdmin = access?.admin === true;
   const vendor = useVendor();
   const logoSrc = getBrandLogoSrc();
   const logoAlt = renderTemplate(siteConfig.branding.logo.altTextTemplate || '{{siteName}} Logo');
-
-  useEffect(() => {
-    if (!user) return;
-    let cancelled = false;
-    loadAccountAccess(user).then((access) => {
-      if (!cancelled) setAdminUid(access.admin ? access.uid : null);
-    }).catch(() => {
-      if (!cancelled) setAdminUid(null);
-    });
-    return () => { cancelled = true; };
-  }, [user]);
 
   const handleLogout = async () => {
     if (loggingOut) return;
@@ -65,6 +55,8 @@ export default function VendorLayout({ children }: { children: React.ReactNode }
     try {
       await logout();
       router.replace('/admin/login');
+    } catch {
+      toast.error('No se pudo cerrar la sesión. Intentá nuevamente.');
     } finally {
       setLoggingOut(false);
     }

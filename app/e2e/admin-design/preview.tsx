@@ -23,6 +23,7 @@ import ReservationFormPreview from './reservation-form';
 import VoucherPreview from './voucher';
 import EmailQueuePreview from './email-queue';
 import ReservationCommunicationPreview from './reservation-communication';
+import ExcursionEditorPreview from './excursion-editor';
 
 function fixtureData(): ReportData {
   const now = new Date();
@@ -62,18 +63,21 @@ function ExcursionHotelsPreview({ hotels }: { hotels: Counterparty[] }) {
       { hotelId: 'fixture-h4', cash: { type: 'percent', value: 5, currency: 'ARS' } },
     ],
   }).hotels);
+  const [sellerHotelIds, setSellerHotelIds] = useState<string[]>();
   const [submitted, setSubmitted] = useState('');
   return <form className="space-y-4" onSubmit={(event) => {
     event.preventDefault();
-    setSubmitted(JSON.stringify(packageOperationsSchema.parse({ ...EMPTY_PACKAGE_OPERATIONS, hotels: terms }).hotels));
+    const saved = packageOperationsSchema.parse({ ...EMPTY_PACKAGE_OPERATIONS, hotels: terms, sellerHotelIds });
+    setSubmitted(JSON.stringify({ hotels: saved.hotels, sellerHotelIds: saved.sellerHotelIds }));
   }}>
-    <PackageHotelCommissions hotels={hotels} value={terms} onChange={setTerms} />
+    <PackageHotelCommissions hotels={hotels} value={terms} onChange={setTerms}
+      sellerHotelIds={sellerHotelIds} onSellersChange={setSellerHotelIds} />
     <button type="submit">Guardar excursión de prueba</button>
     <output aria-label="Condiciones de prueba" className="sr-only">{submitted}</output>
   </form>;
 }
 
-export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashboard' | 'hotels' | 'providers' | 'finance' | 'commissions' | 'datepickers' | 'uploads' | 'manual-reservation' | 'reservation-form' | 'voucher' | 'emails' | 'communication' | 'excursion-hotels'; legacy?: 'referral' | 'currencies' }) {
+export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashboard' | 'hotels' | 'providers' | 'finance' | 'commissions' | 'datepickers' | 'uploads' | 'manual-reservation' | 'reservation-form' | 'voucher' | 'emails' | 'communication' | 'excursion-hotels' | 'excursion-create' | 'excursion-edit'; legacy?: 'referral' | 'currencies' }) {
   const [selected, setSelected] = useState<string[]>([]);
   const data = useMemo(() => {
     const fixture = fixtureData();
@@ -135,6 +139,12 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
   if (screen === 'manual-reservation') return <div className="admin-scope"><AdminWorkspace pathname="/admin/ventas/nueva" email="demo@example.test" preview><ManualReservationPreview /></AdminWorkspace></div>;
   if (screen === 'reservation-form') return <div className="admin-scope"><AdminWorkspace pathname="/admin/ventas/nueva" email="demo@example.test" preview><ReservationFormPreview /></AdminWorkspace></div>;
   if (screen === 'excursion-hotels') return <div className="admin-scope"><AdminWorkspace pathname="/admin/excursiones/nuevo" email="demo@example.test" preview><ExcursionHotelsPreview hotels={data.counterparties.filter(({ kind }) => kind === 'hotel')} /></AdminWorkspace></div>;
+  if (screen === 'excursion-create' || screen === 'excursion-edit') {
+    const creating = screen === 'excursion-create';
+    return <div className="admin-scope"><AdminWorkspace pathname={creating ? '/admin/excursiones/nuevo' : '/admin/excursiones/glaciar'} email="demo@example.test" preview>
+      <ExcursionEditorPreview key={screen} mode={creating ? 'create' : 'edit'} />
+    </AdminWorkspace></div>;
+  }
   if (screen === 'voucher') return <div className="admin-scope"><AdminWorkspace pathname="/admin/ventas/fixture-voucher" email="demo@example.test" preview><VoucherPreview /></AdminWorkspace></div>;
   if (screen === 'communication') return <div className="admin-scope"><AdminWorkspace pathname="/admin/ventas/fixture-voucher" email="demo@example.test" preview><ReservationCommunicationPreview /></AdminWorkspace></div>;
   if (screen === 'emails') return <div className="admin-scope"><AdminWorkspace pathname="/admin/emails" email="demo@example.test" preview><EmailQueuePreview /></AdminWorkspace></div>;

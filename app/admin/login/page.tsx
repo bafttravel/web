@@ -25,14 +25,13 @@ import AuthPortalShell from '@/components/auth/AuthPortalShell';
 import { SessionManager } from '@/lib/auth/sessionManager';
 import { configureAuthPersistence, validateAdminDomain } from '@/lib/auth/authConfig';
 import { VendorApiError } from '@/lib/vendor-client';
-import { loadAccountAccess } from '@/lib/auth/access-client';
-import type { AccountAccess } from '@/lib/auth/access';
+import { loadAccountAccess, useAccountAccess } from '@/lib/auth/access-client';
 
 type ViewState = 'login' | 'recover' | 'recover-success';
 
 export default function LoginPage() {
   const router = useRouter();
-  const { user, loading: restoringSession } = useAuth();
+  const { user, loading: restoringSession, logout } = useAuth();
   const [sessionManager] = useState(() => SessionManager.getInstance());
 
   const [email, setEmail] = useState('');
@@ -50,23 +49,11 @@ export default function LoginPage() {
 
   const [view, setView] = useState<ViewState>('login');
   const [recoveryLoading, setRecoveryLoading] = useState(false);
-  const [access, setAccess] = useState<AccountAccess | null>(null);
-  const [accessError, setAccessError] = useState('');
-  const [reloadAccess, setReloadAccess] = useState(0);
+  const { access: current, error: accessError, loading: checkingAccess } = useAccountAccess(view === 'login' ? user : null);
   const [sendingVerification, setSendingVerification] = useState(false);
-  const current = user && access?.uid === user.uid ? access : null;
   const destination = current && !current.needsSuperAdminVerification
     ? current.admin && domainAllowed ? '/admin' : current.vendor ? '/vendedor' : null
     : null;
-
-  useEffect(() => {
-    if (!user || loading || view !== 'login' || access?.uid === user.uid) return;
-    let cancelled = false;
-    loadAccountAccess(user)
-      .then((result) => { if (!cancelled) { setAccess(result); setAccessError(''); } })
-      .catch((error) => { if (!cancelled) setAccessError(error instanceof Error ? error.message : 'No se pudieron consultar tus accesos.'); });
-    return () => { cancelled = true; };
-  }, [user, loading, view, access?.uid, reloadAccess]);
 
   useEffect(() => {
     if (!loading && view === 'login' && destination) router.replace(destination);
@@ -149,14 +136,8 @@ export default function LoginPage() {
       sessionManager.clearLoginAttempts(address);
       sessionManager.createSession(account, rememberMe);
       setPassword('');
-      const granted = await loadAccountAccess(account).catch((error) => {
-        setAccessError(error instanceof Error ? error.message : 'No se pudieron consultar tus accesos.');
-        return null;
-      });
-      if (!granted) return;
-      setAccess(granted);
-      setAccessError('');
-      if (granted.admin) {
+      const granted = await loadAccountAccess(account).catch(() => null);
+      if (granted?.admin) {
         void operationsFetch('/api/admin/auditoria/sesion', {
           method: 'POST',
           body: JSON.stringify({ action: 'login' }),
@@ -379,6 +360,7 @@ export default function LoginPage() {
 
   if (user && view === 'login') {
     if (loading || destination || (!current && !accessError)) return null;
+    const retryAccess = () => { void loadAccountAccess(user, { force: true }).catch(() => {}); };
 
     return <AuthPortalShell
       roleLabel="BAFT" title={current?.needsSuperAdminVerification ? 'Verificá tu correo' : 'Acceso no disponible'}
@@ -386,8 +368,8 @@ export default function LoginPage() {
       icon={<ShieldCheck className="h-9 w-9" />}
     >
       <div className="space-y-3">
-        {!current && <><p role="alert">{accessError}</p><Button type="button" variant="outline" className="w-full"
-          onClick={() => { setAccessError(''); setReloadAccess((value) => value + 1); }}>Reintentar</Button></>}
+        {accessError && <><p role="alert">{accessError.message}</p><Button type="button" variant="outline" className="w-full"
+          disabled={checkingAccess} onClick={retryAccess}>Reintentar</Button></>}
         {current?.needsSuperAdminVerification && <div className="space-y-2">
           <p>Verificá el correo de tu cuenta para activar el rol Superadministrador.</p>
           <Button type="button" variant="outline" className="w-full" disabled={sendingVerification} onClick={() => {
@@ -396,21 +378,14 @@ export default function LoginPage() {
               .catch(() => toast.error('No se pudo enviar el enlace. Intentá más tarde.'))
               .finally(() => setSendingVerification(false));
           }}>Enviar enlace de verificación</Button>
-          <Button type="button" variant="ghost" className="w-full" onClick={() => {
-            setAccess(null);
-            setAccessError('');
-            setReloadAccess((value) => value + 1);
-          }}>Ya verifiqué mi correo</Button>
+          <Button type="button" variant="ghost" className="w-full" disabled={checkingAccess}
+            onClick={retryAccess}>Ya verifiqué mi correo</Button>
         </div>}
         {current?.admin && !domainAllowed && !current.vendor && <p role="alert">Este dominio no está autorizado para Administración.</p>}
         {current && !current.admin && !current.vendor && !current.needsSuperAdminVerification &&
           <p>Tu cuenta todavía no tiene un rol asignado. Contactá a un administrador.</p>}
         <Button type="button" variant="ghost" className="w-full" onClick={() => {
-          void getAuthInstance().signOut().then(() => {
-            sessionManager.clearSession();
-            setAccess(null);
-            setAccessError('');
-          }).catch(() => toast.error('No se pudo cerrar la sesión.'));
+          void logout().catch(() => toast.error('No se pudo cerrar la sesión.'));
         }}>Cerrar sesión</Button>
       </div>
     </AuthPortalShell>;

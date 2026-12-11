@@ -79,8 +79,12 @@ export default function VendorProtectedRoute({ children }: { children: React.Rea
         toast.success('Contraseña actualizada');
       }}
       onCancel={async () => {
-        await logout();
-        router.replace('/admin/login');
+        try {
+          await logout();
+          router.replace('/admin/login');
+        } catch {
+          toast.error('No se pudo cerrar la sesión. Intentá nuevamente.');
+        }
       }}
     />;
   }
