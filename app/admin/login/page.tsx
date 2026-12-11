@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { signInWithEmailAndPassword, type User } from 'firebase/auth';
 import { operationsFetch } from '@/lib/operations/client';
@@ -23,6 +22,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import AuthPortalShell from '@/components/auth/AuthPortalShell';
+import VendorPasswordChange from '@/components/auth/VendorPasswordChange';
 import { SessionManager } from '@/lib/auth/sessionManager';
 import { configureAuthPersistence, validateAdminDomain } from '@/lib/auth/authConfig';
 import { ADMIN_EMAIL } from '@/lib/constants';
@@ -31,17 +31,13 @@ import type { VendorProfile } from '@/components/vendor/VendorContext';
 
 type ViewState = 'login' | 'recover' | 'recover-success';
 
-async function vendorPortalPath(user: User) {
-  const { vendor } = await vendorFetch<{ vendor: VendorProfile }>(user, '/api/vendor/me');
-  return vendor.mustChangePassword ? '/vendedor/login' : '/vendedor';
-}
-
 export default function LoginPage() {
   const router = useRouter();
   const { user } = useAuth();
   const [sessionManager] = useState(() => SessionManager.getInstance());
 
   const [email, setEmail] = useState('');
+  const address = email.trim().toLowerCase();
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
@@ -55,17 +51,22 @@ export default function LoginPage() {
 
   const [view, setView] = useState<ViewState>('login');
   const [recoveryLoading, setRecoveryLoading] = useState(false);
+  const [passwordChange, setPasswordChange] = useState<{ user: User; vendorId: string } | null>(null);
 
   useEffect(() => {
-    if (!user || loading || view !== 'login') return;
+    if (!user || loading || view !== 'login' || passwordChange) return;
     if (user.email?.toLowerCase() === ADMIN_EMAIL) {
       router.replace('/admin');
       return;
     }
     let cancelled = false;
-    vendorPortalPath(user).then((path) => { if (!cancelled) router.replace(path); }).catch(() => null);
+    vendorFetch<{ vendor: VendorProfile }>(user, '/api/vendor/me').then(({ vendor }) => {
+      if (cancelled) return;
+      if (vendor.mustChangePassword) setPasswordChange({ user, vendorId: vendor.id });
+      else router.replace('/vendedor');
+    }).catch(() => null);
     return () => { cancelled = true; };
-  }, [router, user, loading, view]);
+  }, [router, user, loading, view, passwordChange]);
 
   useEffect(() => {
     const allowed = validateAdminDomain();
@@ -79,11 +80,10 @@ export default function LoginPage() {
 
   useEffect(() => {
     const checkBlockStatus = () => {
-      if (!email) return;
-      const blocked = sessionManager.isUserBlocked(email);
+      const blocked = sessionManager.isUserBlocked(address);
       setIsBlocked(blocked);
       if (blocked) {
-        setBlockTimeRemaining(sessionManager.getBlockTimeRemaining(email));
+        setBlockTimeRemaining(sessionManager.getBlockTimeRemaining(address));
       }
     };
 
@@ -92,7 +92,7 @@ export default function LoginPage() {
     let interval: NodeJS.Timeout | undefined;
     if (isBlocked && blockTimeRemaining > 0) {
       interval = setInterval(() => {
-        const remaining = sessionManager.getBlockTimeRemaining(email);
+        const remaining = sessionManager.getBlockTimeRemaining(address);
         setBlockTimeRemaining(remaining);
         if (remaining <= 0) {
           setIsBlocked(false);
@@ -104,7 +104,7 @@ export default function LoginPage() {
     return () => {
       if (interval) clearInterval(interval);
     };
-  }, [blockTimeRemaining, email, isBlocked, sessionManager]);
+  }, [blockTimeRemaining, address, isBlocked, sessionManager]);
 
   const canInteract = domainAllowed && !isBlocked && !loading;
   const backToLogin = () => setView('login');
@@ -139,28 +139,35 @@ export default function LoginPage() {
     try {
       const auth = getAuthInstance();
       await configureAuthPersistence(auth, rememberMe);
-      const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
-      let path = '/admin';
-      if (userCredential.user.email?.toLowerCase() === ADMIN_EMAIL) {
+      const userCredential = await signInWithEmailAndPassword(auth, address, password);
+      const account = userCredential.user;
+      const isAdmin = account.email?.toLowerCase() === ADMIN_EMAIL;
+      let vendor: VendorProfile | null = null;
+      if (isAdmin) {
         await operationsFetch('/api/admin/auditoria/sesion', { method: 'POST', body: JSON.stringify({ action: 'login' }) },
-          () => userCredential.user.getIdToken()).catch((error) => console.error('[auditoria] inicio de sesión', error));
+          () => account.getIdToken()).catch((error) => console.error('[auditoria] inicio de sesión', error));
       } else {
         try {
-          path = await vendorPortalPath(userCredential.user);
+          ({ vendor } = await vendorFetch<{ vendor: VendorProfile }>(account, '/api/vendor/me'));
         } catch (error) {
           await auth.signOut().catch(() => null);
           throw error;
         }
       }
 
-      sessionManager.recordLoginAttempt(email, true);
-      sessionManager.clearLoginAttempts(email);
-      sessionManager.createSession(userCredential.user, rememberMe);
+      sessionManager.recordLoginAttempt(address, true);
+      sessionManager.clearLoginAttempts(address);
+      sessionManager.createSession(account, rememberMe);
+      setPassword('');
 
+      if (vendor?.mustChangePassword) {
+        setPasswordChange({ user: account, vendorId: vendor.id });
+        return;
+      }
       toast.success('Sesión iniciada');
-      router.replace(path);
+      router.replace(isAdmin ? '/admin' : '/vendedor');
     } catch (error) {
-      sessionManager.recordLoginAttempt(email, false);
+      sessionManager.recordLoginAttempt(address, false);
 
       let description = 'Verificá tus credenciales.';
       if (error instanceof VendorApiError) {
@@ -188,9 +195,9 @@ export default function LoginPage() {
 
       toast.error('Error al iniciar sesión', { description });
 
-      const nowBlocked = sessionManager.isUserBlocked(email);
+      const nowBlocked = sessionManager.isUserBlocked(address);
       if (nowBlocked) {
-        const remaining = sessionManager.getBlockTimeRemaining(email);
+        const remaining = sessionManager.getBlockTimeRemaining(address);
         setIsBlocked(true);
         setBlockTimeRemaining(remaining);
         toast.warning('Cuenta bloqueada temporalmente', {
@@ -207,10 +214,11 @@ export default function LoginPage() {
     if (!domainAllowed) return;
     setRecoveryLoading(true);
     try {
-      const response = await fetch('/api/auth/password-recovery/start', {
+      const isAdmin = address === ADMIN_EMAIL;
+      const response = await fetch(isAdmin ? '/api/auth/password-recovery/start' : '/api/vendor/password-reset', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role: 'admin', email: email.trim() }),
+        body: JSON.stringify({ email: address, ...(isAdmin ? { role: 'admin' } : {}) }),
       });
       const data = await response.json().catch(() => null);
       if (!response.ok || !data?.ok) throw new Error(data?.error || 'No se pudo solicitar el enlace.');
@@ -249,9 +257,10 @@ export default function LoginPage() {
             type="email"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
-            placeholder={ADMIN_EMAIL}
+            placeholder="Ingresá tu correo"
             autoComplete="email"
-            disabled={!canInteract}
+            required
+            disabled={!domainAllowed || loading}
             className="h-12 rounded-2xl border-[#D6DEEC] bg-white px-4 pr-11 text-[15px] shadow-none"
           />
         </div>
@@ -272,6 +281,7 @@ export default function LoginPage() {
             onKeyUp={(event) => setCapsLock((event as any).getModifierState?.('CapsLock') ?? false)}
             placeholder="Ingresá tu contraseña"
             autoComplete="current-password"
+            required
             disabled={!canInteract}
             className="h-12 rounded-2xl border-[#D6DEEC] bg-white px-11 pr-11 text-[15px] shadow-none"
           />
@@ -318,7 +328,6 @@ export default function LoginPage() {
         {loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
         Iniciar sesión
       </Button>
-      <Link href="/admin/login/dni" className="block text-center text-sm font-medium text-[#2354E6]">Ingresar con DNI</Link>
     </form>
   );
 
@@ -336,7 +345,7 @@ export default function LoginPage() {
             autoComplete="email"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
-            placeholder="Ingresá el email administrador"
+            placeholder="Ingresá tu correo"
             required
             disabled={recoveryLoading || !domainAllowed}
             className="h-12 rounded-2xl border-[#D6DEEC] bg-white px-11 text-[15px] shadow-none"
@@ -358,7 +367,7 @@ export default function LoginPage() {
   const renderRecoverSuccess = () => (
     <div className="space-y-5">
       <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-4 text-sm text-emerald-900">
-        Si el email corresponde a una cuenta administradora, vas a recibir un enlace para elegir otra contraseña.
+        Si el correo corresponde a una cuenta activa, vas a recibir un enlace para elegir otra contraseña.
       </div>
       <Button
         type="button"
@@ -370,10 +379,23 @@ export default function LoginPage() {
     </div>
   );
 
+  if (passwordChange) {
+    return <VendorPasswordChange
+      user={passwordChange.user}
+      vendorId={passwordChange.vendorId}
+      onComplete={() => { toast.success('Contraseña actualizada'); router.replace('/vendedor'); }}
+      onCancel={async () => {
+        await getAuthInstance().signOut();
+        sessionManager.clearSession();
+        setPasswordChange(null);
+      }}
+    />;
+  }
+
   if (view === 'recover') {
     return (
       <AuthPortalShell
-        roleLabel="Panel Admin"
+        roleLabel="BAFT"
         title="Recuperar contraseña"
         subtitle="Ingresá el email que usás para entrar al panel."
         icon={<ShieldCheck className="h-9 w-9" />}
@@ -388,7 +410,7 @@ export default function LoginPage() {
   if (view === 'recover-success') {
     return (
       <AuthPortalShell
-        roleLabel="Panel Admin"
+        roleLabel="BAFT"
         title="Revisá tu correo"
         subtitle="El enlace de recuperación es temporal y de un solo uso."
         icon={<Check className="h-9 w-9" />}

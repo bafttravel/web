@@ -55,11 +55,10 @@ El formulario usa separación vertical de `20px`. Cada campo sigue el mismo patr
 
 Campos y controles:
 
-- **Email**: `type="email"`, `autoComplete="email"`, placeholder con el email administrador configurado.
+- **Email**: `type="email"`, `autoComplete="email"`, placeholder “Ingresá tu correo”.
 - **Contraseña**: `type="password"` o `text`, `autoComplete="current-password"`, placeholder “Ingresá tu contraseña”.
 - **Recordarme**: checkbox marcado inicialmente, controla la persistencia de Firebase.
 - **¿Olvidaste tu contraseña?**: muestra la solicitud de un enlace de recuperación por correo.
-- **Ingresar con DNI**: abre `/admin/login/dni` para iniciar una sesión con confirmación por correo. La cuenta administradora sigue al panel y un vendedor activo sigue a `/vendedor`.
 - **Iniciar sesión**: botón de ancho completo, alto `48px`, radio `16px`, texto semibold y degradado lineal de `#0F1F52` a `#0B2F7D`.
 
 El botón usa la misma sombra en todos los formularios: `0 14px 30px rgba(15,31,82,0.26)`. Cuando está cargando muestra `Loader2` animado antes del texto.
@@ -85,10 +84,6 @@ type ViewState = 'login' | 'recover' | 'recover-success';
 
 Se solicita el correo de la cuenta y se envía un enlace de Firebase para elegir una contraseña nueva. La pantalla **Revisá tu correo** confirma que se recibió la solicitud.
 
-### 3. Ingresar con DNI
-
-El formulario compartido por Admin y Vendedores solicita el correo y el DNI de la cuenta. Si coinciden, envía un enlace de un solo uso que vence en 10 minutos. La página de confirmación vuelve a pedir el correo antes de abrir la sesión.
-
 ## Flujo de autenticación
 
 1. Al montar la página se valida el dominio actual mediante `validateAdminDomain()`.
@@ -101,6 +96,8 @@ El formulario compartido por Admin y Vendedores solicita el correo y el DNI de l
 
 La opción “Recordarme” selecciona `browserLocalPersistence`; si se desmarca, se usa `browserSessionPersistence`. Además se guarda una sesión propia con email, UID, dispositivo, fecha de login, última actividad y preferencia de persistencia.
 
+`/vendedor/login` redirige al formulario común en `/admin/login`. Si un vendedor ya tenía marcada una contraseña temporal, el formulario común solicita el cambio antes de llevarlo al portal.
+
 ## Recuperación de contraseña
 
 La recuperación solicita un enlace de Firebase por correo:
@@ -111,6 +108,7 @@ POST /api/auth/password-recovery/start
 ```
 
 Firebase valida el enlace y aplica las reglas de contraseña configuradas en el proyecto.
+Para una cuenta vendedora, el mismo formulario solicita el enlace a `/api/vendor/password-reset`.
 
 ## Paleta para replicar
 

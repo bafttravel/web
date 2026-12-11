@@ -18,7 +18,7 @@ export default function VendorProtectedRoute({ children }: { children: React.Rea
   useEffect(() => {
     if (loading) return;
     if (!user) {
-      router.replace('/vendedor/login');
+      router.replace('/admin/login');
       return;
     }
     if (user.email && user.email.toLowerCase() === ADMIN_EMAIL) {
@@ -36,7 +36,7 @@ export default function VendorProtectedRoute({ children }: { children: React.Rea
       } catch (e) {
         if (cancelled) return;
         if (e instanceof VendorApiError && (e.status === 401 || e.status === 403)) {
-          router.replace('/vendedor/login');
+          router.replace('/admin/login');
           return;
         }
         setError(e instanceof Error ? e.message : 'No pudimos verificar tu acceso');

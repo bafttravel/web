@@ -224,8 +224,8 @@ export default function VendedoresPage() {
   };
 
   const getVendorLoginUrl = () => {
-    if (typeof window === 'undefined') return '/vendedor/login';
-    return `${window.location.origin}/vendedor/login`;
+    if (typeof window === 'undefined') return '/admin/login';
+    return `${window.location.origin}/admin/login`;
   };
 
   const openVendorPortal = () => {

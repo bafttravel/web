@@ -84,7 +84,7 @@ export async function sendAccountPasswordLink(auth: Auth, to: string, action: 'c
     : `Usá este enlace para elegir una nueva contraseña de ${portal}.`;
   try {
     const link = await auth.generatePasswordResetLink(to, {
-      url: new URL(role === 'admin' ? '/admin/login' : '/vendedor/login', SITE_URL).toString(),
+      url: new URL('/admin/login', SITE_URL).toString(),
       handleCodeInApp: false,
     });
     const result = await resend.emails.send({

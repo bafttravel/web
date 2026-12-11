@@ -1,5 +1,5 @@
-import DniSignIn from '@/components/auth/DniSignIn';
+import { redirect } from 'next/navigation';
 
-export default function AdminDniLoginPage() {
-  return <DniSignIn role="auto" />;
+export default function RetiredAdminDniLoginPage() {
+  redirect('/admin/login#inicio');
 }

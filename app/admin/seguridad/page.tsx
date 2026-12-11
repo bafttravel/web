@@ -72,9 +72,7 @@ export default function SeguridadAdminPage() {
       if (!response.ok) throw new Error(data?.error || 'No se pudo guardar el DNI.');
 
       setDni(String(data?.dni ?? normalized));
-      toast.success('DNI actualizado', {
-        description: 'Ya podés usar la opción Ingresar con DNI y confirmar por correo.',
-      });
+      toast.success('DNI actualizado');
     } catch (error) {
       toast.error('No pudimos guardar la configuración', {
         description: error instanceof Error ? error.message : 'Probá nuevamente.',
@@ -98,7 +96,7 @@ export default function SeguridadAdminPage() {
                 <div>
                   <CardTitle>Configuración</CardTitle>
                   <CardDescription>
-                     Configurá el DNI para el ingreso alternativo al panel.
+                    Consultá el correo de acceso y actualizá los datos internos de la cuenta.
                   </CardDescription>
                 </div>
               </div>
@@ -120,7 +118,7 @@ export default function SeguridadAdminPage() {
                   </div>
 
                   <div className="space-y-2">
-                     <Label htmlFor="admin-dni">DNI para iniciar sesión</Label>
+                    <Label htmlFor="admin-dni">DNI (dato interno)</Label>
                     <Input
                       id="admin-dni"
                       inputMode="numeric"
@@ -129,7 +127,7 @@ export default function SeguridadAdminPage() {
                       onChange={(event) => setDni(normalizeDni(event.target.value))}
                     />
                     <p className="text-xs text-gray-500">
-                       Para entrar con DNI también tenés que confirmar el acceso desde tu correo.
+                      El acceso se gestiona con el correo y la contraseña de la cuenta.
                     </p>
                   </div>
 

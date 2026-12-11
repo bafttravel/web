@@ -69,13 +69,14 @@ test('the audit page builds and its archive download is protected', async ({ req
   expect(attachment.status()).toBe(401);
 });
 
-test('el portal de vendedores recupera el acceso por email', async ({ page, request }) => {
+test('un vendedor recupera su contraseña por correo desde el login común', async ({ page, request }) => {
   await page.route('**/api/vendor/password-reset', (route) => {
     expect(route.request().method()).toBe('POST');
     expect(route.request().postDataJSON()).toEqual({ email: 'vendedor@example.test' });
     return route.fulfill({ json: { ok: true } });
   });
   await page.goto('/vendedor/login');
+  await expect(page).toHaveURL(/\/admin\/login$/);
   await page.getByRole('button', { name: '¿Olvidaste tu contraseña?' }).click();
   await expect(page.getByText('DNI', { exact: true })).toHaveCount(0);
   await page.getByRole('textbox', { name: 'Email de tu cuenta' }).fill('vendedor@example.test');
@@ -89,23 +90,6 @@ test('el portal de vendedores recupera el acceso por email', async ({ page, requ
   expect(await oldRecovery.json()).not.toHaveProperty('challengeToken');
 });
 
-for (const { portal, role } of [{ portal: '/admin', role: 'auto' }, { portal: '/vendedor', role: 'vendor' }]) {
-  test(`el login de ${role} solicita un enlace para ingresar con DNI`, async ({ page }) => {
-    await page.route('**/api/auth/dni-login', (route) => {
-      expect(route.request().postDataJSON()).toEqual({
-        action: 'request', role, email: 'equipo@example.test', dni: '00000000',
-      });
-      return route.fulfill({ json: { ok: true } });
-    });
-    await page.goto(`${portal}/login`);
-    await page.getByRole('link', { name: 'Ingresar con DNI' }).click();
-    await page.getByRole('textbox', { name: 'Email de tu cuenta' }).fill('equipo@example.test');
-    await page.getByLabel('DNI', { exact: true }).fill('00000000');
-    await page.getByRole('button', { name: 'Enviar enlace' }).click();
-    await expect(page.getByRole('heading', { name: 'Revisá tu correo' })).toBeVisible();
-  });
-}
-
 test('el DNI por sí solo no restablece la contraseña del administrador', async ({ request }) => {
   const start = await request.post('/api/auth/password-recovery/start', { data: { role: 'admin', dni: '00000000' } });
   expect(start.status()).toBe(400);
@@ -114,32 +98,31 @@ test('el DNI por sí solo no restablece la contraseña del administrador', async
   expect(complete.status()).toBe(410);
 });
 
-test('el enlace de DNI espera la confirmación del correo y sale de la URL', async ({ page }) => {
-  const token = `${'1'.repeat(64)}.${'2'.repeat(64)}`;
-  await page.route('**/api/auth/dni-login', (route) => {
-    expect(route.request().postDataJSON()).toEqual({
-      action: 'confirm', role: 'vendor', email: 'equipo@example.test', token,
-    });
-    return route.fulfill({ status: 400, json: { error: 'El enlace venció o ya fue usado.' } });
+test('el ingreso con DNI queda retirado y sus enlaces viejos llevan al login común', async ({ page, request }) => {
+  const response = await request.post('/api/auth/dni-login', {
+    data: { action: 'confirm', role: 'vendor', email: 'equipo@example.test', token: 'enlace-anterior' },
   });
-  await page.goto(`/vendedor/login/dni#${token}`);
-  await expect(page.getByRole('heading', { name: 'Confirmá tu ingreso' })).toBeVisible();
-  await expect(page).toHaveURL(/\/vendedor\/login\/dni$/);
-  await expect(page.getByLabel('DNI', { exact: true })).toHaveCount(0);
-  await page.getByRole('textbox', { name: 'Email de tu cuenta' }).fill('equipo@example.test');
-  await page.getByRole('button', { name: 'Confirmar ingreso' }).click();
-  await expect(page.getByRole('alert').filter({ hasText: 'El enlace venció o ya fue usado.' })).toBeVisible();
+  expect(response.status()).toBe(410);
+  expect(await response.json()).not.toHaveProperty('customToken');
+  for (const path of ['/admin/login/dni', '/vendedor/login/dni']) {
+    await page.goto(`${path}#enlace-anterior`);
+    await expect(page).toHaveURL(/\/admin\/login#inicio$/);
+    await expect(page.getByRole('link', { name: 'Ingresar con DNI' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Iniciar sesión' })).toBeVisible();
+  }
 });
 
-test('un vendedor que confirma su DNI desde el login común llega directo a su portal', async ({ page }) => {
+test('un vendedor ingresa con su contraseña desde el login común y llega directo a su portal', async ({ page }) => {
   const email = 'vendedor@example.test';
+  const password = 'Clave-de-prueba-123!';
   const uid = 'vendedor-de-prueba';
   const now = Math.floor(Date.now() / 1000);
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
   const fixtureToken = `${encode({ typ: 'JWT' })}.${encode({ sub: uid, iat: now, exp: now + 3600 })}.fixture`;
   await page.route('https://identitytoolkit.googleapis.com/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
-    if (path.endsWith('accounts:signInWithCustomToken')) {
+    if (path.endsWith('accounts:signInWithPassword')) {
+      expect(route.request().postDataJSON()).toMatchObject({ email, password });
       return route.fulfill({ json: { localId: uid, idToken: fixtureToken, refreshToken: 'fixture', expiresIn: '3600' } });
     }
     if (path.endsWith('accounts:lookup')) {
@@ -153,14 +136,10 @@ test('un vendedor que confirma su DNI desde el login común llega directo a su p
   await page.route('**/api/vendor/dashboard', (route) => route.fulfill({
     json: { totals: { reservations: 0, manual: 0, online: 0 }, links: { active: 0, total: 0 }, byStatus: {}, byCurrency: {}, topLinks: [], recent: [] },
   }));
-  const linkToken = `${'1'.repeat(64)}.${'2'.repeat(64)}`;
-  await page.route('**/api/auth/dni-login', (route) => {
-    expect(route.request().postDataJSON()).toEqual({ action: 'confirm', role: 'auto', email, token: linkToken });
-    return route.fulfill({ json: { role: 'vendor', customToken: 'fixture-custom-token' } });
-  });
-  await page.goto(`/admin/login/dni#${linkToken}`);
-  await page.getByRole('textbox', { name: 'Email de tu cuenta' }).fill(email);
-  await page.getByRole('button', { name: 'Confirmar ingreso' }).click();
+  await page.goto('/admin/login');
+  await page.getByRole('textbox', { name: 'Email' }).fill(email);
+  await page.getByLabel('Contraseña', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Iniciar sesión' }).click();
   await expect(page).toHaveURL(/\/vendedor$/);
   await expect(page.getByRole('heading', { name: 'Hola, Vendedor' })).toBeVisible();
 });

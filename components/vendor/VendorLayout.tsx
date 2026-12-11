@@ -50,7 +50,7 @@ export default function VendorLayout({ children }: { children: React.ReactNode }
     setLoggingOut(true);
     try {
       await logout();
-      router.replace('/vendedor/login');
+      router.replace('/admin/login');
     } finally {
       setLoggingOut(false);
     }
