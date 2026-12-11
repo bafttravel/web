@@ -89,7 +89,7 @@ test('el portal de vendedores recupera el acceso por email', async ({ page, requ
   expect(await oldRecovery.json()).not.toHaveProperty('challengeToken');
 });
 
-for (const { portal, role } of [{ portal: '/admin', role: 'admin' }, { portal: '/vendedor', role: 'vendor' }]) {
+for (const { portal, role } of [{ portal: '/admin', role: 'auto' }, { portal: '/vendedor', role: 'vendor' }]) {
   test(`el login de ${role} solicita un enlace para ingresar con DNI`, async ({ page }) => {
     await page.route('**/api/auth/dni-login', (route) => {
       expect(route.request().postDataJSON()).toEqual({
@@ -129,4 +129,38 @@ test('el enlace de DNI espera la confirmación del correo y sale de la URL', asy
   await page.getByRole('textbox', { name: 'Email de tu cuenta' }).fill('equipo@example.test');
   await page.getByRole('button', { name: 'Confirmar ingreso' }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'El enlace venció o ya fue usado.' })).toBeVisible();
+});
+
+test('un vendedor que confirma su DNI desde el login común llega directo a su portal', async ({ page }) => {
+  const email = 'vendedor@example.test';
+  const uid = 'vendedor-de-prueba';
+  const now = Math.floor(Date.now() / 1000);
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const fixtureToken = `${encode({ typ: 'JWT' })}.${encode({ sub: uid, iat: now, exp: now + 3600 })}.fixture`;
+  await page.route('https://identitytoolkit.googleapis.com/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('accounts:signInWithCustomToken')) {
+      return route.fulfill({ json: { localId: uid, idToken: fixtureToken, refreshToken: 'fixture', expiresIn: '3600' } });
+    }
+    if (path.endsWith('accounts:lookup')) {
+      return route.fulfill({ json: { users: [{ localId: uid, email, emailVerified: true }] } });
+    }
+    return route.abort();
+  });
+  await page.route('**/api/vendor/me', (route) => route.fulfill({
+    json: { vendor: { id: 'vendedor-demo', name: 'Vendedor Prueba', email, mustChangePassword: false, defaultCommission: null, allowedPackages: null } },
+  }));
+  await page.route('**/api/vendor/dashboard', (route) => route.fulfill({
+    json: { totals: { reservations: 0, manual: 0, online: 0 }, links: { active: 0, total: 0 }, byStatus: {}, byCurrency: {}, topLinks: [], recent: [] },
+  }));
+  const linkToken = `${'1'.repeat(64)}.${'2'.repeat(64)}`;
+  await page.route('**/api/auth/dni-login', (route) => {
+    expect(route.request().postDataJSON()).toEqual({ action: 'confirm', role: 'auto', email, token: linkToken });
+    return route.fulfill({ json: { role: 'vendor', customToken: 'fixture-custom-token' } });
+  });
+  await page.goto(`/admin/login/dni#${linkToken}`);
+  await page.getByRole('textbox', { name: 'Email de tu cuenta' }).fill(email);
+  await page.getByRole('button', { name: 'Confirmar ingreso' }).click();
+  await expect(page).toHaveURL(/\/vendedor$/);
+  await expect(page.getByRole('heading', { name: 'Hola, Vendedor' })).toBeVisible();
 });

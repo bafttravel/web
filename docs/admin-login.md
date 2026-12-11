@@ -59,7 +59,7 @@ Campos y controles:
 - **Contraseña**: `type="password"` o `text`, `autoComplete="current-password"`, placeholder “Ingresá tu contraseña”.
 - **Recordarme**: checkbox marcado inicialmente, controla la persistencia de Firebase.
 - **¿Olvidaste tu contraseña?**: muestra la solicitud de un enlace de recuperación por correo.
-- **Ingresar con DNI**: abre `/admin/login/dni` para iniciar una sesión con confirmación por correo.
+- **Ingresar con DNI**: abre `/admin/login/dni` para iniciar una sesión con confirmación por correo. La cuenta administradora sigue al panel y un vendedor activo sigue a `/vendedor`.
 - **Iniciar sesión**: botón de ancho completo, alto `48px`, radio `16px`, texto semibold y degradado lineal de `#0F1F52` a `#0B2F7D`.
 
 El botón usa la misma sombra en todos los formularios: `0 14px 30px rgba(15,31,82,0.26)`. Cuando está cargando muestra `Loader2` animado antes del texto.
@@ -77,8 +77,8 @@ type ViewState = 'login' | 'recover' | 'recover-success';
 ### 1. Login
 
 - icono: `ShieldCheck`;
-- título: “Panel Admin”;
-- subtítulo: “Accedé a tu cuenta para continuar con la gestión interna de BAFT.”;
+- título: “Ingresar a BAFT”;
+- subtítulo: “Ingresá con tu cuenta de administración o de vendedor.”;
 - sin enlace de regreso.
 
 ### 2. Recuperar contraseña
@@ -94,7 +94,7 @@ El formulario compartido por Admin y Vendedores solicita el correo y el DNI de l
 1. Al montar la página se valida el dominio actual mediante `validateAdminDomain()`.
 2. Si ya existe un usuario Firebase cuyo email coincide con el administrador, se redirige a `/admin`.
 3. Al enviar el login se bloquea el formulario, se configura la persistencia y se llama a `signInWithEmailAndPassword`.
-4. Si el acceso es correcto, se registra el intento exitoso, se limpian los intentos previos, se crea la sesión local y se redirige a `/admin`.
+4. Si el acceso es correcto, se limpian los intentos previos, se crea la sesión local y se redirige a `/admin` para la cuenta administradora o al portal del vendedor activo.
 5. Si falla, se muestra un toast contextual según el código de Firebase.
 6. Cinco fallos dentro de una ventana de 15 minutos bloquean temporalmente el email durante 15 minutos. El contador se actualiza cada segundo en la interfaz.
 7. Entre intentos se exige una espera mínima de 3 segundos.

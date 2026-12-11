@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/hooks/useAuth';
 import { Loader2, Shield, AlertTriangle } from 'lucide-react';
@@ -10,31 +10,14 @@ import { ADMIN_EMAIL } from '@/lib/constants';
 export default function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   const router = useRouter();
-  const [domainValid, setDomainValid] = useState(true);
-  const [emailAllowed, setEmailAllowed] = useState(true);
+  const domainValid = loading || validateAdminDomain();
+  const emailAllowed = user?.email?.toLowerCase() === ADMIN_EMAIL;
 
   useEffect(() => {
-    // Verificar dominio permitido
-    const isValidDomain = validateAdminDomain();
-    setDomainValid(isValidDomain);
-    
-    if (!isValidDomain) {
-      console.warn('⚠️ Acceso denegado: dominio no autorizado');
-      return;
-    }
-
-    // Redirigir al login si no hay usuario autenticado
-    if (!loading && !user) {
-      router.replace('/admin/login');
-      return;
-    }
-
-    // Restringir por email del administrador
-    if (!loading && user && user.email && user.email.toLowerCase() !== ADMIN_EMAIL) {
-      setEmailAllowed(false);
+    if (domainValid && !loading && !emailAllowed) {
       router.replace('/admin/login');
     }
-  }, [user, loading, router]);
+  }, [domainValid, loading, router, emailAllowed]);
 
   // Mostrar error de dominio no autorizado
   if (!domainValid) {
@@ -57,7 +40,7 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
   }
 
   // Mostrar error de email no autorizado
-  if (!emailAllowed) {
+  if (user && !emailAllowed) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
         <div className="max-w-md mx-auto text-center p-8">

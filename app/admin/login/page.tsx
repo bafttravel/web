@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { signInWithEmailAndPassword } from 'firebase/auth';
+import { signInWithEmailAndPassword, type User } from 'firebase/auth';
 import { operationsFetch } from '@/lib/operations/client';
 import {
   AlertTriangle,
@@ -26,8 +26,15 @@ import AuthPortalShell from '@/components/auth/AuthPortalShell';
 import { SessionManager } from '@/lib/auth/sessionManager';
 import { configureAuthPersistence, validateAdminDomain } from '@/lib/auth/authConfig';
 import { ADMIN_EMAIL } from '@/lib/constants';
+import { VendorApiError, vendorFetch } from '@/lib/vendor-client';
+import type { VendorProfile } from '@/components/vendor/VendorContext';
 
 type ViewState = 'login' | 'recover' | 'recover-success';
+
+async function vendorPortalPath(user: User) {
+  const { vendor } = await vendorFetch<{ vendor: VendorProfile }>(user, '/api/vendor/me');
+  return vendor.mustChangePassword ? '/vendedor/login' : '/vendedor';
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -50,10 +57,15 @@ export default function LoginPage() {
   const [recoveryLoading, setRecoveryLoading] = useState(false);
 
   useEffect(() => {
-    if (user && user.email?.toLowerCase() === ADMIN_EMAIL) {
+    if (!user || loading || view !== 'login') return;
+    if (user.email?.toLowerCase() === ADMIN_EMAIL) {
       router.replace('/admin');
+      return;
     }
-  }, [router, user]);
+    let cancelled = false;
+    vendorPortalPath(user).then((path) => { if (!cancelled) router.replace(path); }).catch(() => null);
+    return () => { cancelled = true; };
+  }, [router, user, loading, view]);
 
   useEffect(() => {
     const allowed = validateAdminDomain();
@@ -128,22 +140,32 @@ export default function LoginPage() {
       const auth = getAuthInstance();
       await configureAuthPersistence(auth, rememberMe);
       const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
-      await operationsFetch('/api/admin/auditoria/sesion', { method: 'POST', body: JSON.stringify({ action: 'login' }) },
-        () => userCredential.user.getIdToken()).catch((error) => console.error('[auditoria] inicio de sesión', error));
+      let path = '/admin';
+      if (userCredential.user.email?.toLowerCase() === ADMIN_EMAIL) {
+        await operationsFetch('/api/admin/auditoria/sesion', { method: 'POST', body: JSON.stringify({ action: 'login' }) },
+          () => userCredential.user.getIdToken()).catch((error) => console.error('[auditoria] inicio de sesión', error));
+      } else {
+        try {
+          path = await vendorPortalPath(userCredential.user);
+        } catch (error) {
+          await auth.signOut().catch(() => null);
+          throw error;
+        }
+      }
 
       sessionManager.recordLoginAttempt(email, true);
       sessionManager.clearLoginAttempts(email);
       sessionManager.createSession(userCredential.user, rememberMe);
 
-      toast.success('Sesión iniciada', {
-        description: 'Accediste correctamente al panel administrador.',
-      });
-      router.push('/admin');
+      toast.success('Sesión iniciada');
+      router.replace(path);
     } catch (error) {
       sessionManager.recordLoginAttempt(email, false);
 
       let description = 'Verificá tus credenciales.';
-      if (error && typeof error === 'object' && 'code' in error) {
+      if (error instanceof VendorApiError) {
+        description = error.status === 403 ? 'Tu cuenta no tiene habilitado el acceso.' : error.message;
+      } else if (error && typeof error === 'object' && 'code' in error) {
         switch ((error as { code: string }).code) {
           case 'auth/invalid-credential':
           case 'auth/user-not-found':
@@ -379,9 +401,9 @@ export default function LoginPage() {
 
   return (
     <AuthPortalShell
-      roleLabel="Panel Admin"
-      title="Panel Admin"
-      subtitle="Accedé a tu cuenta para continuar con la gestión interna de BAFT."
+      roleLabel="BAFT"
+      title="Ingresar a BAFT"
+      subtitle="Ingresá con tu cuenta de administración o de vendedor."
       icon={<ShieldCheck className="h-9 w-9" />}
     >
       {renderLogin()}

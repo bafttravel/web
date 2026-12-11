@@ -11,10 +11,11 @@ import { adminEmails, findVendorAuthUser, VENDORS_COLLECTION } from '@/lib/vendo
 export const runtime = 'nodejs';
 
 const roleSchema = z.enum(['admin', 'vendor']);
+const entrySchema = z.enum(['admin', 'vendor', 'auto']);
 const emailSchema = z.string().trim().toLowerCase().email().max(254);
 const schema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('request'), role: roleSchema, email: emailSchema, dni: z.string().trim().min(1).max(200) }),
-  z.object({ action: z.literal('confirm'), role: roleSchema, email: emailSchema, token: z.string().regex(/^[a-f0-9]{64}\.[a-f0-9]{64}$/) }),
+  z.object({ action: z.literal('request'), role: entrySchema, email: emailSchema, dni: z.string().trim().min(1).max(200) }),
+  z.object({ action: z.literal('confirm'), role: entrySchema, email: emailSchema, token: z.string().regex(/^[a-f0-9]{64}\.[a-f0-9]{64}$/) }),
 ]);
 type Role = z.infer<typeof roleSchema>;
 type Account = { role: Role; email: string; uid: string };
@@ -57,17 +58,18 @@ export async function POST(request: Request) {
   }
 
   const input = parsed.data;
+  const role: Role = input.role === 'auto' ? (input.email === ADMIN_EMAIL ? 'admin' : 'vendor') : input.role;
   const attempts = db.collection('portalDniAccess');
   try {
     if (input.action === 'request') {
       const acknowledged = NextResponse.json({ ok: true }, { headers: noStore });
-      if (!allowedEmail(input.role, input.email)) return acknowledged;
-      const collection = profiles(db, input.role);
-      const profile = input.role === 'admin' ? await collection.doc('adminAuth').get()
+      if (!allowedEmail(role, input.email)) return acknowledged;
+      const collection = profiles(db, role);
+      const profile = role === 'admin' ? await collection.doc('adminAuth').get()
         : (await collection.where('email', '==', input.email).limit(1).get()).docs[0];
       const data = profile?.data();
       if (!profile || !data || String(data.email ?? ADMIN_EMAIL).toLowerCase() !== input.email ||
-          (input.role === 'vendor' && !data.active) ||
+          (role === 'vendor' && !data.active) ||
           !matchesDni(data.dni ?? data.normalizedDni, input.dni)) return acknowledged;
 
       const account = await findVendorAuthUser(auth, input.email);
@@ -75,8 +77,8 @@ export async function POST(request: Request) {
           (data.authUid && data.authUid !== account.uid)) return acknowledged;
       const now = Date.now();
       const nonce = randomBytes(32).toString('hex');
-      const challenge: Challenge = { role: input.role, email: input.email, uid: account.uid, profileId: profile.id, expiresAt: now + validForMs };
-      const limit = attempts.doc(`limit-${hash(`${input.role}:${input.email}`)}`);
+      const challenge: Challenge = { role, email: input.email, uid: account.uid, profileId: profile.id, expiresAt: now + validForMs };
+      const limit = attempts.doc(`limit-${hash(`${role}:${input.email}`)}`);
       const challengeRef = attempts.doc(hash(nonce));
       const reserved = await db.runTransaction(async (tx) => {
         const current = await tx.get(limit);
@@ -89,7 +91,7 @@ export async function POST(request: Request) {
         return true;
       });
       if (!reserved) return acknowledged;
-      const url = new URL(input.role === 'admin' ? '/admin/login/dni' : '/vendedor/login/dni', SITE_URL);
+      const url = new URL(input.role === 'vendor' ? '/vendedor/login/dni' : '/admin/login/dni', SITE_URL);
       url.hash = `${nonce}.${signature(signingKey, nonce, challenge).toString('hex')}`;
       const result = await resend.emails.send({
         from: `${SITE_NAME} <${getFromEmail(false)}>`, to: input.email, subject: 'Confirmá tu ingreso a BAFT',
@@ -103,7 +105,7 @@ export async function POST(request: Request) {
     const providedProof = Buffer.from(proof, 'hex');
     const ref = attempts.doc(hash(nonce));
     const stored = (await ref.get()).data() as Challenge | undefined;
-    if (!stored || stored.role !== input.role || stored.email !== input.email || !allowedEmail(input.role, input.email) ||
+    if (!stored || stored.role !== role || stored.email !== input.email || !allowedEmail(role, input.email) ||
         !Number.isFinite(stored.expiresAt) || stored.expiresAt <= Date.now() ||
         !timingSafeEqual(signature(signingKey, nonce, stored), providedProof)) return denied;
     const account = await findVendorAuthUser(auth, stored.email);
@@ -124,7 +126,7 @@ export async function POST(request: Request) {
       return true;
     });
     if (!consumed) return denied;
-    return NextResponse.json({ customToken: await auth.createCustomToken(account.uid) }, { headers: noStore });
+    return NextResponse.json({ customToken: await auth.createCustomToken(account.uid), role }, { headers: noStore });
   } catch (error) {
     console.error('[acceso DNI] No se pudo procesar la solicitud', (error as { code?: string })?.code);
     if (input.action === 'request') return NextResponse.json({ ok: true }, { headers: noStore });
