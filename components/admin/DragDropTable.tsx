@@ -72,6 +72,7 @@ interface DragDropTableProps<T extends { id: string }> {
   onDuplicate?: (id: string) => void;
   editPath: string;
   viewPath?: string; // Ruta para ver el detalle del elemento
+  showActionIcons?: boolean;
   sort?: SortState;
   onSortChange?: (next: SortState) => void;
 }
@@ -84,6 +85,7 @@ interface SortableRowProps<T> {
   onDelete: (id: string) => void;
   onDuplicate?: (id: string) => void;
   isDragDisabled: boolean;
+  showActionIcons: boolean;
 }
 
 function SortableRow<T extends { id: string }>({ 
@@ -93,7 +95,8 @@ function SortableRow<T extends { id: string }>({
   viewPath,
   onDelete,
   onDuplicate,
-  isDragDisabled 
+  isDragDisabled,
+  showActionIcons,
 }: SortableRowProps<T>) {
   const {
     attributes,
@@ -109,6 +112,9 @@ function SortableRow<T extends { id: string }>({
     transition,
     opacity: isDragging ? 0.5 : 1,
   };
+  const slug = 'slug' in item && typeof item.slug === 'string' ? item.slug : '';
+  const viewHref = viewPath ? `${viewPath}/${slug || item.id}` : undefined;
+  const editHref = `${editPath}/${item.id}`;
 
   return (
     <TableRow 
@@ -140,48 +146,74 @@ function SortableRow<T extends { id: string }>({
         </TableCell>
       ))}
       <TableCell className="text-right pr-4 py-3">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon-sm" className="rounded-full" title="Más acciones">
-              <MoreHorizontal className="h-4 w-4" />
+        {showActionIcons ? (
+          <div className="flex items-center justify-end gap-1">
+            {viewHref && (
+              <Button asChild variant="ghost" size="icon-sm">
+                <Link href={viewHref} target="_blank" rel="noopener noreferrer" aria-label="Ver" title="Ver">
+                  <Eye aria-hidden="true" />
+                </Link>
+              </Button>
+            )}
+            <Button asChild variant="ghost" size="icon-sm">
+              <Link href={editHref} aria-label="Editar" title="Editar">
+                <Pencil aria-hidden="true" />
+              </Link>
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="end"
-            className="min-w-[200px] bg-white/90 shadow-lg ring-1 ring-black/10 border border-white/70 backdrop-blur"
-          >
-            <DropdownMenuLabel>Acciones</DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            {viewPath && (
+            {onDuplicate && (
+              <Button type="button" variant="ghost" size="icon-sm" aria-label="Duplicar" title="Duplicar" onClick={() => onDuplicate(item.id)}>
+                <Copy aria-hidden="true" />
+              </Button>
+            )}
+            <Button type="button" variant="ghost" size="icon-sm" className="text-red-600 hover:bg-red-50 hover:text-red-700"
+              aria-label="Eliminar" title="Eliminar" onClick={() => onDelete(item.id)}>
+              <Trash2 aria-hidden="true" />
+            </Button>
+          </div>
+        ) : (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon-sm" className="rounded-full" title="Más acciones">
+                <MoreHorizontal className="h-4 w-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              className="min-w-[200px] bg-white/90 shadow-lg ring-1 ring-black/10 border border-white/70 backdrop-blur"
+            >
+              <DropdownMenuLabel>Acciones</DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              {viewHref && (
+                <DropdownMenuItem asChild>
+                  <Link href={viewHref} target="_blank" rel="noopener noreferrer">
+                    <Eye className="h-4 w-4" />
+                    Ver
+                  </Link>
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem asChild>
-                <Link href={`${viewPath}/${('slug' in item ? (item as any).slug : (item as any).id) || (item as any).id}`} target="_blank" rel="noopener noreferrer">
-                  <Eye className="h-4 w-4" />
-                  Ver
+                <Link href={editHref}>
+                  <Pencil className="h-4 w-4" />
+                  Editar
                 </Link>
               </DropdownMenuItem>
-            )}
-            <DropdownMenuItem asChild>
-              <Link href={`${editPath}/${(item as any).id}`}>
-                <Pencil className="h-4 w-4" />
-                Editar
-              </Link>
-            </DropdownMenuItem>
-            {onDuplicate && (
-              <DropdownMenuItem onClick={() => onDuplicate((item as any).id)}>
-                <Copy className="h-4 w-4" />
-                Duplicar
+              {onDuplicate && (
+                <DropdownMenuItem onClick={() => onDuplicate(item.id)}>
+                  <Copy className="h-4 w-4" />
+                  Duplicar
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={() => onDelete(item.id)}
+                className="text-red-600 focus:text-red-600"
+              >
+                <Trash2 className="h-4 w-4" />
+                Eliminar
               </DropdownMenuItem>
-            )}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onClick={() => onDelete((item as any).id)}
-              className="text-red-600 focus:text-red-600"
-            >
-              <Trash2 className="h-4 w-4" />
-              Eliminar
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </TableCell>
     </TableRow>
   );
@@ -196,6 +228,7 @@ export default function DragDropTable<T extends { id: string }>({
   onDuplicate,
   editPath,
   viewPath,
+  showActionIcons = false,
   sort,
   onSortChange,
 }: DragDropTableProps<T>) {
@@ -463,8 +496,9 @@ export default function DragDropTable<T extends { id: string }>({
                       editPath={editPath}
                       viewPath={viewPath}
                       onDelete={onDelete}
-                      onDuplicate={onDuplicate}
-                      isDragDisabled={!dragMode}
+                       onDuplicate={onDuplicate}
+                       isDragDisabled={!dragMode}
+                       showActionIcons={showActionIcons}
                     />
                   ))
                 )}

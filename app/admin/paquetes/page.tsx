@@ -321,6 +321,7 @@ export default function PaquetesPage() {
             items={paquetesPaginados}
             collectionName="paquetes"
             viewPath="/paquete"
+            showActionIcons
             columns={[
               {
                 key: 'orden',
