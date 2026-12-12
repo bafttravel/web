@@ -812,14 +812,30 @@ test('payment detail opens from every tab and highlights the movement selected i
   await expect(search).toHaveValue('DEMO-1001');
 });
 
-test('liquidation calculates commission from registered costs and explains missing costs', async ({ page }) => {
+test('liquidation shows the hotel, providers and seller with correct amounts and recorded payments', async ({ page }) => {
   await page.goto('/e2e/admin-design?screen=finance');
   await page.getByRole('button', { name: 'Liquidaciones BAFT', exact: true }).click();
   const search = page.getByRole('searchbox', { name: 'Buscar en la lista' });
   const rows = page.getByRole('table').locator('tbody tr');
   await search.fill('DEMO-1001');
   await expect(rows).toHaveCount(1);
-  await expect(rows.locator('.admin-liquidation-amount')).toHaveText([/\$\s*138\.000$/, /\$\s*42\.000$/, /\$\s*96\.000$/]);
+  await expect(rows.locator('.admin-liquidation-amount')).toHaveText([/\$\s*42\.000$/, /\$\s*138\.000$/, /\$\s*72\.540$/]);
+  await expect(rows.first()).toContainText('Patagonia Suites');
+  await expect(rows.first()).toContainText('Vendedor de prueba');
+  const details = page.getByRole('button', { name: 'Ver desglose de la reserva DEMO-1001' });
+  await details.click();
+  const hotel = page.getByRole('region', { name: 'Hotel de la reserva' });
+  const vendor = page.getByRole('region', { name: 'Vendedor de la reserva' });
+  const provider = page.getByRole('region', { name: 'Proveedores de la reserva' });
+  await expect(hotel).toContainText('Transferencia · 12%');
+  await expect(provider).toContainText('16.000 ARS por pasajero');
+  await expect(provider).toContainText('Pago parcial');
+  await expect(vendor).toContainText('5%');
+  await expect(vendor).toContainText('Fecha de pago:');
+  await expect(vendor.getByText('Por pagar', { exact: true }).locator('..')).toContainText('$ 0');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Ocultar desglose de la reserva DEMO-1001' }).click();
 
   await search.fill('DEMO-1031 costo de proveedor cargado');
   await expect(rows).toHaveCount(1);

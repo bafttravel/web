@@ -69,7 +69,11 @@ export type BusinessReservation = {
   baseSubtotalAmount?: number | null; extrasTotalAmount?: number | null;
   customerName?: string; customerEmail?: string; customerPhone?: string; customerCountry?: string; customerBirthDate?: string;
   passengerDetails?: Array<{ firstName: string; lastName: string; birthDate?: string; nationality?: string; diet?: string }>;
-  referredBy?: { vendorId: string; vendorName: string; commissionAmount: number; commissionCurrency: string };
+  referredBy?: {
+    vendorId: string; vendorName: string; commissionAmount: number; commissionCurrency: string;
+    commissionType?: 'percent' | 'fixed'; commissionValue?: number;
+    payoutStatus?: string; payoutAt?: unknown;
+  };
   operations?: ReservationOperations;
   serviceExecutedAt?: unknown;
   createdByAdmin?: boolean;

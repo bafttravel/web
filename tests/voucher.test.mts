@@ -194,7 +194,7 @@ test('la entrega registrada por Resend es idempotente y no retrocede con eventos
   assert.equal(parseResendReceipt({ ...event, data: { email_id: '../unsafe' } }), null);
 });
 
-test('the web, email and voucher share the breakdown while WhatsApp shows only the payment state', async () => {
+test('the voucher lists included extras without prices and keeps the total and balances', async () => {
   const reservation = {
     ...source, status: 'reserved', paymentTrackingVersion: 1, currency: 'ARS',
     amountTotal: 12_500_000, baseSubtotalAmount: 10_000_000, extrasTotalAmount: 2_500_000,
@@ -242,7 +242,12 @@ test('the web, email and voucher share the breakdown while WhatsApp shows only t
   const pdf = streams(reminder.attachments[0].content).replace(/\\([()])/g, '$1');
   for (const line of lines) {
     assert.ok(reminder.text.includes(line), line);
+  }
+  for (const line of ['Navegación (por pasajero)', 'Traslado (por reserva)', 'Total: ARS 110.000', 'Abonado neto: ARS 40.000', 'Saldo pendiente: ARS 70.000']) {
     assert.ok(pdf.includes(line), line);
+  }
+  for (const line of lines.filter((row) => row.startsWith('Navegación') || row.startsWith('Traslado'))) {
+    assert.ok(!pdf.includes(line), `El voucher muestra el precio de un adicional: ${line}`);
   }
 
   const legacy = {

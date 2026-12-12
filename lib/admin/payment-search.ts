@@ -2,7 +2,7 @@ import { adminDateLabel } from './dates.ts';
 import { hotelReceiptExplanation, paymentEntryLabels, type PaymentEntryKind, type PaymentReportView } from './payments.ts';
 import { salesChannelLabel } from './sales-channels.ts';
 import { paymentMethodLabel } from '../operations/labels.ts';
-import type { BaftravelLiquidationData, HotelBalanceObligation } from '../operations/finance';
+import { liquidationPaymentLabels, type HotelBalanceObligation, type LiquidationReservation } from '../operations/finance.ts';
 import type { LedgerEntry } from '../operations/types';
 import { hotelAccountStatusLabels, type HotelAccount } from '../operations/hotel-accounts.ts';
 import { providerPaymentStatusLabels, type ProviderPaymentRow } from '../operations/provider-payments.ts';
@@ -10,7 +10,6 @@ import { providerPaymentStatusLabels, type ProviderPaymentRow } from '../operati
 export const PAYMENT_SEARCH_MAX_LENGTH = 160;
 
 type SearchField = string | number | null | undefined;
-type LiquidationReservation = Omit<BaftravelLiquidationData['reservations'][number], 'email' | 'phone'>;
 
 function normalize(value: SearchField) {
   return String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
@@ -86,11 +85,14 @@ export function createPaymentSearch(query: string, currency: string) {
       ], [entry.amount]);
     },
     liquidation(row: LiquidationReservation) {
+      const parties = [...row.providers, row.hotel, row.vendor].filter((party) => party !== null);
       return matches([
         row.date, adminDateLabel(row.date), row.reservationCode, row.customerName,
         ...row.pax, row.pax.length ? null : 'Sin informar', `${row.people} ${row.people === 1 ? 'pasajero' : 'pasajeros'}`,
-        row.excursion, salesChannelLabel(row.channel), row.commissionReviewReason, ...row.providers.map((provider) => provider.name),
-      ], [row.total, row.providerCost, row.commission]);
+        row.excursion, salesChannelLabel(row.channel), row.commissionReviewReason,
+        ...parties.flatMap(({ name, status, paymentDate }) => [name, liquidationPaymentLabels[status], paymentDate && adminDateLabel(paymentDate)]),
+      ], [row.total, row.providerCost, row.commission, row.hotel?.receivable ?? null,
+        ...parties.flatMap(({ amount, paid, payable }) => [amount, paid, payable])]);
     },
   };
 }

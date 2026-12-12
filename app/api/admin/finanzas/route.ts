@@ -4,12 +4,11 @@ import { guardAdmin } from '@/lib/vendor-admin';
 import { readOperationsData } from '@/lib/operations/server';
 import { currencySchema } from '@/lib/operations/schemas';
 import { financeEntrySchema } from '@/lib/operations/payment-schemas';
-import { buildBaftravelLiquidation, buildFinancialDashboard, effectiveLedger, filterHotelBalanceObligations, hotelBalanceTotals, hotelMovementLimit, providerPaymentLimit, sortFinanceRecordsByCreation } from '@/lib/operations/finance';
+import { buildBaftravelLiquidation, buildFinancialDashboard, effectiveLedger, filterHotelBalanceObligations, hotelBalanceTotals, hotelMovementLimit, matchesLiquidationFilters, providerPaymentLimit, sortFinanceRecordsByCreation } from '@/lib/operations/finance';
 import { ageAt, dateKey, reservationFinancials, type BusinessReservation } from '@/lib/operations/calculations';
 import type { LedgerEntry, PaymentRecord } from '@/lib/operations/types';
-import { financeTemplateWorkbook, hotelAccountsWorkbook, providerPaymentsWorkbook, type FinanceExcelRow, type FinanceExcelTemplate } from '@/lib/operations/excel';
+import { baftravelLiquidationWorkbook, financeTemplateWorkbook, hotelAccountsWorkbook, providerPaymentsWorkbook, type FinanceExcelRow, type FinanceExcelTemplate } from '@/lib/operations/excel';
 import { currencyCode, currencyWarning } from '@/lib/operations/currency';
-import { salesChannelLabel } from '@/lib/admin/sales-channels';
 import { isLegacyHotelPaymentView, paymentKindForView, paymentObligationVisible, paymentReservationLabel, parsePaymentView } from '@/lib/admin/payments';
 import { createPaymentSearch, PAYMENT_SEARCH_MAX_LENGTH } from '@/lib/admin/payment-search';
 import { adminDateTimeLabel } from '@/lib/admin/dates';
@@ -66,6 +65,16 @@ export async function GET(request: Request) {
       const displayDate = (date: string) => /^\d{4}-\d{2}-\d{2}$/.test(date)
         ? `${date.slice(8, 10)}/${date.slice(5, 7)}/${date.slice(0, 4)}`
         : date || 'Sin fecha';
+      const period = from || to
+        ? `Desde ${from ? displayDate(from) : 'Sin límite'} al ${to ? displayDate(to) : 'Sin límite'}`
+        : 'Todos los períodos';
+      if (view === 'liquidaciones') {
+        const vendor = url.searchParams.get('vendor') || '';
+        const reservations = baftravelLiquidation.reservations.filter((row) =>
+          matchesLiquidationFilters(row, { hotel: party, vendor, excursion, from, to, state }) && (!search || search.liquidation(row)));
+        const buffer = await baftravelLiquidationWorkbook(reservations, { period, currency: currency.data });
+        return financeDownload(buffer, `BAFT-Liquidaciones-BAFT-${currency.data}-${Date.now()}.xlsx`);
+      }
       const displayDateTime = (date: unknown) => {
         const key = dateKey(date);
         return key ? adminDateTimeLabel(date) : 'Sin fecha';
@@ -198,23 +207,8 @@ export async function GET(request: Request) {
             review ? 'Por revisar' : major(row.payable - row.receivable),
           ]];
         });
-      } else {
-        template = 'liquidaciones';
-        const liquidationReservations = baftravelLiquidation.reservations.filter((reservation) =>
-          (!party || reservation.hotelId === party) && (!excursion || reservation.excursion === excursion) && rangeDate(reservation.date) &&
-          (!search || search.liquidation(reservation)),
-        );
-        rows = liquidationReservations.map((reservation) => [
-          displayDate(reservation.date), `${reservation.customerName?.trim() || reservation.pax[0] || 'Sin informar'} x ${reservation.people}`, reservation.email, reservation.phone,
-          reservation.excursion, reservation.providers.map((provider) => provider.name).join(' · '), salesChannelLabel(reservation.channel),
-          major(reservation.total), major(reservation.providerCost), reservation.commissionReviewReason ?? major(reservation.commission),
-          reservation.reservationCode,
-        ]);
       }
 
-      const period = from || to
-        ? `Desde ${from ? displayDate(from) : 'Sin límite'} al ${to ? displayDate(to) : 'Sin límite'}`
-        : 'Todos los períodos';
       const buffer = await financeTemplateWorkbook(template, rows, { period, currency: currency.data, balanceTotals });
       const fileNames: Record<FinanceExcelTemplate, string> = {
         proveedores: 'BAFT-Pagos-a-proveedores', hoteles: 'BAFT-Pagos-a-hoteles', 'cobros-hoteles': 'BAFT-Pagos-de-hoteles-a-BAFT',

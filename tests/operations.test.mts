@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import type { Firestore } from 'firebase-admin/firestore';
 import { ageAt, collectorForPayment, dateKey, reservationFinancials, ruleAmount, signedPayment, type BusinessReservation } from '../lib/operations/calculations.ts';
 import { buildReport, type ReportData, type ReportFilters } from '../lib/operations/reports.ts';
-import { buildBaftravelLiquidation, buildFinancialDashboard, effectiveLedger, filterHotelBalanceObligations, providerPaymentLimit, sortFinanceRecordsByCreation, validateReservationProviderRate } from '../lib/operations/finance.ts';
+import { buildBaftravelLiquidation, buildFinancialDashboard, effectiveLedger, filterHotelBalanceObligations, matchesLiquidationFilters, providerPaymentLimit, sortFinanceRecordsByCreation, summarizeBaftravelLiquidation, validateReservationProviderRate } from '../lib/operations/finance.ts';
 import { buildFinanceReservationDetail, type FinanceDetailPayment } from '../lib/operations/finance-detail.ts';
 import { planFinancialCorrection } from '../lib/operations/finance-correction.ts';
 import { allocatePayment, distributeSettlement } from '../lib/operations/payment-allocation.ts';
-import { excelWorkbook, financeTemplateWorkbook, hotelAccountsWorkbook, providerPaymentsWorkbook } from '../lib/operations/excel.ts';
+import { baftravelLiquidationWorkbook, excelWorkbook, financeTemplateWorkbook, hotelAccountsWorkbook, providerPaymentsWorkbook } from '../lib/operations/excel.ts';
 import { buildHotelAccounts, hotelAccountMatchesFilter, hotelAccountTotals, hotelReservationsWithoutCurrency, parseHotelSettlementAmount } from '../lib/operations/hotel-accounts.ts';
 import { createPaymentSearch } from '../lib/admin/payment-search.ts';
 import { paymentMoneyFormatter } from '../lib/admin/payments.ts';
@@ -181,7 +181,7 @@ test('provider rate corrections use the reservation cost base and cannot reduce 
   reservation.operations!.providers[0].zeroCostConfirmed = true;
   const report = buildBaftravelLiquidation({ ...data(), reservations: [reservation], ledger: [], payments }, 'ARS');
   assert.equal(report.reservations[0].providerCost, 0);
-  assert.equal(report.reservations[0].commission, 90000);
+  assert.equal(report.reservations[0].commission, 81000);
 });
 
 test('hotel batch rejects a changed balance atomically and retries without duplicate movements', async () => {
@@ -323,14 +323,14 @@ test('liquidations and Dashboard use registered supplier costs without requiring
   d.payments.push(p(1000, 'cash', { reservationId: unidentifiedCurrency.id, currency: '' }));
 
   const rows = new Map(buildBaftravelLiquidation(d, 'ARS').reservations.map((row) => [row.reservationId, row]));
-  assert.equal(rows.get(valid.id)?.commission, 80000);
+  assert.equal(rows.get(valid.id)?.commission, 70000);
   assert.equal(rows.get(valid.id)?.providerCost, 20000);
   assert.equal(rows.get(valid.id)?.commissionReviewReason, null);
   assert.equal(buildReport({ ...d, reservations: [valid] }, filters()).summary.margin, 70000);
   assert.equal(rows.get(noCost.id)?.commission, null);
   assert.equal(rows.get(noCost.id)?.commissionReviewReason, 'Sin costo de proveedor cargado');
   assert.equal(rows.get(legacyNoCost.id)?.commissionReviewReason, 'Sin costo de proveedor cargado');
-  assert.equal(rows.get(zeroCost.id)?.commission, 100000);
+  assert.equal(rows.get(zeroCost.id)?.commission, 90000);
   assert.equal(rows.get(zeroCost.id)?.providerCost, 0);
   const provisional = buildBaftravelLiquidation({ ...d, reservations: [unconfirmedZero] }, 'ARS').reservations[0];
   assert.equal(provisional.providerCost, null);
@@ -348,6 +348,59 @@ test('liquidations and Dashboard use registered supplier costs without requiring
   assert.equal(details[1]['Costo proveedores'], 'Sin costo de proveedor cargado');
   assert.equal(details[1].Margen, null);
   assert.equal(details[3]['Costo proveedores'], 0);
+});
+
+test('liquidation reconciles all counterparties without subtracting retained commission or paid amounts twice', async () => {
+  const d = data();
+  const reservation = d.reservations[0];
+  reservation.reservationCode = 'BAFT-001';
+  reservation.referredBy = {
+    vendorId: 'v1', vendorName: 'Vendedora de prueba', commissionType: 'percent', commissionValue: 5,
+    commissionAmount: 5000, commissionCurrency: 'ars', payoutStatus: 'accrued',
+  };
+  const party = { active: true, taxId: '', email: '', phone: '', contact: '', address: '', notes: '', commissions: {} };
+  d.counterparties = [{ ...party, id: 'h1', kind: 'hotel', name: 'Hotel 1' }, { ...party, id: 's1', kind: 'provider', name: 'Guía' }];
+  d.payments = [p(60000), p(40000, 'transfer')];
+  const reversed = e('provider_payment', 6000, { occurredAt: '2026-11-09T12:00:00-03:00' });
+  d.ledger = [
+    e('provider_payment', 5000), reversed, e('reversal', 6000, { reversalOf: reversed.id }),
+    e('hotel_payment', 2000), e('hotel_receipt', 8000),
+    e('offset', 1000, { offsetSide: 'payable' }), e('offset', 3000, { offsetSide: 'receivable' }),
+  ];
+  const load = () => buildBaftravelLiquidation(d, 'ARS').reservations[0];
+  const row = load();
+  assert.equal(row.commission, 65000);
+  assert.deepEqual([row.providers[0].paid, row.providers[0].payable, row.providers[0].status, row.providers[0].paymentDate], [5000, 15000, 'partial', '2026-11-03']);
+  assert.deepEqual([row.hotel?.amount, row.hotel?.paid, row.hotel?.retained, row.hotel?.payable, row.hotel?.receivable], [10000, 2000, 7000, 0, 42000]);
+  assert.deepEqual([row.vendor?.amount, row.vendor?.paid, row.vendor?.payable, row.vendor?.status], [5000, 0, 5000, 'payable']);
+  const totals = summarizeBaftravelLiquidation([row]);
+  assert.deepEqual([totals.payable, totals.providersPayable, totals.hotelsPayable, totals.vendorsPayable], [20000, 15000, 0, 5000]);
+  assert.equal(summarizeBaftravelLiquidation([row]).receivable, 42000);
+  const criteria = { hotel: '', vendor: 'v1', excursion: '', from: '', to: '', state: 'payable' };
+  assert.equal(matchesLiquidationFilters(row, criteria), true);
+  assert.equal(matchesLiquidationFilters(row, { ...criteria, vendor: 'different' }), false);
+  assert.equal(matchesLiquidationFilters(row, { ...criteria, state: 'settled' }), false);
+
+  reservation.referredBy.payoutStatus = 'paid';
+  reservation.referredBy.payoutAt = '2026-11-06T12:00:00-03:00';
+  const after = load();
+  assert.equal(after.commission, row.commission);
+  assert.deepEqual([after.vendor?.paid, after.vendor?.payable, after.vendor?.paymentDate], [5000, 0, '2026-11-06']);
+  assert.equal(summarizeBaftravelLiquidation([after]).payable, 15000);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await baftravelLiquidationWorkbook([after], { currency: 'ARS', period: 'Todos los períodos' }));
+  assert.equal(workbook.worksheets[0].getCell('J5').value, 650);
+  assert.equal(workbook.worksheets[0].getCell('P5').value, 420);
+  const sellerSheet = workbook.getWorksheet('3 Vendedores')!;
+  assert.equal(sellerSheet.getCell('F2').value, 50);
+  assert.equal(sellerSheet.getCell('G2').value, 50);
+  assert.equal(sellerSheet.getCell('J2').value, '06/11/2026');
+
+  reservation.referredBy.commissionCurrency = 'USD';
+  const different = load();
+  assert.equal(different.commission, null);
+  assert.equal(different.vendor?.status, 'review');
+  assert.match(different.commissionReviewReason!, /vendedor/);
 });
 
 test('finance detail reconciles a reservation with reversals, two-sided offsets and passenger payments', () => {
@@ -406,7 +459,7 @@ test('finance Excel exports matching amounts and handles an empty search without
     ['17/01/2030', 'Pasajero de prueba', '', '', 'Excursión de prueba', 'Proveedor 3', 'WhatsApp', 800, 'Por revisar', 'Costo cero sin confirmar', 'DEMO-002'],
   ], { period: 'Todos los períodos', currency: 'ARS' }));
   const sheet = workbook.worksheets[0];
-  assert.deepEqual(['H4', 'I4', 'J4', 'K4'].map((cell) => sheet.getCell(cell).value), ['Venta', 'Costo proveedores', 'Resultado BAFT', 'Reserva']);
+  assert.deepEqual(['H4', 'I4', 'J4', 'K4'].map((cell) => sheet.getCell(cell).value), ['Venta neta', 'Costo proveedores', 'Resultado BAFT', 'Reserva']);
   assert.equal(sheet.getCell('F5').value, 'Proveedor 1 · Proveedor 2');
   assert.equal(sheet.getCell('H5').value, 1250.50);
   assert.match(sheet.getCell('H5').numFmt, /0\.00/);

@@ -9,7 +9,7 @@ export function sameProviderRule(saved: CommissionRule | undefined, proposed: Co
   return saved?.type === proposed.type && saved.value === proposed.value && saved.currency === proposed.currency;
 }
 
-export function providerRuleLabel(rule: CommissionRule) {
+export function providerRuleLabel(rule: Pick<CommissionRule, 'type' | 'value'> & { currency: string }) {
   const value = rule.value.toLocaleString('es-AR', { maximumFractionDigits: 4 });
   if (rule.type === 'percent') return `${value}%`;
   return `${value} ${rule.currency} ${rule.type === 'per_person' ? 'por pasajero' : 'por reserva'}`;

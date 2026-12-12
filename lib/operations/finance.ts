@@ -1,10 +1,12 @@
-import { collectorForPayment, dateKey, providerCostIssueLabels, reservationFinancials, ruleAmount, signedPayment, type BusinessReservation } from './calculations.ts';
+import { collectorForPayment, commissionRuleForMethod, dateKey, providerCostIssueLabels, reservationFinancials, ruleAmount, signedPayment, type BusinessReservation } from './calculations.ts';
 import type { ReportData, ReportRow } from './reports';
-import type { CommissionRule, LedgerEntry, PaymentRecord } from './types';
+import type { CommissionPaymentMethod, CommissionRule, LedgerEntry, PaymentRecord } from './types';
 import { currencyCode, currencyIssues } from './currency.ts';
 import { hotelReceiptStatus, type HotelReceiptStatus } from '../admin/payments.ts';
 import { adminCreationTime } from '../admin/dates.ts';
 import type { HotelMoneyMovement } from './hotel-accounts';
+import { moneyMethodLabels, moneyMethods, paymentPartsTotal } from './payment-allocation.ts';
+import { computeVentaFinance } from '../sales/finance.ts';
 
 export function sortFinanceRecordsByCreation<T extends { id: string; createdAt?: unknown }>(records: readonly T[]): T[] {
   return records
@@ -136,6 +138,29 @@ export function hotelBalanceTotals(obligations: HotelBalanceObligation[]) {
   return { payable, receivable, balance: payable - receivable };
 }
 
+export const liquidationPaymentLabels = {
+  payable: 'Por pagar', partial: 'Pago parcial', settled: 'Saldado', waiting: 'Aún no habilitado', review: 'Por revisar',
+} as const;
+export const liquidationFilters = {
+  all: 'Todos los estados', payable: 'Por pagar ahora', receivable: 'Por cobrar al hotel', settled: 'Saldados', review: 'Por revisar',
+} as const;
+
+type LiquidationPayment = {
+  paid: number | null;
+  payable: number | null;
+  status: keyof typeof liquidationPaymentLabels;
+  paymentDate: string | null;
+};
+type LiquidationProvider = LiquidationPayment & { id: string; name: string; rule: CommissionRule; amount: number | null };
+type LiquidationHotel = LiquidationPayment & {
+  name: string; amount: number | null; retained: number | null; collected: number | null; received: number | null;
+  receivable: number | null; compensatedPayable: number | null; compensatedReceivable: number | null; receiptDate: string | null;
+  rates: Array<{ method: CommissionPaymentMethod; rule: CommissionRule; share: number | null }>;
+};
+type LiquidationVendor = LiquidationPayment & {
+  id: string; name: string; currency: string; amount: number | null;
+  rate: Pick<CommissionRule, 'type' | 'value'> | null;
+};
 export type BaftravelLiquidationData = {
   reservations: Array<{
     reservationId: string;
@@ -149,53 +174,203 @@ export type BaftravelLiquidationData = {
     people: number;
     excursion: string;
     channel: string;
-    total: number;
+    total: number | null;
     providerCost: number | null;
     commission: number | null;
     commissionNeedsReview: boolean;
     commissionReviewReason: string | null;
-    providers: Array<{ id: string; name: string; amount: number | null }>;
+    providers: LiquidationProvider[];
+    hotel: LiquidationHotel | null;
+    vendor: LiquidationVendor | null;
   }>;
 };
+export type LiquidationReservation = Omit<BaftravelLiquidationData['reservations'][number], 'email' | 'phone'>;
 
-export function summarizeBaftravelLiquidation(reservations: Array<Omit<BaftravelLiquidationData['reservations'][number], 'email' | 'phone'>>) {
-  const channels = new Map<string, { channel: string; count: number; total: number; commission: number; commissionNeedsReview: number }>();
+function liquidationPayables(row: Pick<LiquidationReservation, 'providers' | 'hotel' | 'vendor'>) {
+  const available = (party: LiquidationPayment | null) => party?.status === 'payable' || party?.status === 'partial' ? party.payable ?? 0 : 0;
+  const providers = row.providers.reduce((sum, provider) => sum + available(provider), 0);
+  const hotels = available(row.hotel);
+  const vendors = available(row.vendor);
+  return { providers, hotels, vendors, total: providers + hotels + vendors };
+}
+
+function liquidationNeedsReview(row: LiquidationReservation) {
+  return row.commissionNeedsReview || row.providers.some(({ status }) => status === 'review') ||
+    row.hotel?.status === 'review' || row.hotel?.receivable === null || row.vendor?.status === 'review';
+}
+
+export function matchesLiquidationFilters(row: LiquidationReservation, { hotel, vendor, excursion, from, to, state }: {
+  hotel: string; vendor: string; excursion: string; from: string; to: string; state: string;
+}) {
+  if ((hotel && row.hotelId !== hotel) || (vendor && row.vendor?.id !== vendor) || (excursion && row.excursion !== excursion)) return false;
+  if ((from || to) && (!/^\d{4}-\d{2}-\d{2}$/.test(row.date) || (from && row.date < from) || (to && row.date > to))) return false;
+  if (state === 'review') return liquidationNeedsReview(row);
+  if (state === 'payable') return liquidationPayables(row).total > 0;
+  if (state === 'receivable') return (row.hotel?.receivable ?? 0) > 0;
+  if (state === 'settled') return !liquidationNeedsReview(row) && !row.hotel?.receivable &&
+    [...row.providers, row.hotel, row.vendor].every((party) => !party || party.status === 'settled');
+  return true;
+}
+
+export function summarizeBaftravelLiquidation(reservations: LiquidationReservation[]) {
+  const channels = new Map<string, { channel: string; count: number; total: number; unverifiedSales: number; commission: number; commissionNeedsReview: number }>();
   const totals = reservations.reduce((summary, reservation) => {
-    summary.total += reservation.total;
+    summary.total += reservation.total ?? 0;
+    if (reservation.total === null) summary.unverifiedSales++;
     if (reservation.commission === null) summary.commissionNeedsReview++;
     else summary.commission += reservation.commission;
     const channel = reservation.channel || 'other';
-    const current = channels.get(channel) ?? { channel, count: 0, total: 0, commission: 0, commissionNeedsReview: 0 };
+    const payable = liquidationPayables(reservation);
+    summary.payable += payable.total;
+    summary.providersPayable += payable.providers;
+    summary.hotelsPayable += payable.hotels;
+    summary.vendorsPayable += payable.vendors;
+    summary.receivable += reservation.hotel?.receivable ?? 0;
+    if (liquidationNeedsReview(reservation)) summary.needsReview++;
+    const current = channels.get(channel) ?? { channel, count: 0, total: 0, unverifiedSales: 0, commission: 0, commissionNeedsReview: 0 };
     current.count++;
-    current.total += reservation.total;
+    current.total += reservation.total ?? 0;
+    if (reservation.total === null) current.unverifiedSales++;
     if (reservation.commission === null) current.commissionNeedsReview++;
     else current.commission += reservation.commission;
     channels.set(channel, current);
     return summary;
-  }, { count: reservations.length, total: 0, commission: 0, commissionNeedsReview: 0 });
+  }, {
+    count: reservations.length, total: 0, unverifiedSales: 0, commission: 0, commissionNeedsReview: 0,
+    payable: 0, providersPayable: 0, hotelsPayable: 0, vendorsPayable: 0, receivable: 0, needsReview: 0,
+  });
 
   return { ...totals, channels: [...channels.values()] };
+}
+
+function paymentStatus(payable: number | null, cleared: number, ready = true): LiquidationPayment['status'] {
+  if (payable === null) return 'review';
+  if (payable === 0) return 'settled';
+  if (!ready) return 'waiting';
+  return cleared > 0 ? 'partial' : 'payable';
+}
+
+function recordedDate(value: unknown) {
+  return adminCreationTime(value) === undefined ? null : dateKey(value);
+}
+
+function lastLedgerDate(entries: LedgerEntry[]) {
+  return entries.reduce<string | null>((last, entry) => {
+    const date = recordedDate(entry.occurredAt);
+    return date && (!last || date > last) ? date : last;
+  }, null);
+}
+
+function groupByReservation<T extends { reservationId: string }>(entries: T[]) {
+  const groups = new Map<string, T[]>();
+  for (const entry of entries) {
+    const group = groups.get(entry.reservationId);
+    if (group) group.push(entry);
+    else groups.set(entry.reservationId, [entry]);
+  }
+  return groups;
+}
+
+function liquidationHotel(reservation: BusinessReservation, finance: ReturnType<typeof reservationFinancials>, ledger: LedgerEntry[], currency: string, catalog: ReadonlyMap<string, string>): LiquidationHotel | null {
+  const operations = reservation.operations;
+  if (!operations?.sellerHotelId) return null;
+
+  // Older reservations sometimes stored only one rate, or the rules without a recorded split.
+  const rates: LiquidationHotel['rates'] = finance.commissionBreakdown.length
+    ? finance.commissionBreakdown.map(({ method, rule, share }) => ({ method, rule, share }))
+    : (operations.commissionMethod ? [operations.commissionMethod] : moneyMethods).flatMap((method) => {
+      const rule = operations.commissions && commissionRuleForMethod(operations.commissions, method);
+      return rule ? [{ method, rule, share: operations.commissionMethod ? paymentPartsTotal : null }] : [];
+    });
+  const hotelMovements = ledger.filter(({ kind }) => kind === 'hotel_payment' || kind === 'hotel_receipt' || kind === 'offset');
+  const matching = hotelMovements.filter((entry) => entry.counterpartyId === operations.sellerHotelId);
+  const payments = matching.filter(({ kind }) => kind === 'hotel_payment');
+  const receipts = matching.filter(({ kind }) => kind === 'hotel_receipt');
+  const offsets = matching.filter(({ kind }) => kind === 'offset');
+  const wrongCurrency = (entries: LedgerEntry[]) => entries.some((entry) => currencyCode(entry.currency) !== currency);
+  const wrongHotel = matching.length !== hotelMovements.length;
+  const payableReview = wrongHotel || finance.hotelPaymentProvisional ||
+    wrongCurrency([...payments, ...offsets.filter(({ offsetSide }) => offsetSide !== 'receivable')]);
+  const receivableReview = payableReview || finance.hotelReceiptReview || wrongCurrency([...receipts, ...offsets.filter(({ offsetSide }) => offsetSide !== 'payable')]);
+  const payable = payableReview ? null : finance.hotelPayable;
+  const cleared = finance.hotelPaidInMoney + finance.hotelCommissionRetained + finance.hotelPayableOffset;
+  return {
+    name: operations.sellerHotelName || catalog.get(operations.sellerHotelId) || 'Hotel sin nombre',
+    amount: finance.commissionComplete ? finance.hotelCommission : null, rates,
+    paid: wrongHotel || wrongCurrency(payments) ? null : finance.hotelPaidInMoney, payable,
+    status: !catalog.has(operations.sellerHotelId) && (payable ?? 0) > 0 ? 'review' : paymentStatus(payable, cleared),
+    paymentDate: lastLedgerDate(payments),
+    retained: receivableReview ? null : finance.hotelCommissionRetained,
+    collected: receivableReview ? null : finance.collectedByHotel,
+    received: wrongHotel || wrongCurrency(receipts) ? null : finance.hotelReceivedInMoney,
+    receivable: receivableReview ? null : finance.hotelReceivable,
+    compensatedPayable: payableReview ? null : finance.hotelPayableOffset,
+    compensatedReceivable: receivableReview ? null : finance.hotelReceivableOffset,
+    receiptDate: lastLedgerDate(receipts),
+  };
+}
+
+function liquidationVendor(reservation: BusinessReservation, finance: ReturnType<typeof reservationFinancials>): LiquidationVendor | null {
+  const seller = reservation.referredBy;
+  if (!seller) return null;
+  const currency = currencyCode(seller.commissionCurrency);
+  const amount = currency && Number.isSafeInteger(seller.commissionAmount) && seller.commissionAmount >= 0 ? seller.commissionAmount : null;
+  const paid = seller.payoutStatus === 'paid';
+  const waiting = seller.payoutStatus === 'pending';
+  const accrued = seller.payoutStatus === 'accrued';
+  const rate = Number.isFinite(seller.commissionValue) && seller.commissionValue! >= 0
+    && (seller.commissionType === 'percent' || seller.commissionType === 'fixed')
+    ? { type: seller.commissionType === 'percent' ? 'percent' as const : 'per_booking' as const, value: seller.commissionValue! } : null;
+  const payable = amount !== null && (paid || accrued || waiting) ? (paid ? 0 : amount) : null;
+  return {
+    id: seller.vendorId, name: seller.vendorName || 'Vendedor sin nombre', currency, rate, amount,
+    paid: paid ? amount : waiting || accrued ? 0 : null, payable,
+    status: finance.vendorComplete ? paymentStatus(payable, 0, !waiting) : 'review',
+    paymentDate: paid ? recordedDate(seller.payoutAt) : null,
+  };
 }
 
 export function buildBaftravelLiquidation(data: ReportData, currency: string): BaftravelLiquidationData {
   const matchingReservations = data.reservations.filter((reservation) =>
     currencyCode(reservation.currency) === currency && reservation.status !== 'cancelled' && reservation.status !== 'pending',
   );
+  const paymentGroups = groupByReservation(data.payments);
+  const movementGroups = groupByReservation(data.ledger);
+  const hotelNames = new Map(data.counterparties.filter(({ kind }) => kind === 'hotel').map(({ id, name }) => [id, name]));
+  const providerNames = new Map(data.counterparties.filter(({ kind }) => kind === 'provider').map(({ id, name }) => [id, name]));
   const reservations = sortFinanceRecordsByCreation(matchingReservations)
     .map((reservation) => {
-      const finance = reservationFinancials(reservation, data.payments, data.ledger);
-      const providers = finance.providers.map((provider) => ({
-        id: provider.providerId,
-        name: provider.name || 'Proveedor sin nombre',
-        amount: provider.amount,
-      }));
-      const zeroCostNeedsReview = reservation.operations?.costsComplete !== true &&
-        finance.providers.some((provider) => provider.rule.value === 0 && provider.amount === 0 && !provider.zeroCostConfirmed);
+      const payments = paymentGroups.get(reservation.id) ?? [];
+      const ledger = movementGroups.get(reservation.id) ?? [];
+      const active = effectiveLedger(ledger);
+      const finance = reservationFinancials(reservation, payments, ledger);
+      const hotel = liquidationHotel(reservation, finance, active, currency, hotelNames);
+      const vendor = liquidationVendor(reservation, finance);
+      const zeroCostNeedsReview = (provider: typeof finance.providers[number]) => reservation.operations?.costsComplete !== true &&
+        provider.rule.value === 0 && provider.amount === 0 && !provider.zeroCostConfirmed;
+      const providers = finance.providers.map((provider): LiquidationProvider => {
+        const movements = active.filter(({ kind, counterpartyId }) => kind === 'provider_payment' && counterpartyId === provider.providerId);
+        const paid = movements.some((entry) => currencyCode(entry.currency) !== currency)
+          ? null : providerPaymentsTotal(movements, reservation.id, provider.providerId, currency);
+        const amount = zeroCostNeedsReview(provider) ? null : provider.amount;
+        const payable = paid === null || amount === null || !finance.moneyComplete ? null : Math.max(0, amount - paid);
+        return {
+          id: provider.providerId, name: provider.name || providerNames.get(provider.providerId) || 'Proveedor sin nombre', rule: provider.rule, amount, paid, payable,
+          paymentDate: lastLedgerDate(movements),
+          status: !providerNames.has(provider.providerId) && (payable ?? 0) > 0 ? 'review' : paymentStatus(payable, paid ?? 0, finance.serviceExecuted),
+        };
+      });
       const providerCostIssue = finance.providerCostIssue ? providerCostIssueLabels[finance.providerCostIssue]
-        : zeroCostNeedsReview ? 'Costo cero sin confirmar' : null;
+        : finance.providers.some(zeroCostNeedsReview) ? 'Costo cero sin confirmar' : null;
+      const sale = computeVentaFinance(reservation, payments);
+      const total = Number.isSafeInteger(reservation.amountTotal) && Number.isSafeInteger(sale.billedTotal - sale.refunded)
+        ? Math.max(0, sale.billedTotal - sale.refunded) : null;
       const commissionReviewReason = [
         providerCostIssue,
         finance.moneyComplete ? null : 'Movimiento sin moneda válida',
+        hotel?.amount === null ? 'Comisión del hotel por revisar' : null,
+        vendor && (!finance.vendorComplete || reservation.referredBy?.payoutStatus === 'cancelled') ? 'Comisión del vendedor por revisar' : null,
+        total === null ? 'Importe de venta por revisar' : null,
       ].filter(Boolean).join(' · ') || null;
       const passengerNames = [
         reservation.customerName?.trim() ?? '',
@@ -214,12 +389,12 @@ export function buildBaftravelLiquidation(data: ReportData, currency: string): B
         people: reservation.people,
         excursion: reservation.packageTitle ?? reservation.experienceTitle ?? 'Sin excursión',
         channel: reservation.operations?.channel ?? 'other',
-        total: finance.gross,
+        total,
         providerCost: providerCostIssue ? null : finance.providerCost,
-        commission: commissionReviewReason ? null : finance.gross - finance.providerCost,
+        commission: commissionReviewReason || total === null ? null : total - finance.providerCost - (hotel?.amount ?? 0) - (vendor?.amount ?? 0),
         commissionNeedsReview: !!commissionReviewReason,
         commissionReviewReason,
-        providers: providers.length ? providers : [{ id: '', name: 'Sin proveedor', amount: null }],
+        providers, hotel, vendor,
       };
     });
 

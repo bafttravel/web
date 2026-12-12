@@ -25,11 +25,12 @@ type PriceLine = {
   quantity?: number;
   unitAmount?: number;
   baseUnits?: BaseUnit[];
+  extra?: true;
 };
 
 type BaseUnit = { label: string; unitAmount: number };
 
-export type ReservationMoneyRow = { label: string; value: string; details?: string[]; emphasis?: 'total' | 'due' | 'credit' | 'paymentState' };
+export type ReservationMoneyRow = { label: string; value: string; details?: string[]; emphasis?: 'total' | 'due' | 'credit' | 'paymentState'; extra?: true };
 export type ReservationMoneyDetails = {
   incomplete: boolean;
   rows: ReservationMoneyRow[];
@@ -107,7 +108,9 @@ function bookedExtraLine(value: unknown, people: number): PriceLine | null {
   if (amount === null) return null;
 
   const label = scope ? `${name} (${scope === 'per_person' ? 'por pasajero' : 'por reserva'})` : name;
-  return scope === 'per_person' && cents(unit) !== null ? { label, amount, quantity, unitAmount: unit } : { label, amount };
+  return scope === 'per_person' && cents(unit) !== null
+    ? { label, amount, quantity, unitAmount: unit, extra: true }
+    : { label, amount, extra: true };
 }
 
 export function reservationBreakdown(source: PriceSource, finance: VentaFinance): ReservationBreakdown | null {
@@ -139,7 +142,7 @@ export function reservationBreakdown(source: PriceSource, finance: VentaFinance)
 
   const movementLabels = { extra: 'Adicional', discount: 'Descuento', adjustment: 'Recargo' };
   for (const movement of finance.priceMovements) {
-    priceLines.push({ label: movementLabels[movement.kind], amount: movement.amount });
+    priceLines.push({ label: movementLabels[movement.kind], amount: movement.amount, ...(movement.kind === 'extra' ? { extra: true } : {}) });
   }
   // Historic adjustments can exceed the price. Explain the existing zero floor.
   const discountLimit = finance.billedTotal - (storedTotal + finance.adjustments);
@@ -165,10 +168,11 @@ export function reservationMoneyDetails(
   if (!breakdown) return null;
   const { currency, priceLines, total, grossPaid, refunded, paid, pending, balance, incomplete, complimentary } = breakdown;
   const money = (amount: number) => formatReservationAmount(amount, currency, currencyDisplay);
-  const rows: ReservationMoneyRow[] = priceLines.map(({ label, amount, quantity, unitAmount, baseUnits }) => ({
+  const rows: ReservationMoneyRow[] = priceLines.map(({ label, amount, quantity, unitAmount, baseUnits, extra }) => ({
     label: quantity !== undefined && unitAmount !== undefined ? `${label} · ${quantity} × ${money(unitAmount)}` : label,
     value: money(amount),
     ...(baseUnits?.length ? { details: baseUnits.map(({ label, unitAmount }) => `${label} × ${money(unitAmount)}`) } : {}),
+    ...(extra ? { extra } : {}),
   }));
   rows.push({ label: 'Total', value: money(total), emphasis: 'total' });
   if (refunded > 0) {

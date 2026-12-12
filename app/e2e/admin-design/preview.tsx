@@ -107,6 +107,10 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
       });
       fixture.reservations[1].operations!.costsComplete = false;
       fixture.reservations[31].operations!.providers = [];
+      fixture.reservations[1].referredBy = {
+        ...fixture.reservations[1].referredBy!, commissionType: 'percent', commissionValue: 5,
+        commissionAmount: 690000, payoutStatus: 'paid', payoutAt: fixture.reservations[1].date,
+      };
     }
     return fixture;
   }, [legacy, screen]);

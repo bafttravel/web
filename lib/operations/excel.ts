@@ -2,8 +2,12 @@ import ExcelJS from 'exceljs';
 import { createReadStream } from 'node:fs';
 import { resolve } from 'node:path';
 import type { ReportSection } from './reports';
-import { adminReportDate } from '../admin/dates.ts';
+import { adminDateLabel, adminReportDate } from '../admin/dates.ts';
 import { paymentMoneyFormatter, paymentSections } from '../admin/payments.ts';
+import { salesChannelLabel } from '../admin/sales-channels.ts';
+import { liquidationPaymentLabels, type BaftravelLiquidationData } from './finance.ts';
+import { moneyMethodLabels, paymentPartsTotal } from './payment-allocation.ts';
+import { providerRuleLabel } from './reservation-provider.ts';
 import { hotelAccountStatusLabels, hotelAccountTotals, type HotelAccount } from './hotel-accounts.ts';
 import { providerPaymentStatusLabels, providerPaymentTotals, type ProviderPaymentRow } from './provider-payments.ts';
 
@@ -28,8 +32,10 @@ const financeTemplates: Record<FinanceExcelTemplate, { file: string; firstDataRo
     headers: ['Hotel', 'Pasajeros', 'Adultos', 'Menores', 'Fecha de excursión', 'Excursión', 'A pagar por BAFT', 'A cobrar por BAFT', 'Saldo'],
   },
   liquidaciones: {
-    file: 'LiquidacionesBaftravel-07112026150010.xlsx', firstDataRow: 5, moneyColumns: [8, 9, 10],
-    headers: ['Fecha de excursión', 'Pasajeros', 'Correo', 'Teléfono', 'Excursión', 'Proveedores', 'Canal', 'Venta', 'Costo proveedores', 'Resultado BAFT', 'Reserva'],
+    file: 'LiquidacionesBaftravel-07112026150010.xlsx', firstDataRow: 5, moneyColumns: [8, 9, 10, 13, 14, 15, 16, 19, 20, 21],
+    headers: ['Fecha de excursión', 'Pasajeros', 'Correo', 'Teléfono', 'Excursión', 'Proveedores', 'Canal', 'Venta neta', 'Costo proveedores', 'Resultado BAFT', 'Reserva',
+      'Hotel', 'Comisión hotel', 'Pagado al hotel', 'Por pagar al hotel', 'Por cobrar al hotel',
+      'Vendedor', 'Condición vendedor', 'Comisión vendedor', 'Pagado al vendedor', 'Por pagar al vendedor', 'Estado del vendedor'],
   },
 };
 
@@ -39,11 +45,11 @@ function paymentNumberFormat(value: number, symbol = '') {
   return `${prefix}${pattern};[Red]-${prefix}${pattern}`;
 }
 
-/** Populate the supplied finance workbook without replacing its titles, columns, or layout. */
+/** Populate the supplied finance workbook, retaining the original layout. */
 export async function financeTemplateWorkbook(
   template: FinanceExcelTemplate,
   rows: FinanceExcelRow[],
-  options: { period: string; currency: string; balanceTotals?: { payable: number; receivable: number; balance: number } },
+  options: { period: string; currency: string; balanceTotals?: { payable: number; receivable: number; balance: number }; details?: ReportSection[] },
 ) {
   const config = financeTemplates[template];
   const workbook = new ExcelJS.Workbook();
@@ -81,6 +87,9 @@ export async function financeTemplateWorkbook(
       const column = sheet.getColumn(index + 1);
       column.width = Math.max(column.width ?? 0, header.length + 4);
     });
+    sheet.getCell('A3').value = `Moneda: ${options.currency}`;
+    sheet.views = [{ state: 'frozen', ySplit: config.firstDataRow - 1 }];
+    sheet.autoFilter = { from: { row: config.firstDataRow - 1, column: 1 }, to: { row: config.firstDataRow - 1, column: config.headers.length } };
   }
   if (template === 'balance' && options.balanceTotals) {
     const totals = options.balanceTotals;
@@ -123,7 +132,52 @@ export async function financeTemplateWorkbook(
     }
   }
 
+  if (options.details) addReportSheets(workbook, options.details, true);
   return workbook.xlsx.writeBuffer();
+}
+
+export function baftravelLiquidationWorkbook(reservations: BaftravelLiquidationData['reservations'], { period, currency }: { period: string; currency: string }) {
+  const review = (amount: number | null) => amount === null ? 'Por revisar' : amount;
+  const major = (amount: number | null) => amount === null ? 'Por revisar' : amount / 100;
+  const rows = reservations.map(({ date, reservationCode, customerName, people, email, phone, excursion, providers, channel, total, providerCost, commission, commissionReviewReason, hotel, vendor }) => [
+    date === 'sin-fecha' ? 'A coordinar' : adminDateLabel(date), `${customerName || 'Sin informar'} x ${people}`, email, phone, excursion,
+    providers.map(({ name }) => name).join(' · ') || 'Sin proveedor', salesChannelLabel(channel), major(total), major(providerCost),
+    commissionReviewReason ?? major(commission), reservationCode,
+    hotel?.name ?? 'Sin hotel', hotel && major(hotel.amount), hotel && major(hotel.paid), hotel && major(hotel.payable), hotel && major(hotel.receivable),
+    vendor?.name ?? 'Sin vendedor', vendor?.rate ? providerRuleLabel({ ...vendor.rate, currency: vendor.currency }) : null,
+    vendor && (vendor.currency === currency ? major(vendor.amount) : 'Consultar moneda en Vendedores'),
+    vendor && (vendor.currency === currency ? major(vendor.paid) : 'Consultar moneda en Vendedores'),
+    vendor && (vendor.currency === currency ? major(vendor.payable) : 'Consultar moneda en Vendedores'),
+    vendor && (vendor.status === 'waiting' ? 'Pendiente de devengar' : liquidationPaymentLabels[vendor.status]),
+  ]);
+  const details = [
+    { title: 'Proveedores', rows: reservations.flatMap((row) => row.providers.map((provider) => ({
+      Reserva: row.reservationCode, Excursión: row.excursion, Proveedor: provider.name, Moneda: currency,
+      Tarifa: providerRuleLabel(provider.rule), Costo: review(provider.amount),
+      Pagado: review(provider.paid), 'Por pagar': review(provider.payable),
+      Estado: provider.status === 'waiting' ? 'Servicio sin realizar' : liquidationPaymentLabels[provider.status],
+      'Fecha de último pago': provider.paymentDate ?? '',
+    }))) },
+    { title: 'Hoteles', rows: reservations.flatMap((row) => row.hotel ? [{
+      Reserva: row.reservationCode, Excursión: row.excursion, Hotel: row.hotel.name, Moneda: currency,
+      Condiciones: row.hotel.rates.map(({ method, rule, share }) =>
+        `${moneyMethodLabels[method]}: ${providerRuleLabel(rule)}${share !== null && share !== paymentPartsTotal ? ` (${share / 100} % de la base)` : ''}`).join(' · '),
+      Comisión: review(row.hotel.amount), Retenido: review(row.hotel.retained), Pagado: review(row.hotel.paid),
+      'Compensado al hotel': review(row.hotel.compensatedPayable), 'Por pagar al hotel': review(row.hotel.payable),
+      'Cobrado por el hotel': review(row.hotel.collected), 'Entregado a BAFT': review(row.hotel.received),
+      'Compensado a BAFT': review(row.hotel.compensatedReceivable), 'Por cobrar al hotel': review(row.hotel.receivable),
+      Estado: liquidationPaymentLabels[row.hotel.status],
+      'Fecha de último pago': row.hotel.paymentDate ?? '', 'Fecha de última entrega': row.hotel.receiptDate ?? '',
+    }] : []) },
+    { title: 'Vendedores', rows: reservations.flatMap((row) => row.vendor ? [{
+      Reserva: row.reservationCode, Excursión: row.excursion, Vendedor: row.vendor.name, Moneda: row.vendor.currency,
+      Condición: row.vendor.rate ? providerRuleLabel({ ...row.vendor.rate, currency: row.vendor.currency }) : 'Sin informar',
+      Comisión: review(row.vendor.amount), Pagado: review(row.vendor.paid), 'Saldo de comisión': review(row.vendor.payable),
+      Estado: row.vendor.status === 'waiting' ? 'Pendiente de devengar' : liquidationPaymentLabels[row.vendor.status],
+      'Fecha de pago': row.vendor.paymentDate ?? '',
+    }] : []) },
+  ];
+  return financeTemplateWorkbook('liquidaciones', rows, { period, currency, details });
 }
 
 export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, state, query, warning, hotel, excursion }: {
@@ -189,6 +243,11 @@ export async function excelWorkbook(sections: ReportSection[], metadata: Record<
   const meta = book.addWorksheet('Filtros y criterios');
   meta.columns = [{ header: 'Criterio', key: 'key', width: 34 }, { header: 'Valor', key: 'value', width: 80 }];
   Object.entries(metadata).forEach(([key, value]) => meta.addRow({ key, value: String(adminReportDate(key, value) ?? '') }));
+  addReportSheets(book, sections, omitWholeCents);
+  return book.xlsx.writeBuffer();
+}
+
+function addReportSheets(book: ExcelJS.Workbook, sections: ReportSection[], omitWholeCents: boolean) {
   for (const [index, section] of sections.entries()) {
     const sheet = book.addWorksheet(`${index + 1} ${section.title}`.replace(/[\\/*?:\[\]]/g, '').slice(0, 31));
     const keys = [...new Set(section.rows.flatMap(Object.keys))];
@@ -197,7 +256,7 @@ export async function excelWorkbook(sections: ReportSection[], metadata: Record<
     for (const row of section.rows) {
       const excelRow = sheet.addRow(Object.fromEntries(Object.entries(row).map(([key, value]) => [key, adminReportDate(key, value)])));
       keys.forEach((key, i) => {
-        if (typeof row[key] === 'number' && /Importe|Margen$|Cobrado|A cobrar|Pagado|Venta|Costo|Comisión|Ventas|Saldo|Monto|Total|Debe|debe|Gastos/.test(key)) {
+        if (typeof row[key] === 'number' && /Importe|Margen$|Cobrado|A cobrar|Pagado|Venta|Costo|Comisión|Ventas|Saldo|Monto|Total|Debe|debe|Gastos|^Retenido$|^Entregado|^Compensado|^Por pagar|^Por cobrar/.test(key)) {
           const value = Number(row[key]) / 100;
           excelRow.getCell(i + 1).value = value;
           excelRow.getCell(i + 1).numFmt = omitWholeCents ? paymentNumberFormat(value) : '#,##0.00;[Red]-#,##0.00';
@@ -208,5 +267,4 @@ export async function excelWorkbook(sections: ReportSection[], metadata: Record<
     sheet.views = [{ state: 'frozen', ySplit: 1 }];
     sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: Math.max(1, sheet.rowCount), column: keys.length } };
   }
-  return book.xlsx.writeBuffer();
 }
