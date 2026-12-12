@@ -4,13 +4,15 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { ageAt, collectorForPayment, dateKey, reservationFinancials, ruleAmount, signedPayment, type BusinessReservation } from '../lib/operations/calculations.ts';
 import { buildReport, type ReportData, type ReportFilters } from '../lib/operations/reports.ts';
 import { buildBaftravelLiquidation, buildFinancialDashboard, effectiveLedger, filterHotelBalanceObligations, providerPaymentLimit, sortFinanceRecordsByCreation, validateReservationProviderRate } from '../lib/operations/finance.ts';
-import { buildFinanceReservationDetail } from '../lib/operations/finance-detail.ts';
+import { buildFinanceReservationDetail, type FinanceDetailPayment } from '../lib/operations/finance-detail.ts';
+import { planFinancialCorrection } from '../lib/operations/finance-correction.ts';
+import { allocatePayment, distributeSettlement } from '../lib/operations/payment-allocation.ts';
 import { excelWorkbook, financeTemplateWorkbook, hotelAccountsWorkbook, providerPaymentsWorkbook } from '../lib/operations/excel.ts';
 import { buildHotelAccounts, hotelAccountMatchesFilter, hotelAccountTotals, hotelReservationsWithoutCurrency, parseHotelSettlementAmount } from '../lib/operations/hotel-accounts.ts';
 import { createPaymentSearch } from '../lib/admin/payment-search.ts';
 import { paymentMoneyFormatter } from '../lib/admin/payments.ts';
 import { buildProviderPaymentRows, providerPaymentRowVisible, providerPaymentTotals } from '../lib/operations/provider-payments.ts';
-import { hotelPaymentBatchSchema, providerPaymentBatchSchema } from '../lib/operations/payment-schemas.ts';
+import { hotelPaymentBatchSchema, providerPaymentBatchSchema, type FinancialCorrection } from '../lib/operations/payment-schemas.ts';
 import { recordSettlementBatch } from '../lib/operations/settlement-batch-server.ts';
 import { commissionRuleSchema, packageOperationsSchema, reservationOperationsSchema, reservationProviderRateSchema } from '../lib/operations/schemas.ts';
 import { providerRatesRevision } from '../lib/operations/reservation-provider.ts';
@@ -224,7 +226,8 @@ test('hotel batch rejects a changed balance atomically and retries without dupli
     items: [{ reservationId: 'r1', amount: 12550, expectedBalance: 90000 }, { reservationId: 'r2', amount: 50000, expectedBalance: 50000 }],
   };
   assert.equal(hotelPaymentBatchSchema.safeParse(input).success, true);
-  assert.equal(hotelPaymentBatchSchema.safeParse({ ...input, method: 'transfer' }).success, false);
+  assert.equal(hotelPaymentBatchSchema.safeParse({ ...input, method: 'transfer' }).success, true);
+  assert.equal(hotelPaymentBatchSchema.safeParse({ ...input, method: 'card' }).success, false);
   assert.equal(hotelPaymentBatchSchema.safeParse({ ...input, items: [input.items[0], input.items[0]] }).success, false);
   const post = (body: typeof input) => recordSettlementBatch(db, 'admin@example.test', {
     ...body, items: body.items.map((item) => ({ ...item, counterpartyId: body.counterpartyId })),
@@ -241,6 +244,56 @@ test('hotel batch rejects a changed balance atomically and retries without dupli
     ['r1', 12550, input.receiptUrl], ['r2', 50000, input.receiptUrl],
   ]);
   await assert.rejects(post({ ...input, note: 'Referencia distinta' }), /ya fue registrado/);
+
+  const mixed = { ...input, requestId: crypto.randomUUID(), items: [{ reservationId: 'r1', amount: 1000, expectedBalance: 77450,
+    parts: [{ method: 'transfer' as const, amount: 650 }, { method: 'cash' as const, amount: 350 }] }] };
+  assert.equal(hotelPaymentBatchSchema.safeParse(mixed).success, true);
+  assert.equal(hotelPaymentBatchSchema.safeParse({ ...mixed, items: [{ ...mixed.items[0], amount: 999 }] }).success, false);
+  await post(mixed);
+  await post(mixed);
+  assert.deepEqual(ledger().slice(2).map(({ method, amount }) => [method, amount]), [['transfer', 650], ['cash', 350]]);
+});
+
+test('a split payment preserves cents across payment methods and reservation totals', () => {
+  const parts = allocatePayment(10001, [{ method: 'cash', share: 5000 }, { method: 'transfer', share: 5000 }]);
+  assert.deepEqual(parts, [{ method: 'cash', amount: 5001 }, { method: 'transfer', amount: 5000 }]);
+  const allocated = distributeSettlement([1, 10000], parts);
+  assert.deepEqual(allocated, [[{ method: 'cash', amount: 1 }], [{ method: 'cash', amount: 5000 }, { method: 'transfer', amount: 5000 }]]);
+});
+
+test('financial corrections split real movements without changing the original or exceeding settled balances', () => {
+  const now = new Date('2026-12-11T17:30:00Z');
+  const payment: FinanceDetailPayment = { ...p(100000, 'cash', { id: 'paid' }), source: 'manual' };
+  const delivery = e('hotel_receipt', 50000, { id: 'receipt', method: 'cash' });
+  const reservation = r();
+  const correction = { reservationId: reservation.id, requestId: crypto.randomUUID(), reason: 'Medio correcto' };
+  const edit = { movementId: delivery.id, occurredOn: '2026-11-03', reference: 'Orden 1', note: 'Prueba', receiptUrl: '' };
+  const input: FinancialCorrection = { ...correction, edit: { ...edit, kind: 'ledger',
+    parts: [{ method: 'cash', amount: 20000 }, { method: 'transfer', amount: 30000 }] } };
+  const result = planFinancialCorrection({ reservation, payments: [payment], ledger: [delivery] }, input, now);
+  assert.equal(result.preview.before.hotelReceivable, 40000);
+  assert.equal(result.preview.after.hotelReceivable, 40000);
+  assert.equal(result.reversal?.reversalOf, delivery.id);
+  assert.ok(result.movementParts.every((entry) => entry.correctsMovementId === delivery.id));
+  assert.deepEqual(effectiveLedger(result.next.ledger).map(({ method, amount }) => [method, amount]), [['cash', 20000], ['transfer', 30000]]);
+  assert.equal(delivery.method, 'cash');
+
+  const passenger: FinancialCorrection = { ...correction, edit: { ...edit, kind: 'passenger', movementId: payment.id,
+    parts: [{ method: 'cash', amount: 60000 }, { method: 'card', amount: 40000 }] } };
+  const replacement = planFinancialCorrection({ reservation, payments: [payment], ledger: [] }, passenger, now);
+  assert.deepEqual(replacement.paymentParts.map(({ collectedBy }) => collectedBy), ['hotel', 'baft']);
+  assert.equal(replacement.preview.before.passenger, replacement.preview.after.passenger);
+  assert.throws(() => planFinancialCorrection({ reservation, payments: [payment], ledger: [e('hotel_receipt', 75000)] }, passenger, now), /por encima del saldo/);
+  assert.throws(() => planFinancialCorrection({ reservation, payments: [{ ...payment, source: 'mercadopago' }], ledger: [] }, passenger, now), /no admite correcciones/);
+
+  const commission: FinancialCorrection = { ...correction, edit: { kind: 'commission', parts: [
+    { method: 'cash', share: 5000, rule: { type: 'percent', value: 10, currency: 'ARS' } },
+    { method: 'transfer', share: 5000, rule: { type: 'per_booking', value: 40, currency: 'ARS' } },
+  ] } };
+  const split = planFinancialCorrection({ reservation, payments: [payment], ledger: [] }, commission, now);
+  assert.deepEqual(split.preview.commission.map(({ amount }) => amount), [5000, 2000]);
+  assert.equal(split.preview.newAmount, 7000);
+  assert.equal(reservationFinancials(split.next.reservation, [payment], []).hotelCommissionRetained, 5000);
 });
 
 test('liquidations and Dashboard use registered supplier costs without requiring cost confirmation', () => {

@@ -14,6 +14,8 @@ import { MAX_HOTEL_BATCH_SIZE, parseHotelSettlementAmount, type HotelMoneyMoveme
 import AdminDatePicker from './AdminDatePicker';
 import AdminFilePicker from './AdminFilePicker';
 import { normalizeCatalogSearch } from './AdminCatalogSelect';
+import PaymentAllocationFields, { paymentAllocation, singlePayment } from './PaymentAllocationFields';
+import { distributeSettlement } from '@/lib/operations/payment-allocation';
 
 type Props = {
   kind: HotelMoneyMovement;
@@ -50,7 +52,7 @@ export default function HotelSettlementDialog({
   const [selectedOnly, setSelectedOnly] = useState(false);
   const [query, setQuery] = useState('');
   const [date, setDate] = useState(argentinaDateKey);
-  const [method, setMethod] = useState(isReceipt ? 'cash' : 'transfer');
+  const [allocation, setAllocation] = useState(() => singlePayment(isReceipt ? 'cash' : 'transfer'));
   const [note, setNote] = useState('');
   const [receipt, setReceipt] = useState<{ file: File; url: string }>();
   const [busy, setBusy] = useState(false);
@@ -77,6 +79,7 @@ export default function HotelSettlementDialog({
   const total = selection.reduce((sum, row) => sum + (row.amount ?? 0), 0);
   const exceedsLimit = selection.length > MAX_HOTEL_BATCH_SIZE;
   const invalid = selection.some(({ amount, expectedBalance }) => amount === null || amount > expectedBalance);
+  const parts = paymentAllocation(allocation, total);
   const working = busy || uploading;
 
   const setChecked = (items: HotelBalanceObligation[], checked: boolean) => {
@@ -120,7 +123,7 @@ export default function HotelSettlementDialog({
   };
 
   const save = async () => {
-    if (operationInProgress.current || !selection.length || invalid || exceedsLimit) return;
+    if (operationInProgress.current || !selection.length || invalid || exceedsLimit || !parts) return;
     const resolved = resolveAdminMovementDate(date, new Date(), occurredAt.current);
     if ('error' in resolved) { setError(resolved.error); return; }
     if (preview) { toast.info('Vista de prueba: no se registran movimientos'); return; }
@@ -129,11 +132,12 @@ export default function HotelSettlementDialog({
     setBusy(true);
     setError('');
     try {
+      const allocations = parts.length > 1 ? distributeSettlement(selection.map(({ amount }) => amount!), parts) : undefined;
       await operationsFetch('/api/admin/finanzas/pagos-hoteles', {
         method: 'POST',
         body: JSON.stringify({
-          requestId: requestId.current, kind, counterpartyId: hotelId, currency, method, note, occurredAt: resolved.date.toISOString(),
-          receiptUrl: receipt?.url ?? '', items: selection,
+          requestId: requestId.current, kind, counterpartyId: hotelId, currency, method: parts[0].method, note, occurredAt: resolved.date.toISOString(),
+          receiptUrl: receipt?.url ?? '', items: selection.map((item, index) => ({ ...item, ...(allocations ? { parts: allocations[index] } : {}) })),
         }),
       });
       toast.success(selection.length === 1 ? 'Movimiento registrado' : `${selection.length} movimientos registrados`);
@@ -211,11 +215,8 @@ export default function HotelSettlementDialog({
           <fieldset disabled={working} className="hotel-settlement-fields">
             <legend className="font-semibold">Datos del movimiento</legend>
             <label className="hotel-settlement-field">Fecha<AdminDatePicker aria-label="Fecha del movimiento" required max={argentinaDateKey()} value={date} onValueChange={setDate} /></label>
-            {isReceipt ? <p>Medio: <strong>Efectivo</strong></p> : <label className="hotel-settlement-field">Medio
-              <select aria-label="Medio del movimiento" value={method} onChange={(event) => setMethod(event.target.value)}>
-                <option value="transfer">Transferencia</option><option value="cash">Efectivo</option><option value="card">Tarjeta</option>
-              </select>
-            </label>}
+             <PaymentAllocationFields draft={allocation} total={total} money={money} onChange={setAllocation}
+               methods={isReceipt ? ['cash', 'transfer'] : undefined} />
             <AdminFilePicker label="Comprobante" description="PDF, JPG o PNG" accept={RECEIPT_ACCEPT} maxSize={RECEIPT_MAX_SIZE}
               disabled={busy} busy={uploading} processingLabel="Subiendo comprobante…"
               successLabel={preview ? 'Seleccionado en vista de prueba, sin subir' : 'Comprobante adjunto'}
@@ -236,7 +237,7 @@ export default function HotelSettlementDialog({
             {hiddenCount > 0 && <span className="finance-detail-caption"> · {hiddenCount} fuera de la vista</span>}
           </p>
           <Button type="button" variant="outline" disabled={working} onClick={onClose}>Cancelar</Button>
-          <Button type="submit" disabled={working || invalid || exceedsLimit || !selection.length}>{busy ? 'Registrando…' : isReceipt ? 'Confirmar recepción' : 'Confirmar pago'}</Button>
+          <Button type="submit" disabled={working || invalid || exceedsLimit || !selection.length || !parts}>{busy ? 'Registrando…' : isReceipt ? 'Confirmar recepción' : 'Confirmar pago'}</Button>
         </div>
       </form>
     </DialogContent>

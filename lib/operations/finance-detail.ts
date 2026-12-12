@@ -20,17 +20,30 @@ export type FinanceDetailReservation = BusinessReservation & {
 };
 
 export type FinanceDetailPayment = PaymentRecord & {
+  source?: string;
   recordedBy?: string | null;
   message?: string | null;
   reference?: string | null;
   mercadoPagoPaymentId?: string | null;
+  wetravelPaymentId?: string | null;
   correctionReason?: string | null;
   receiptUrl?: string | null;
 };
 
+export function canCorrectPassengerMovement(payment: FinanceDetailPayment) {
+  return (payment.source === 'manual' || (payment.source == null && (!!payment.recordedBy || payment.id === `admin_${payment.reservationId}`))) &&
+    !payment.mercadoPagoPaymentId && !payment.wetravelPaymentId &&
+    !payment.correctedBy && String(payment.status ?? '').toLowerCase() !== 'voided' && !payment.includedInTotal;
+}
+
+export function canCorrectLedgerMovement(entry: LedgerEntry) {
+  return entry.kind === 'hotel_payment' || entry.kind === 'hotel_receipt' || entry.kind === 'provider_payment';
+}
+
 export type FinanceDetailTarget = {
   reservationId?: string;
   movementId?: string;
+  section?: 'passenger';
 };
 
 const passengerMovementLabels = {
@@ -65,6 +78,7 @@ export function buildFinanceReservationDetail({
 }) {
   const movements = sortFinanceRecordsByCreation(ledger);
   const reversals = new Map(movements.filter((entry) => entry.kind === 'reversal').map((entry) => [entry.reversalOf, entry]));
+  const corrected = new Set(movements.map(({ correctsMovementId }) => correctsMovementId).filter(Boolean));
   const ops = reservation?.operations;
   const seller = ops?.sellerHotelId ? ops.sellerHotelName || partyNames.get(ops.sellerHotelId) || 'Hotel sin nombre' : null;
   const currency = currencyCode(reservation?.currency);
@@ -124,6 +138,9 @@ export function buildFinanceReservationDetail({
       }),
     hotel: seller && finance ? {
       name: seller, commissionMethod: ops?.commissionMethod || null,
+      commissionEditable: !!currency && reservation?.status !== 'cancelled',
+      commissionParts: finance.commissionBreakdown,
+      rules: ops?.commissions ?? null,
       commission: finance.commissionComplete ? finance.hotelCommission : null,
       retained: finance.hotelPaymentProvisional || finance.hotelReceiptReview ? null : finance.hotelCommissionRetained,
       collected: finance.hotelReceiptReview ? null : finance.collectedByHotel,
@@ -149,6 +166,7 @@ export function buildFinanceReservationDetail({
         note: payment.message, reference: payment.reference || payment.mercadoPagoPaymentId,
         correctionReason: payment.correctionReason, correctsPaymentId: payment.correctsPaymentId,
         receiptUrl: receiptLink(payment.receiptUrl),
+        editable: !!reservation && !archived && canCorrectPassengerMovement(payment),
       };
     }),
     movements: movements.map((entry) => {
@@ -156,15 +174,18 @@ export function buildFinanceReservationDetail({
       const related = entry.pairedReservationId;
       const counterparty = entry.counterpartyId === ops?.sellerHotelId ? seller : knownProviderNames.get(entry.counterpartyId);
       return {
-        id: entry.id,
+        id: entry.id, kind: entry.kind,
         title: entry.kind === 'expense' ? 'Gasto asociado' : entry.kind === 'income' ? 'Ingreso asociado' : paymentEntryLabels[entry.kind] || 'Movimiento',
         counterparty: counterparty || partyNames.get(entry.counterpartyId) || null,
         amount: entry.amount, currency: currencyCode(entry.currency), method: entry.method,
-        occurredAt: entry.occurredAt, createdAt: entry.createdAt, recordedBy: entry.recordedBy, note: entry.note,
+        occurredAt: entry.occurredAt, createdAt: entry.createdAt, recordedBy: entry.recordedBy, note: entry.note, reference: entry.reference,
         receiptUrl: receiptLink(entry.receiptUrl),
+        editable: !!reservation && !archived && !reversal && canCorrectLedgerMovement(entry),
+        correction: !!entry.correctsMovementId,
         pairedReservationCode: related ? relatedCodes.get(related) || related : null,
         offsetSide: entry.offsetSide, reversalOf: entry.reversalOf,
-        reversal: reversal ? { note: reversal.note, occurredAt: reversal.occurredAt, createdAt: reversal.createdAt, recordedBy: reversal.recordedBy } : null,
+        reversal: reversal ? { note: reversal.note, occurredAt: reversal.occurredAt, createdAt: reversal.createdAt,
+          recordedBy: reversal.recordedBy, correction: corrected.has(entry.id) } : null,
       };
     }),
   };

@@ -271,7 +271,7 @@ export async function POST(request: Request) {
       const pairedEntries = pairedRef ? await tx.get(guard.db.collection('operationsLedger').where('reservationId', '==', input.pairedReservationId)) : null;
       if (input.reservationId && !reservation?.exists) throw new Error('La reserva no existe');
       if (input.counterpartyId && !party?.exists) throw new Error('No encontramos el hotel o proveedor seleccionado');
-      if (input.kind === 'hotel_receipt' && input.method !== 'cash') throw new Error('La entrega del hotel a BAFT se registra en efectivo');
+      if (input.kind === 'hotel_receipt' && input.method !== 'cash' && input.method !== 'transfer') throw new Error('La entrega del hotel a BAFT admite efectivo o transferencia');
       if (input.kind === 'reversal') {
         if (!original?.exists || original.data()?.kind === 'reversal' || reversed?.size) throw new Error('Movimiento inexistente o ya revertido');
         const o = original.data()!;

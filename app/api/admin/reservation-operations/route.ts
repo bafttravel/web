@@ -111,6 +111,8 @@ export async function PATCH(request: Request) {
       const savedOperations = input && next ? {
         ...next, serviceExecuted, automaticEmails: true,
         ...(previous && 'room' in previous ? { room: previous.room } : {}),
+        ...(previous?.hotelCommissionParts && previous.sellerHotelId === next.sellerHotelId &&
+          previous.commissionMethod === next.commissionMethod ? { hotelCommissionParts: previous.hotelCommissionParts } : {}),
         ...(previous?.pickupHotelId === next.pickupHotelId ? { pickupAddress: input.pickupAddress } : {}),
       } : previous ?? next;
       if (!savedOperations) throw new Error('No se pudieron determinar los datos operativos de la reserva.');

@@ -1,11 +1,37 @@
 import { z } from 'zod';
-import { currencySchema } from './schemas.ts';
+import { commissionRuleSchema, currencySchema, dateOnlySchema } from './schemas.ts';
 import { MAX_PROVIDER_BATCH_SIZE } from './provider-payments.ts';
 import { MAX_HOTEL_BATCH_SIZE } from './hotel-accounts.ts';
+import { moneyMethods, paymentPartsTotal } from './payment-allocation.ts';
 
 const id = z.string().regex(/^[\w-]{1,128}$/);
 const amount = z.number().int().positive().max(999999999999);
 const receiptUrl = z.union([z.string().url().refine((v) => v.startsWith('https://')), z.literal('')]).default('');
+const moneyMethod = z.enum(moneyMethods);
+const paymentParts = z.array(z.object({ method: moneyMethod, amount })).min(1).max(moneyMethods.length)
+  .refine((parts) => new Set(parts.map(({ method }) => method)).size === parts.length && parts.reduce((sum, part) => sum + part.amount, 0) <= 999999999999);
+const commissionParts = z.array(z.object({
+  method: moneyMethod, share: z.number().int().positive().max(paymentPartsTotal), rule: commissionRuleSchema.nullable(),
+})).min(1).max(moneyMethods.length).refine((parts) => parts.reduce((sum, part) => sum + part.share, 0) === paymentPartsTotal &&
+  new Set(parts.map(({ method }) => method)).size === parts.length, 'Los medios deben ser distintos y sumar el 100 %.');
+
+const movementEdit = {
+  movementId: id, parts: paymentParts, occurredOn: dateOnlySchema, reference: z.string().trim().max(160),
+  note: z.string().trim().max(1000), receiptUrl,
+};
+
+export const financialCorrectionSchema = z.object({
+  reservationId: id,
+  requestId: z.string().uuid(),
+  reason: z.string().trim().max(160),
+  expected: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  edit: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('ledger'), ...movementEdit }),
+    z.object({ kind: z.literal('passenger'), ...movementEdit }),
+    z.object({ kind: z.literal('commission'), parts: commissionParts }),
+  ]),
+}).refine(({ expected, reason }) => !expected || reason.length >= 3, 'Indicá el motivo de la corrección.');
+export type FinancialCorrection = z.infer<typeof financialCorrectionSchema>;
 export const financeEntrySchema = z.object({
   requestId: z.string().uuid(), kind: z.enum(['hotel_payment', 'hotel_receipt', 'provider_payment', 'offset', 'reversal']),
   counterpartyId: z.union([id, z.literal('')]).default(''), reservationId: z.union([id, z.literal('')]).default(''),
@@ -27,12 +53,14 @@ export const providerPaymentBatchSchema = z.object({
 
 export const hotelPaymentBatchSchema = z.object({
   requestId: z.string().uuid(), kind: z.enum(['hotel_payment', 'hotel_receipt']), counterpartyId: id,
-  currency: currencySchema, occurredAt: z.string().datetime(), method: z.enum(['cash', 'transfer', 'card']),
+  currency: currencySchema, occurredAt: z.string().datetime(), method: moneyMethod,
   note: z.string().trim().max(1000).default(''), receiptUrl,
-  items: z.array(z.object({ reservationId: id, amount, expectedBalance: amount })
-    .refine((item) => item.amount <= item.expectedBalance)).min(1).max(MAX_HOTEL_BATCH_SIZE),
-}).refine((batch) => batch.kind !== 'hotel_receipt' || batch.method === 'cash', {
-  path: ['method'], message: 'La entrega del hotel a BAFT se registra en efectivo',
+  items: z.array(z.object({ reservationId: id, amount, expectedBalance: amount, parts: paymentParts.optional() })
+    .refine((item) => item.amount <= item.expectedBalance && (!item.parts ||
+      item.parts.reduce((total, part) => total + part.amount, 0) === item.amount))).min(1).max(MAX_HOTEL_BATCH_SIZE),
+}).refine((batch) => batch.kind !== 'hotel_receipt' || batch.items.every(({ parts }) =>
+  parts ? parts.every(({ method }) => method !== 'card') : batch.method !== 'card'), {
+  path: ['method'], message: 'La entrega del hotel a BAFT admite efectivo o transferencia',
 }).refine(({ items }) => new Set(items.map(({ reservationId }) => reservationId)).size === items.length, {
   path: ['items'], message: 'No se puede repetir una reserva en el mismo lote',
 });

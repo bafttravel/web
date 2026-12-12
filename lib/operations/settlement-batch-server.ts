@@ -6,11 +6,12 @@ import type { HotelMoneyMovement } from './hotel-accounts';
 import type { LedgerEntry, PaymentRecord } from './types';
 import { appendAuditEvent } from '../admin/audit-server.ts';
 import type { AuditActor } from '../admin/audit';
+import type { PaymentPart } from './payment-allocation';
 
 type Batch = {
   requestId: string; kind: 'provider_payment' | HotelMoneyMovement; currency: string;
   method: string; note: string; occurredAt: string; receiptUrl: string;
-  items: Array<{ counterpartyId: string; reservationId: string; amount: number; expectedBalance?: number }>;
+  items: Array<{ counterpartyId: string; reservationId: string; amount: number; expectedBalance?: number; parts?: PaymentPart[] }>;
 };
 
 export class SettlementConflict extends Error {}
@@ -20,12 +21,12 @@ export async function recordSettlementBatch(db: Firestore, recordedBy: string, b
   const digest = createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex');
   const partyKind = kind === 'provider_payment' ? 'provider' : 'hotel';
   const ledgerRef = db.collection('operationsLedger');
-  const entryRefs = items.map((_, index) => ledgerRef.doc(`${requestId}_${partyKind}_${index}`));
+  const entryRef = (index: number, part = 0) => ledgerRef.doc(`${requestId}_${partyKind}_${index}${part ? `_${part}` : ''}`);
   const parties = [...new Set(items.map((item) => item.counterpartyId))].map((id) => db.collection('counterparties').doc(id));
   const reservations = [...new Set(items.map((item) => item.reservationId))].map((id) => db.collection('reservas').doc(id));
 
   await db.runTransaction(async (tx) => {
-    const previous = await tx.get(entryRefs[0]);
+    const previous = await tx.get(entryRef(0));
     if (previous.exists) {
       if (previous.data()?.batchDigest !== digest) throw new SettlementConflict('El lote ya fue registrado con otros datos. Actualizá la lista.');
       return;
@@ -66,16 +67,18 @@ export async function recordSettlementBatch(db: Firestore, recordedBy: string, b
       }
     }
 
-    for (const [index, { reservationId, counterpartyId, amount }] of items.entries()) {
-      tx.create(entryRefs[index], {
-        reservationId, counterpartyId, amount, kind, currency, method, note, occurredAt, receiptUrl, reversalOf: '', pairedReservationId: '',
-        batchId: requestId, ...(index === 0 ? { batchDigest: digest } : {}),
-        recordedBy, createdAt: FieldValue.serverTimestamp(),
-      });
+    for (const [index, { reservationId, counterpartyId, amount, parts }] of items.entries()) {
+      for (const [i, payment] of (parts ?? [{ amount, method }]).entries()) {
+        tx.create(entryRef(index, i), {
+          reservationId, counterpartyId, amount: payment.amount, kind, currency, method: payment.method, note, occurredAt, receiptUrl,
+          reversalOf: '', pairedReservationId: '', batchId: requestId, ...(index === 0 && i === 0 ? { batchDigest: digest } : {}),
+          recordedBy, createdAt: FieldValue.serverTimestamp(),
+        });
+      }
       if (actor) appendAuditEvent(db, tx, actor, {
-        module: 'payments', action: 'payment', recordId: entryRefs[index].id,
+        module: 'payments', action: 'payment', recordId: entryRef(index).id,
         label: byReservation.get(reservationId)?.reservation.reservationCode || reservationId,
-        after: { reservationId, counterpartyId, amount, kind, currency, method, occurredAt, batchId: requestId },
+        after: { reservationId, counterpartyId, amount, kind, currency, method: parts ? 'Combinado' : method, parts, occurredAt, batchId: requestId },
       });
     }
     // Both individual and batch payments update the parent, so concurrent writes revalidate balances.

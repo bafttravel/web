@@ -1,6 +1,7 @@
 import type { CommissionPaymentMethod, CommissionRule, HotelCommissions, LedgerEntry, PaymentRecord, ReservationOperations } from './types';
 import { currencyCode } from './currency.ts';
 import { reservationServiceExecuted } from '../reservas/business-status.ts';
+import { paymentPartsTotal } from './payment-allocation.ts';
 
 export const providerCostIssueLabels = {
   missing: 'Sin costo de proveedor cargado',
@@ -57,7 +58,7 @@ export function commissionPaymentMethod(method: string): CommissionPaymentMethod
 export function collectorForPayment(sellerHotelId: string | undefined, method: string): 'baft' | 'hotel' {
   return sellerHotelId && commissionPaymentMethod(method) === 'cash' ? 'hotel' : 'baft';
 }
-function commissionRuleForMethod(rules: HotelCommissions, method: CommissionPaymentMethod): CommissionRule | undefined {
+export function commissionRuleForMethod(rules: HotelCommissions, method: CommissionPaymentMethod): CommissionRule | undefined {
   if (method === 'cash') return rules.cash;
   if (method === 'transfer') return rules.deposit ?? rules.bank;
   return rules.creditCard ?? rules.bank ?? rules.deposit;
@@ -100,6 +101,7 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   let depositCommission: number | null = null;
   let cardCommission: number | null = null;
   let reportedCashCommission: number | null = null;
+  let commissionBreakdown: Array<{ method: CommissionPaymentMethod; share: number; rule: CommissionRule; amount: number | null }> = [];
   let cashCommissionComplete = !!currency && !r.operations?.sellerHotelId;
   if (r.operations?.commissions) {
     const cash = ruleAmount(commissionRuleForMethod(r.operations.commissions, 'cash'), base, r.people, currency);
@@ -118,12 +120,37 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
       hotelCommission = Math.round(((cash ?? 0) * paidCash + (deposit ?? 0) * paidDeposit + (card ?? 0) * paidCard) / classified);
     }
   }
+  const parts = r.operations?.sellerHotelId ? r.operations.hotelCommissionParts : undefined;
+  if (parts?.length) {
+    const weighted = parts.map(({ method, share, rule }) => {
+      const whole = ruleAmount(rule, base, r.people, currency);
+      const known = whole !== null && Number.isSafeInteger(whole) && !unknownCommissionAdjustments;
+      const fraction = known ? (whole % paymentPartsTotal) * share : 0;
+      return { method, share, rule, amount: known ? Math.floor(whole / paymentPartsTotal) * share + Math.floor(fraction / paymentPartsTotal) : null,
+        remainder: fraction % paymentPartsTotal };
+    });
+    let spare = Math.round(weighted.reduce((sum, part) => sum + part.remainder, 0) / paymentPartsTotal);
+    for (const part of [...weighted].sort((a, b) => b.remainder - a.remainder)) {
+      if (spare <= 0 || part.amount === null) break;
+      part.amount += 1;
+      spare -= 1;
+    }
+    commissionBreakdown = weighted.map(({ method, share, rule, amount }) => ({ method, share, rule, amount }));
+    commissionComplete = !!currency && commissionBreakdown.every(({ amount }) => Number.isSafeInteger(amount));
+    hotelCommission = commissionComplete ? commissionBreakdown.reduce((total, { amount }) => total + (amount ?? 0), 0) : 0;
+    reportedCashCommission = commissionBreakdown.find(({ method }) => method === 'cash')?.amount ?? (commissionComplete ? 0 : null);
+    depositCommission = commissionBreakdown.find(({ method }) => method === 'transfer')?.amount ?? null;
+    cardCommission = commissionBreakdown.find(({ method }) => method === 'card')?.amount ?? null;
+    cashCommission = reportedCashCommission ?? 0;
+    cashCommissionComplete = reportedCashCommission !== null;
+  }
   if (cancelled) {
     hotelCommission = 0;
     cashCommission = 0;
     reportedCashCommission = 0;
     depositCommission = 0;
     cardCommission = 0;
+    commissionBreakdown = commissionBreakdown.map((part) => ({ ...part, amount: 0 }));
   }
   const providers = (r.operations?.providers ?? []).map((p) => ({ ...p, amount: ruleAmount(p.rule, base, r.people, currency) }));
   const providerCostIssue: keyof typeof providerCostIssueLabels | null = !providers.length
@@ -158,6 +185,7 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
     hotelPaidInMoney, hotelReceivedInMoney, hotelPayableOffset, hotelReceivableOffset,
     collectedByHotel, hotelCommissionRetained, cashCommission,
     hotelCashCommission: reportedCashCommission, hotelDepositCommission: depositCommission, hotelCardCommission: cardCommission,
+    commissionBreakdown,
     hotelPaymentProvisional, hotelReceiptReview, serviceExecuted,
     commissionProvisional: hotelPaymentProvisional,
   };

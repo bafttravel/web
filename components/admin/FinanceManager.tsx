@@ -423,6 +423,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
           if (!hotelDetail) (hotelSettlementTrigger.current?.isConnected ? hotelSettlementTrigger.current : searchInput.current)?.focus({ preventScroll: true });
         }} />}
          <FinanceDetailDialog target={detailTarget} loader={detailLoader} onClose={closeDetail} suspended={showForm || !!hotelSettlement}
+           demo={preview} onEdited={() => void load()}
           restoreFocus={() => (detailTrigger.current?.isConnected ? detailTrigger.current : searchInput.current)?.focus({ preventScroll: true })}
           providerDetail={providerDetail ? {
             busy: busy || loading,

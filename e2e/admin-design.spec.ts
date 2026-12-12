@@ -779,7 +779,9 @@ test('payment detail opens from every tab and highlights the movement selected i
     const trigger = page.getByRole('button', { name: 'Ver detalle de la reserva DEMO-1001', exact: true }).first();
     await trigger.click();
     await expect(dialog.getByRole('heading', { name: 'Reserva · DEMO-1001' })).toBeVisible();
+    if (hotelTrigger) await dialog.getByText('Cobros del pasajero', { exact: true }).click();
     await expect(dialog.getByRole('region', { name: 'Cobros del pasajero' })).toContainText('Recibió: BAFT');
+    if (view !== 'Pagos a proveedores') await dialog.getByText('Proveedores', { exact: true }).click();
     await expect(dialog.getByRole('region', { name: 'Proveedores', exact: true })).toContainText('Guías de la Patagonia');
     await expect(dialog.getByRole('region', { name: 'Hotel · Patagonia Suites' })).toContainText('Saldo por pagar al hotel');
     await expect(dialog.getByRole('link', { name: 'Abrir reserva' })).toHaveAttribute('href', '/admin/ventas/fixture-r1');
@@ -1067,7 +1069,7 @@ test('payment tasks constrain parties and reset forms without mixing payment con
   await lago.getByRole('button', { name: 'Ver detalle', exact: true }).click();
   const hotelDetail = page.getByRole('dialog', { name: 'Detalle financiero' });
   const account = hotelDetail.getByRole('region', { name: 'Cuenta de Hotel Lago Austral' });
-  await account.getByRole('listitem').filter({ hasText: 'DEMO-1000' }).getByRole('button', { name: 'Registrar recepción', exact: true }).click();
+  await account.getByRole('listitem').filter({ hasText: 'DEMO-1000' }).getByRole('button', { name: 'Registrar entrega del hotel', exact: true }).click();
   await expect(hotelDetail).toBeHidden();
   await expect(receiptAmount).toHaveValue('43000');
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
@@ -1121,7 +1123,7 @@ test('hotel receipt selects filtered reservations, allows partial amounts, and e
   await expect(confirm).toBeInViewport();
   await expect.poll(() => dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   await expect(choices.getByRole('listitem')).toHaveCount(3);
-  await expect(dialog.getByText('Efectivo', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('combobox', { name: 'Medio del movimiento' })).toHaveValue('cash');
   await expect(confirm).toBeDisabled();
   await dialog.getByRole('checkbox', { name: 'Seleccionar todas las visibles' }).check();
   const total = dialog.locator('.hotel-settlement-total');
@@ -1144,6 +1146,43 @@ test('hotel receipt selects filtered reservations, allows partial amounts, and e
   await expect(amount).toHaveValue('42.999,50');
   await dialog.getByRole('button', { name: 'Cancelar', exact: true }).click();
   await expect(excursion).toHaveValue('Perito Moreno');
+});
+
+test('financial detail keeps hotel filters when returning and exposes commission and movement editors', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/e2e/admin-design?screen=finance');
+  await page.getByRole('button', { name: 'Cuentas de hoteles', exact: true }).click();
+  const lago = page.locator('.admin-hotel-account-row').filter({ hasText: 'Hotel Lago Austral' });
+  await lago.getByRole('button', { name: 'Ver detalle', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Detalle financiero' });
+  const summary = dialog.getByRole('region', { name: 'Saldos de la cuenta' });
+  await expect(summary).toContainText('El hotel le debe a BAFT');
+  const query = dialog.getByRole('searchbox', { name: 'Buscar reservas' });
+  await query.fill('DEMO-1000');
+  const filter = dialog.getByLabel('Saldo', { exact: true });
+  await filter.selectOption('receivable');
+  await dialog.getByRole('button', { name: 'Ver detalle de la reserva DEMO-1000', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Editar comisión', exact: true }).click();
+  await dialog.getByLabel('Medios para calcular la comisión').selectOption('split');
+  await expect(dialog.getByLabel('Parte de la base (%)').first()).toHaveValue('50');
+  await dialog.getByLabel('Condición en transferencia', { exact: true }).selectOption('custom');
+  const fixed = dialog.getByLabel('Comisión en transferencia: tipo', { exact: true });
+  await fixed.selectOption('per_booking');
+  await dialog.getByLabel('Comisión en transferencia: valor', { exact: true }).fill('5000');
+  await expect(dialog.getByRole('button', { name: 'Revisar cambios' })).toBeDisabled();
+  await dialog.getByLabel('Motivo de la corrección').fill('Comisión corregida');
+  await expect(dialog.getByRole('button', { name: 'Revisar cambios' })).toBeEnabled();
+  await expect.poll(() => dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await dialog.getByRole('button', { name: 'Cancelar edición' }).click();
+  await dialog.getByRole('button', { name: 'Volver a la cuenta' }).click();
+  await expect(query).toHaveValue('DEMO-1000');
+  await expect(filter).toHaveValue('receivable');
+  await dialog.getByRole('button', { name: 'Historial' }).click();
+  await dialog.getByRole('button', { name: 'Ver detalle de pago de hotel a baft' }).first().click();
+  await dialog.getByRole('button', { name: 'Editar movimiento', exact: true }).first().click();
+  await dialog.getByLabel('Distribución del pago').selectOption('percent');
+  await expect(dialog.getByLabel('Porcentaje de Efectivo')).toHaveValue('50');
+  await expect(dialog.getByLabel('Porcentaje de Transferencia')).toHaveValue('50');
 });
 
 test('provider payment table offers one selection and confirms amounts grouped by supplier', async ({ page }) => {

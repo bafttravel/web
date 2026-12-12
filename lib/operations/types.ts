@@ -9,6 +9,7 @@ export type CommissionRule = {
   currency: MoneyCurrency;
 };
 export type CommissionPaymentMethod = 'cash' | 'transfer' | 'card';
+export type HotelCommissionPart = { method: CommissionPaymentMethod; share: number; rule: CommissionRule };
 export type HotelCommissions = {
   cash?: CommissionRule;
   deposit?: CommissionRule;
@@ -59,6 +60,7 @@ export type ReservationOperations = Omit<ReservationOperationsInput, 'providerId
   sellerHotelName: string;
   pickupHotelName: string;
   commissions: HotelCommissions | null;
+  hotelCommissionParts?: HotelCommissionPart[];
   providers: Array<{ providerId: string; name: string; rule: CommissionRule; zeroCostConfirmed?: boolean }>;
   costsComplete: boolean;
   version: 1;
@@ -96,6 +98,8 @@ export type LedgerEntry = {
   recordedBy: string;
   receiptUrl: string;
   reversalOf: string;
+  correctsMovementId?: string;
+  reference?: string;
 };
 export const EMPTY_RULE: CommissionRule = { type: 'percent', value: 0, currency: 'ARS' };
 export const EMPTY_PACKAGE_OPERATIONS: PackageOperationsFormValue = {

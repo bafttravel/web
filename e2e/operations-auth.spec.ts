@@ -19,8 +19,10 @@ test('administrative writes reject unauthenticated requests before executing mut
     expect([401, 403, 500]).toContain(response.status());
     expect((await response.json()).error).toBeTruthy();
   }
-  const response = await request.patch('/api/admin/reservation-operations', { data: {} });
-  expect([401, 403, 500]).toContain(response.status());
+  for (const path of ['/api/admin/reservation-operations', '/api/admin/finanzas/detalle']) {
+    const response = await request.patch(path, { data: {} });
+    expect([401, 403, 500]).toContain(response.status());
+  }
 });
 
 test('Ventas, conciliación y despacho requieren autenticación', async ({ request }) => {
