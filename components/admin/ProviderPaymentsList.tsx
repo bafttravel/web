@@ -155,6 +155,7 @@ export default function ProviderPaymentsList({ rows, currency, money, busy, prev
             <td>
               <strong className="whitespace-nowrap tabular-nums">{showPaid ? money(row.paid) : row.pending === null ? 'Por revisar' : money(row.pending)}</strong>
               <p className="admin-cell-secondary">{providerPaymentStatusLabels[row.status]}{(canPay || row.status === 'waiting' || row.status === 'review') && row.paid > 0 ? ` · Ya pagado: ${money(row.paid)}` : ''}</p>
+              {!!row.paymentExcess && <p className="admin-balance-review">Pago excedente: {money(row.paymentExcess)}</p>}
             </td>
             <td><div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" aria-haspopup="dialog" aria-label={`Ver detalle de la reserva ${row.reservationCode}`}

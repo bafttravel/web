@@ -19,6 +19,7 @@ export type ProviderPaymentRow = {
   id: string; reservationId: string; reservationCode: string; counterpartyId: string;
   name: string; date: string; excursion: string; customer: string;
   pending: number | null; paid: number; status: ProviderPaymentStatus; movements: ProviderMovement[];
+  cost?: number | null; paymentExcess?: number;
 };
 
 export function buildProviderPaymentRows(
@@ -46,13 +47,14 @@ export function buildProviderPaymentRows(
     groups.delete(row.id);
     const inCatalog = providers.has(row.counterpartyId);
     const needsReview = !row.providerMoneyComplete || row.providerCost == null;
-    const status = needsReview || (!inCatalog && row.payable > 0) ? 'review'
+    const status = needsReview || row.paymentExcess || (!inCatalog && row.payable > 0) ? 'review'
       : !row.providerServiceExecuted && row.payable > 0 ? 'waiting'
       : row.payable > 0 ? 'ready' : 'settled';
     rows.push({
       id: row.id, reservationId: row.reservationId, reservationCode: row.reservationCode, counterpartyId: row.counterpartyId,
       name: providers.get(row.counterpartyId) || row.name || 'Proveedor sin nombre', date: row.date, excursion: row.excursion,
       customer: row.customer, pending: needsReview ? null : row.payable, paid: row.providerPaid ?? 0, status, movements,
+      cost: row.providerCost, paymentExcess: row.paymentExcess,
     });
   }
   // Preserve access to payments for providers or reservations no longer in the live obligations.

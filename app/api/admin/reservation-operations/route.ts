@@ -102,7 +102,7 @@ export async function PATCH(request: Request) {
         const { base, cost, currency } = validateReservationProviderRate(reservation, paymentRecords, entries, providerId, rule);
         const oldRate = previousProviders.find((provider) => provider.providerId === providerId)?.rule;
         const previousCost = ruleAmount(oldRate, base, reservation.people, currency);
-        const provider = { ...selected, rule, zeroCostConfirmed: rule.value === 0 };
+        const provider = { ...selected, rule, zeroCostConfirmed: rule.value === 0, rateSource: useCurrentRate ? 'catalog' as const : 'manual' as const };
         providers = providers.map((item) => item.providerId === providerId ? provider : item);
         const before = oldRate && Number.isFinite(oldRate.value) ? `${providerRuleLabel(oldRate)} = ${moneyLabel(previousCost, currency)}` : 'Sin tarifa anterior';
         const after = `${providerRuleLabel(rule)} = ${moneyLabel(cost, currency)}`;
@@ -111,8 +111,11 @@ export async function PATCH(request: Request) {
       const savedOperations = input && next ? {
         ...next, serviceExecuted, automaticEmails: true,
         ...(previous && 'room' in previous ? { room: previous.room } : {}),
-        ...(previous?.hotelCommissionParts && previous.sellerHotelId === next.sellerHotelId &&
-          previous.commissionMethod === next.commissionMethod ? { hotelCommissionParts: previous.hotelCommissionParts } : {}),
+         ...(previous?.hotelCommissionParts && previous.sellerHotelId === next.sellerHotelId &&
+           previous.commissionMethod === next.commissionMethod ? {
+             hotelCommissionParts: previous.hotelCommissionParts,
+             ...(previous.hotelCommissionPartsSource ? { hotelCommissionPartsSource: previous.hotelCommissionPartsSource } : {}),
+           } : {}),
         ...(previous?.pickupHotelId === next.pickupHotelId ? { pickupAddress: input.pickupAddress } : {}),
       } : previous ?? next;
       if (!savedOperations) throw new Error('No se pudieron determinar los datos operativos de la reserva.');

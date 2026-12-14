@@ -55,7 +55,9 @@ export function planFinancialCorrection(records: FinancialRecords, input: Financ
       if (applied.type !== 'percent' && currencyCode(applied.currency) !== currency) throw new Error('El importe fijo debe estar en la moneda de la reserva.');
       return { method, share, rule: applied };
     });
-    next.reservation = { ...reservation, operations: { ...ops, hotelCommissionParts } };
+    next.reservation = { ...reservation, operations: {
+      ...ops, hotelCommissionParts, hotelCommissionPartsSource: edit.parts.some(({ rule }) => !!rule) ? 'manual' : 'catalog',
+    } };
     previousAmount = beforeFinance.commissionComplete ? beforeFinance.hotelCommission : null;
     newAmount = null;
   } else {

@@ -16,7 +16,8 @@ export function sortFinanceRecordsByCreation<T extends { id: string; createdAt?:
 }
 
 export function effectiveLedger(ledger: LedgerEntry[]) {
-  return ledger.filter((e) => e.kind !== 'reversal' && !ledger.some((x) => x.reversalOf === e.id));
+  const reversed = new Set(ledger.map((entry) => entry.reversalOf).filter(Boolean));
+  return ledger.filter((entry) => entry.kind !== 'reversal' && !reversed.has(entry.id));
 }
 
 export function providerPaymentsTotal(activeLedger: LedgerEntry[], reservationId: string, providerId: string, currency: string) {
@@ -76,6 +77,7 @@ type FinanceObligation = {
   type: 'hotel' | 'provider'; date: string; excursion: string; customer: string; people: number;
   payable: number; receivable: number; provisional: boolean; receiptStatus?: HotelReceiptStatus;
   providerCost?: number | null; providerPaid?: number; providerServiceExecuted?: boolean; providerMoneyComplete?: boolean;
+  paymentExcess?: number; receiptExcess?: number;
 };
 
 export function buildFinancialDashboard(data: ReportData, currency: string) {
@@ -84,15 +86,24 @@ export function buildFinancialDashboard(data: ReportData, currency: string) {
     return code && code === currency;
   }));
   const activeLedger = effectiveLedger(data.ledger);
+  const paymentsByReservation = groupByReservation(data.payments);
+  const ledgerByReservation = groupByReservation(data.ledger);
+  const activeByReservation = groupByReservation(activeLedger);
   const obligations = reservations.flatMap((r) => {
-    const f = reservationFinancials(r, data.payments, data.ledger);
+    const f = reservationFinancials(r, paymentsByReservation.get(r.id) ?? [], ledgerByReservation.get(r.id) ?? []);
+    const active = activeByReservation.get(r.id) ?? [];
     const rows: FinanceObligation[] = [];
-    if (r.operations?.sellerHotelId) rows.push({ id: `${r.id}:hotel`, reservationId: r.id, reservationCode: r.reservationCode || 'Sin código', counterpartyId: r.operations.sellerHotelId, name: r.operations.sellerHotelName, type: 'hotel', date: r.date, excursion: r.packageTitle ?? r.experienceTitle ?? '', customer: r.customerName ?? '', people: r.people, payable: f.hotelPayable, receivable: f.hotelReceivable, provisional: f.hotelPaymentProvisional, receiptStatus: hotelReceiptStatus(f) });
+    if (r.operations?.sellerHotelId) rows.push({ id: `${r.id}:hotel`, reservationId: r.id, reservationCode: r.reservationCode || 'Sin código', counterpartyId: r.operations.sellerHotelId, name: r.operations.sellerHotelName, type: 'hotel', date: r.date, excursion: r.packageTitle ?? r.experienceTitle ?? '', customer: r.customerName ?? '', people: r.people, payable: f.hotelPayable, receivable: f.hotelReceivable, provisional: f.hotelPaymentProvisional, receiptStatus: hotelReceiptStatus(f),
+      paymentExcess: f.hotelPaymentProvisional ? undefined : f.hotelPaymentExcess,
+      receiptExcess: f.hotelReceiptReview ? undefined : f.hotelReceiptExcess,
+    });
     if (r.status !== 'cancelled' || f.serviceExecuted) f.providers.forEach((p) => {
-      const paid = providerPaymentsTotal(activeLedger, r.id, p.providerId, currency);
+      const paid = providerPaymentsTotal(active, r.id, p.providerId, currency);
+      const complete = f.moneyComplete;
       rows.push({ id: `${r.id}:${p.providerId}`, reservationId: r.id, reservationCode: r.reservationCode || 'Sin código', counterpartyId: p.providerId, name: p.name, type: 'provider', date: r.date, excursion: r.packageTitle ?? r.experienceTitle ?? '', customer: r.customerName ?? '', people: r.people,
-        payable: Math.max(0, (p.amount ?? 0) - paid), receivable: 0, provisional: !f.moneyComplete || p.amount === null || !f.serviceExecuted,
-        providerCost: p.amount, providerPaid: paid, providerServiceExecuted: f.serviceExecuted, providerMoneyComplete: f.moneyComplete,
+        payable: Math.max(0, (p.amount ?? 0) - paid), receivable: 0, provisional: !complete || p.amount === null || !f.serviceExecuted,
+        providerCost: p.amount, providerPaid: paid, providerServiceExecuted: f.serviceExecuted, providerMoneyComplete: complete,
+        paymentExcess: complete && p.amount !== null ? Math.max(0, paid - p.amount) : undefined,
       });
     });
     return rows;
@@ -151,10 +162,11 @@ type LiquidationPayment = {
   status: keyof typeof liquidationPaymentLabels;
   paymentDate: string | null;
 };
-type LiquidationProvider = LiquidationPayment & { id: string; name: string; rule: CommissionRule; amount: number | null };
+type LiquidationProvider = LiquidationPayment & { id: string; name: string; rule: CommissionRule; amount: number | null; paymentExcess?: number };
 type LiquidationHotel = LiquidationPayment & {
   name: string; amount: number | null; retained: number | null; collected: number | null; received: number | null;
   receivable: number | null; compensatedPayable: number | null; compensatedReceivable: number | null; receiptDate: string | null;
+  paymentExcess?: number; receiptExcess?: number;
   rates: Array<{ method: CommissionPaymentMethod; rule: CommissionRule; share: number | null }>;
 };
 type LiquidationVendor = LiquidationPayment & {
@@ -298,7 +310,8 @@ function liquidationHotel(reservation: BusinessReservation, finance: ReturnType<
     name: operations.sellerHotelName || catalog.get(operations.sellerHotelId) || 'Hotel sin nombre',
     amount: finance.commissionComplete ? finance.hotelCommission : null, rates,
     paid: wrongHotel || wrongCurrency(payments) ? null : finance.hotelPaidInMoney, payable,
-    status: !catalog.has(operations.sellerHotelId) && (payable ?? 0) > 0 ? 'review' : paymentStatus(payable, cleared),
+    status: (!catalog.has(operations.sellerHotelId) && (payable ?? 0) > 0) || (!payableReview && finance.hotelPaymentExcess > 0) ||
+      (!receivableReview && finance.hotelReceiptExcess > 0) ? 'review' : paymentStatus(payable, cleared),
     paymentDate: lastLedgerDate(payments),
     retained: receivableReview ? null : finance.hotelCommissionRetained,
     collected: receivableReview ? null : finance.collectedByHotel,
@@ -306,6 +319,8 @@ function liquidationHotel(reservation: BusinessReservation, finance: ReturnType<
     receivable: receivableReview ? null : finance.hotelReceivable,
     compensatedPayable: payableReview ? null : finance.hotelPayableOffset,
     compensatedReceivable: receivableReview ? null : finance.hotelReceivableOffset,
+    paymentExcess: payableReview ? undefined : finance.hotelPaymentExcess,
+    receiptExcess: receivableReview ? undefined : finance.hotelReceiptExcess,
     receiptDate: lastLedgerDate(receipts),
   };
 }
@@ -347,17 +362,19 @@ export function buildBaftravelLiquidation(data: ReportData, currency: string): B
       const hotel = liquidationHotel(reservation, finance, active, currency, hotelNames);
       const vendor = liquidationVendor(reservation, finance);
       const zeroCostNeedsReview = (provider: typeof finance.providers[number]) => reservation.operations?.costsComplete !== true &&
-        provider.rule.value === 0 && provider.amount === 0 && !provider.zeroCostConfirmed;
+        provider.rule?.value === 0 && provider.amount === 0 && !provider.zeroCostConfirmed;
       const providers = finance.providers.map((provider): LiquidationProvider => {
         const movements = active.filter(({ kind, counterpartyId }) => kind === 'provider_payment' && counterpartyId === provider.providerId);
         const paid = movements.some((entry) => currencyCode(entry.currency) !== currency)
           ? null : providerPaymentsTotal(movements, reservation.id, provider.providerId, currency);
         const amount = zeroCostNeedsReview(provider) ? null : provider.amount;
         const payable = paid === null || amount === null || !finance.moneyComplete ? null : Math.max(0, amount - paid);
+        const paymentExcess = payable === null || paid === null || amount === null ? undefined : Math.max(0, paid - amount);
         return {
           id: provider.providerId, name: provider.name || providerNames.get(provider.providerId) || 'Proveedor sin nombre', rule: provider.rule, amount, paid, payable,
           paymentDate: lastLedgerDate(movements),
-          status: !providerNames.has(provider.providerId) && (payable ?? 0) > 0 ? 'review' : paymentStatus(payable, paid ?? 0, finance.serviceExecuted),
+          status: (!providerNames.has(provider.providerId) && (payable ?? 0) > 0) || paymentExcess ? 'review' : paymentStatus(payable, paid ?? 0, finance.serviceExecuted),
+          paymentExcess,
         };
       });
       const providerCostIssue = finance.providerCostIssue ? providerCostIssueLabels[finance.providerCostIssue]

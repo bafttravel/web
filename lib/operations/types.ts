@@ -61,7 +61,8 @@ export type ReservationOperations = Omit<ReservationOperationsInput, 'providerId
   pickupHotelName: string;
   commissions: HotelCommissions | null;
   hotelCommissionParts?: HotelCommissionPart[];
-  providers: Array<{ providerId: string; name: string; rule: CommissionRule; zeroCostConfirmed?: boolean }>;
+  hotelCommissionPartsSource?: 'catalog' | 'manual';
+  providers: Array<{ providerId: string; name: string; rule: CommissionRule; zeroCostConfirmed?: boolean; rateSource?: 'catalog' | 'manual' }>;
   costsComplete: boolean;
   version: 1;
 };

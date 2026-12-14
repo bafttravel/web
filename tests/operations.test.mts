@@ -16,16 +16,88 @@ import { hotelPaymentBatchSchema, providerPaymentBatchSchema, type FinancialCorr
 import { recordSettlementBatch } from '../lib/operations/settlement-batch-server.ts';
 import { commissionRuleSchema, packageOperationsSchema, reservationOperationsSchema, reservationProviderRateSchema } from '../lib/operations/schemas.ts';
 import { providerRatesRevision } from '../lib/operations/reservation-provider.ts';
-import { EMPTY_RESERVATION_OPERATIONS, type LedgerEntry, type PaymentRecord } from '../lib/operations/types.ts';
+import { EMPTY_RESERVATION_OPERATIONS, type Counterparty, type LedgerEntry, type PaymentRecord } from '../lib/operations/types.ts';
 import ExcelJS from 'exceljs';
 import { paymentMethodLabel } from '../lib/operations/labels.ts';
 import { currencyCode, currencyWarning, moneyLabel, moneyTotalsLabel } from '../lib/operations/currency.ts';
+import { liveCommercialRates, planHistoricalRates, type CommercialCatalog } from '../lib/operations/commercial-rates.ts';
 
 const r = (): BusinessReservation => ({ id: 'r1', packageId: 'p1', packageTitle: 'Glaciares', date: '2026-11-05', createdAt: '2026-11-01', people: 2, amountTotal: 100000, baseSubtotalAmount: 100000, currency: 'ars', status: 'reserved', customerName: 'Ana Pérez', customerEmail: 'ana@example.test', customerCountry: 'Argentina', customerBirthDate: '1990-11-06', passengerDetails: [{ firstName: 'Juan', lastName: 'Pérez', nationality: 'Chile', birthDate: '2010-01-01' }], operations: { ...EMPTY_RESERVATION_OPERATIONS, sellerHotelId: 'h1', commissionMethod: 'cash', sellerHotelName: 'Hotel 1', pickupHotelName: '', version: 1, commissions: { cash: { type: 'percent', value: 10, currency: 'ARS' }, bank: { type: 'percent', value: 20, currency: 'ARS' } }, providers: [{ providerId: 's1', name: 'Guía', rule: { type: 'per_person', value: 100, currency: 'ARS' } }], costsComplete: true } });
 const p = (amount: number, method = 'cash', extra: Partial<PaymentRecord> = {}): PaymentRecord => ({ id: crypto.randomUUID(), reservationId: 'r1', amount, currency: 'ars', method, status: 'paid', createdAt: '2026-11-02', ...extra });
 const e = (kind: LedgerEntry['kind'], amount: number, extra: Partial<LedgerEntry> = {}): LedgerEntry => ({ id: crypto.randomUUID(), kind, reservationId: 'r1', counterpartyId: kind === 'provider_payment' ? 's1' : 'h1', amount, currency: 'ARS', method: 'transfer', note: 'Prueba', occurredAt: '2026-11-03T12:00:00-03:00', recordedBy: 'admin@example.test', receiptUrl: '', reversalOf: '', ...extra });
 const filters = (): ReportFilters => ({ from: '2026-11-01', to: '2026-11-30', dateBy: 'sale', currency: 'ARS', packageId: '', nationality: '', age: '', vendorId: '', hotelId: '', providerId: '', method: '', status: '', channel: '' });
 const data = (): ReportData => ({ reservations: [r()], payments: [p(100000)], ledger: [], counterparties: [], packages: [{ id: 'p1', titulo: 'Glaciares' }, { id: 'p2', titulo: 'Sin ventas', visible: true }] });
+
+function commercialCatalog(): CommercialCatalog {
+  const contact = { active: true, address: '', taxId: '', email: '', phone: '', contact: '', notes: '' };
+  const hotel: Counterparty = { ...contact, id: 'h1', kind: 'hotel', name: 'Hotel 1', commissions: { cash: { type: 'percent', value: 15, currency: 'ARS' } } };
+  const provider: Counterparty = { ...contact, id: 's1', kind: 'provider', name: 'Guía', commissions: {} };
+  return {
+    parties: new Map([[hotel.id, hotel], [provider.id, provider]]),
+    excursion: { hotels: [{ hotelId: hotel.id, cash: { type: 'percent', value: 12, currency: 'ARS' } }],
+      providers: [{ providerId: provider.id, rule: { type: 'per_person', value: 80, currency: 'ARS' } }], costsComplete: true },
+  };
+}
+
+test('open reservations inherit excursion and hotel rates, while settlements freeze only the relevant counterparty', () => {
+  const reservation = r();
+  const catalog = commercialCatalog();
+  const passenger = [p(100000, 'transfer')];
+  const open = reservationFinancials(liveCommercialRates(reservation, [], catalog), passenger);
+  assert.equal(open.hotelCommission, 12000);
+  assert.equal(open.providers[0].amount, 16000);
+  catalog.excursion!.hotels = [];
+  assert.equal(reservationFinancials(liveCommercialRates(reservation, [], catalog), passenger).hotelCommission, 15000);
+
+  const ledger = [e('hotel_payment', 3000)];
+  const lockedHotel = reservationFinancials(liveCommercialRates(reservation, ledger, catalog), passenger, ledger);
+  assert.equal(lockedHotel.hotelPayable, 7000);
+  assert.equal(lockedHotel.providers[0].amount, 16000);
+});
+
+test('historical recalculation supplies missing rules and preserves recorded payments, offsets and excesses', () => {
+  const reservation = r();
+  reservation.operations!.commissions = null;
+  reservation.operations!.providers[0].rule = undefined as never;
+  const passenger = [p(100000, 'transfer')];
+  const ledger = [e('hotel_payment', 14000), e('offset', 1000, { offsetSide: 'payable' }), e('provider_payment', 9000)];
+  const originalMovements = structuredClone(ledger);
+  const catalog = commercialCatalog();
+  const plan = planHistoricalRates(reservation, passenger, ledger, catalog, false);
+  assert.equal(plan.rows[0].before?.amount, null);
+  assert.deepEqual(plan.rows[0].after, { amount: 12000, paid: 14000, received: 0, payable: 0, receivable: 0, excess: 3000, receiptExcess: 0 });
+  assert.deepEqual(plan.rows[1].after, { amount: 16000, paid: 9000, payable: 7000, excess: 0 });
+  const updated = { ...reservation, operations: plan.operations };
+  const report = { ...data(), reservations: [updated], payments: passenger, ledger, counterparties: [...catalog.parties.values()] };
+  const dashboard = buildFinancialDashboard(report, 'ARS');
+  assert.equal(dashboard.obligations[0].paymentExcess, 3000);
+  assert.equal(dashboard.obligations[1].payable, 7000);
+  assert.equal(buildHotelAccounts(report.counterparties, dashboard.obligations)[0].status, 'review');
+  assert.equal(buildBaftravelLiquidation(report, 'ARS').reservations[0].hotel?.paymentExcess, 3000);
+  assert.equal(buildFinanceReservationDetail({ reservation: updated, payments: passenger, ledger }).hotel?.paymentExcess, 3000);
+  assert.deepEqual(ledger, originalMovements);
+  assert.equal(planHistoricalRates(updated, passenger, ledger, catalog, false).operations, undefined);
+});
+
+test('historical recalculation requires explicit replacement of custom rules and flags missing assignments or incompatible currencies', () => {
+  const reservation = r();
+  reservation.operations!.hotelCommissionParts = [{ method: 'cash', share: 10000, rule: { type: 'percent', value: 7, currency: 'ARS' } }];
+  reservation.operations!.providers[0].rateSource = 'manual';
+  const catalog = commercialCatalog();
+  const review = planHistoricalRates(reservation, [], [], catalog, false);
+  assert.equal(review.operations, undefined);
+  assert.ok(review.rows.every((row) => row.review?.includes('particular')));
+  const replacement = planHistoricalRates(reservation, [], [], catalog, true);
+  assert.equal(replacement.operations?.hotelCommissionParts?.[0].rule.value, 12);
+  assert.equal(replacement.operations?.providers[0].rateSource, 'catalog');
+
+  const foreignPayment = e('provider_payment', 1000, { currency: 'USD' });
+  const incompatible = planHistoricalRates(reservation, [], [foreignPayment], catalog, true);
+  assert.equal(incompatible.operations?.providers[0].rateSource, 'manual');
+  assert.ok(incompatible.rows.some(({ review: message }) => message?.includes('moneda')));
+  const unassigned = { ...reservation, operations: { ...reservation.operations!, providers: [] } };
+  assert.ok(planHistoricalRates(unassigned, [], [], catalog, false).rows.some(({ review: message }) => message?.includes('proveedor asignado')));
+});
 
 test('finance lists order by creation, preserving excursion and movement dates separately', () => {
   const d = data();
@@ -215,7 +287,11 @@ test('hotel batch rejects a changed balance atomically and retries without dupli
       },
       getAll: async (...targets: Ref[]) => targets.map(snapshot),
       create: (target: Ref, data: object) => writes.push(() => { assert.ok(!records.has(target.path)); records.set(target.path, data); }),
-      update: (target: Ref) => writes.push(() => updated.push(target.path)),
+      update: (target: Ref, patch: Record<string, unknown>) => writes.push(() => {
+        updated.push(target.path);
+        const reservation = records.get(target.path) as BusinessReservation;
+        if ('operations.commissions' in patch) reservation.operations!.commissions = patch['operations.commissions'] as NonNullable<BusinessReservation['operations']>['commissions'];
+      }),
     });
     writes.forEach((write) => write());
   } } as unknown as Firestore;
@@ -252,6 +328,16 @@ test('hotel batch rejects a changed balance atomically and retries without dupli
   await post(mixed);
   await post(mixed);
   assert.deepEqual(ledger().slice(2).map(({ method, amount }) => [method, amount]), [['transfer', 650], ['cash', 350]]);
+
+  records.set('counterparties/h1', commercialCatalog().parties.get('h1')!);
+  records.set('reservas/r3', { ...r(), id: 'r3', reservationCode: 'BAFT-03' });
+  records.set('reservas/r3/payments/p3', p(100000, 'cash', { reservationId: 'r3' }));
+  const open = { ...input, requestId: crypto.randomUUID(), items: [{ reservationId: 'r3', amount: 1000, expectedBalance: 90000 }] };
+  await assert.rejects(post(open), /BAFT-03.*El saldo cambió/);
+  await post({ ...open, items: [{ ...open.items[0], expectedBalance: 85000 }] });
+  assert.equal((records.get('reservas/r3') as BusinessReservation).operations?.commissions?.cash?.value, 15);
+  records.set('counterparties/h1', { kind: 'hotel', name: 'Hotel 1', commissions: { cash: { type: 'percent', value: 25, currency: 'ARS' } } });
+  await post({ ...open, requestId: crypto.randomUUID(), items: [{ ...open.items[0], expectedBalance: 84000 }] });
 });
 
 test('a split payment preserves cents across payment methods and reservation totals', () => {

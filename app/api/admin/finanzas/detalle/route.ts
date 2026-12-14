@@ -12,6 +12,8 @@ import { commissionRuleSchema } from '@/lib/operations/schemas';
 import { planFinancialCorrection } from '@/lib/operations/finance-correction';
 import { resolveHotelCommissions } from '@/lib/operations/hotel-commissions';
 import type { Counterparty, PackageOperations } from '@/lib/operations/types';
+import { commercialRateOrigins, liveCommercialRates } from '@/lib/operations/commercial-rates';
+import { readCommercialCatalogs } from '@/lib/operations/server';
 
 export const runtime = 'nodejs';
 
@@ -51,9 +53,11 @@ export async function PATCH(request: Request) {
         tx.get(ref), tx.get(payments), tx.get(ledger.where('reservationId', '==', ref.id)),
       ]);
       if (!snapshot.exists) throw new Error('Solo se pueden corregir reservas activas en el sistema.');
-      const reservation = { ...snapshot.data(), id: ref.id } as FinanceDetailReservation;
+      const stored = { ...snapshot.data(), id: ref.id } as FinanceDetailReservation;
       const paymentRows = paymentDocs.docs.map((doc) => ({ ...doc.data(), id: doc.id, reservationId: ref.id })) as FinanceDetailPayment[];
       const ledgerRows = movements.docs.map((doc) => ({ ...doc.data(), id: doc.id })) as LedgerEntry[];
+      const catalogFor = await readCommercialCatalogs(db, tx, [stored]);
+      const reservation = liveCommercialRates(stored, ledgerRows, catalogFor(stored));
       let currentRules: Counterparty['commissions'] | undefined;
       if (input.edit.kind === 'commission' && input.edit.parts.some(({ rule }) => !rule)) {
         const hotelId = reservation.operations?.sellerHotelId;
@@ -88,7 +92,10 @@ export async function PATCH(request: Request) {
         tx.create(ledger.doc(id), { ...movement, recordedBy, createdAt: FieldValue.serverTimestamp() });
       }
       tx.update(ref, { financeVersion: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp(),
-        ...(input.edit.kind === 'commission' ? { 'operations.hotelCommissionParts': operation.next.reservation.operations?.hotelCommissionParts } : {}),
+         ...(input.edit.kind === 'commission' ? {
+           'operations.hotelCommissionParts': operation.next.reservation.operations?.hotelCommissionParts,
+           'operations.hotelCommissionPartsSource': operation.next.reservation.operations?.hotelCommissionPartsSource,
+         } : {}),
         statusHistory: FieldValue.arrayUnion({ status: reservation.status, actor: actor.role, actorEmail: recordedBy,
           createdAt: now, note: `Corrección financiera: ${input.reason}` }),
       });
@@ -162,8 +169,11 @@ export async function GET(request: Request) {
       const relatedCodes = new Map([...pairedDocs, ...pairedArchives].map((doc) => [doc.id, String(doc.data()?.reservationCode || doc.id)]));
       const partyNames = new Map(partyDocs.map((doc) => [doc.id, String(doc.data()?.name ?? '')]));
       const payments = (paymentDocs?.docs ?? []).map((doc) => ({ ...doc.data(), id: doc.id, reservationId })) as FinanceDetailPayment[];
+      const catalog = reservation && live?.exists ? (await readCommercialCatalogs(db, tx, [reservation]))(reservation) : null;
       return buildFinanceReservationDetail({
-        reservation, payments, ledger, relatedCodes, partyNames,
+        reservation: reservation && catalog ? liveCommercialRates(reservation, ledger, catalog) : reservation,
+        rateOrigins: reservation && catalog ? commercialRateOrigins(reservation, ledger, catalog) : undefined,
+        payments, ledger, relatedCodes, partyNames,
         archived: archivedDoc ? { deletedAt: archivedDoc.deletedAt, deletedBy: archivedDoc.deletedBy } : null,
       });
     }, { readOnly: true });

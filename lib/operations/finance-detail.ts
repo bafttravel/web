@@ -67,7 +67,7 @@ function receiptLink(value?: string | null) {
 }
 
 export function buildFinanceReservationDetail({
-  reservation, payments, ledger, partyNames = new Map(), relatedCodes = new Map(), archived = null,
+  reservation, payments, ledger, partyNames = new Map(), relatedCodes = new Map(), archived = null, rateOrigins,
 }: {
   reservation: FinanceDetailReservation | null;
   payments: FinanceDetailPayment[];
@@ -75,6 +75,7 @@ export function buildFinanceReservationDetail({
   partyNames?: ReadonlyMap<string, string>;
   relatedCodes?: ReadonlyMap<string, string>;
   archived?: { deletedAt?: unknown; deletedBy?: string } | null;
+  rateOrigins?: { hotel?: string; providers: ReadonlyMap<string, string> };
 }) {
   const movements = sortFinanceRecordsByCreation(ledger);
   const reversals = new Map(movements.filter((entry) => entry.kind === 'reversal').map((entry) => [entry.reversalOf, entry]));
@@ -97,12 +98,14 @@ export function buildFinanceReservationDetail({
   const knownProviderNames = new Map((ops?.providers ?? []).map((provider) => [provider.providerId, provider.name]));
   const cancelledWithoutService = reservation?.status === 'cancelled' && finance?.serviceExecuted === false;
   const providers = reservation && finance ? finance.providers.map((provider) => {
-    const paid = providerPaymentsTotal(active, reservation.id, provider.providerId, currency);
+    const paid = currency ? providerPaymentsTotal(active, reservation.id, provider.providerId, currency) : null;
     const cost = cancelledWithoutService ? 0 : provider.amount;
     return {
       id: provider.providerId, name: provider.name || 'Proveedor sin nombre', cost,
-      paid: currency ? paid : null,
-      payable: cost === null || !finance.moneyComplete ? null : Math.max(0, cost - paid),
+      rateOrigin: rateOrigins?.providers.get(provider.providerId),
+      paid,
+      payable: cost === null || paid === null || !finance.moneyComplete ? null : Math.max(0, cost - paid),
+      paymentExcess: cost === null || paid === null || !finance.moneyComplete ? null : Math.max(0, paid - cost),
       servicePending: !cancelledWithoutService && !finance.serviceExecuted,
     };
   }) : [];
@@ -138,6 +141,7 @@ export function buildFinanceReservationDetail({
       }),
     hotel: seller && finance ? {
       name: seller, commissionMethod: ops?.commissionMethod || null,
+      rateOrigin: rateOrigins?.hotel,
       commissionEditable: !!currency && reservation?.status !== 'cancelled',
       commissionParts: finance.commissionBreakdown,
       rules: ops?.commissions ?? null,
@@ -148,6 +152,8 @@ export function buildFinanceReservationDetail({
       compensatedPayable: finance.hotelPayableOffset, compensatedReceivable: finance.hotelReceivableOffset,
       payable: finance.hotelPaymentProvisional ? null : finance.hotelPayable,
       receivable: finance.hotelReceiptReview ? null : finance.hotelReceivable,
+      paymentExcess: finance.hotelPaymentProvisional ? null : finance.hotelPaymentExcess,
+      receiptExcess: finance.hotelReceiptReview ? null : finance.hotelReceiptExcess,
     } : null,
     passengerMovements: sortFinanceRecordsByCreation(payments).map((payment) => {
       const type = normalizeFinanceMovementType(payment);

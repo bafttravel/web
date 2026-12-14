@@ -7,6 +7,8 @@ import type { LedgerEntry, PaymentRecord } from './types';
 import { appendAuditEvent } from '../admin/audit-server.ts';
 import type { AuditActor } from '../admin/audit';
 import type { PaymentPart } from './payment-allocation';
+import { readCommercialCatalogs } from './server.ts';
+import { liveCommercialRates, settlementRateFields } from './commercial-rates.ts';
 
 type Batch = {
   requestId: string; kind: 'provider_payment' | HotelMoneyMovement; currency: string;
@@ -35,18 +37,23 @@ export async function recordSettlementBatch(db: Firestore, recordedBy: string, b
     const documents = await tx.getAll(...reservations, ...parties);
     const snapshots = new Map(documents.map((document) => [document.ref.path, document]));
     const availableParties = new Map(parties.map((ref) => [ref.id, snapshots.get(ref.path)?.data()]));
+    const storedReservations = new Map(reservations.map((ref) => {
+      const snapshot = snapshots.get(ref.path);
+      if (!snapshot?.exists) throw new SettlementConflict('Una de las reservas ya no está disponible. No se guardó el lote.');
+      return [ref.id, { ...snapshot.data(), id: ref.id } as BusinessReservation];
+    }));
+    const catalogFor = await readCommercialCatalogs(db, tx, [...storedReservations.values()]);
     const byReservation = new Map<string, { reservation: BusinessReservation; finance: ReturnType<typeof reservationFinancials>; ledger: LedgerEntry[] }>();
     // Read in bounded groups so a large selection doesn't fan out all its queries at once.
     for (let start = 0; start < reservations.length; start += 20) {
       await Promise.all(reservations.slice(start, start + 20).map(async (ref) => {
-        const snapshot = snapshots.get(ref.path);
-        if (!snapshot?.exists) throw new SettlementConflict('Una de las reservas ya no está disponible. No se guardó el lote.');
-        const reservation = { ...snapshot.data(), id: ref.id } as BusinessReservation;
+        const stored = storedReservations.get(ref.id)!;
         const [movements, payments] = await Promise.all([
           tx.get(ledgerRef.where('reservationId', '==', ref.id)), tx.get(ref.collection('payments')),
         ]);
         const ledger = movements.docs.map((doc) => ({ ...doc.data(), id: doc.id })) as LedgerEntry[];
         const records = payments.docs.map((doc) => ({ ...doc.data(), id: doc.id, reservationId: ref.id })) as PaymentRecord[];
+        const reservation = liveCommercialRates(stored, ledger, catalogFor(stored));
         byReservation.set(ref.id, { reservation, finance: reservationFinancials(reservation, records, ledger), ledger: effectiveLedger(ledger) });
       }));
     }
@@ -82,6 +89,10 @@ export async function recordSettlementBatch(db: Firestore, recordedBy: string, b
       });
     }
     // Both individual and batch payments update the parent, so concurrent writes revalidate balances.
-    for (const ref of reservations) tx.update(ref, { financeVersion: FieldValue.increment(1) });
+    for (const ref of reservations) {
+      const rateFields = settlementRateFields(storedReservations.get(ref.id)!, byReservation.get(ref.id)!.reservation, kind,
+        items.filter((item) => item.reservationId === ref.id).map((item) => item.counterpartyId));
+      tx.update(ref, { ...rateFields, financeVersion: FieldValue.increment(1) });
+    }
   });
 }

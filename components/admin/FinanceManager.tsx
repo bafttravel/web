@@ -28,6 +28,7 @@ import HotelAccountsList from './HotelAccountsList';
 import HotelSettlementDialog from './HotelSettlementDialog';
 import ProviderPaymentsList from './ProviderPaymentsList';
 import BaftravelLiquidationsTable from './BaftravelLiquidationsTable';
+import HistoricalRatesDialog from './HistoricalRatesDialog';
 import type { HotelAccountSection } from './HotelAccountDetail';
 import { RECEIPT_ACCEPT, RECEIPT_MAX_SIZE } from '@/lib/admin/files';
 
@@ -66,6 +67,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   const [hotelFilter, setHotelFilter] = useState(initialHotelFilter);
   const [departureFrom, setDepartureFrom] = useState(''); const [departureTo, setDepartureTo] = useState('');
   const [showForm, setShowForm] = useState(false);
+  const [showRateReview, setShowRateReview] = useState(false);
   const [hotelSettlement, setHotelSettlement] = useState<{ kind: HotelMoneyMovement; hotelId: string; reservationId?: string } | null>(null);
   const [entry, setEntry] = useState(() => newEntry('provider_payment'));
   const [receiptFile, setReceiptFile] = useState<File | undefined>();
@@ -84,6 +86,12 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
     finally { if (n === sequence.current) setLoading(false); }
   }, [currency, loader]);
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (preview || showForm || hotelSettlement) return;
+    const onFocus = () => { void load(); };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [hotelSettlement, load, preview, showForm]);
   const money = useMemo(() => paymentMoneyFormatter(currency), [currency]);
   const search = useMemo(() => createPaymentSearch(query, currency), [query, currency]);
   const section = paymentSections.find((item) => item.id === view);
@@ -196,7 +204,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
         attemptedDate.current = { date: entry.occurredAt, occurredAt };
       }
       const { occurredAt } = attemptedDate.current;
-      await operationsFetch('/api/admin/finanzas', { method: 'POST', body: JSON.stringify({ ...entry, amount, currency, occurredAt, requestId: requestId.current }) });
+      await operationsFetch('/api/admin/finanzas', { method: 'POST', body: JSON.stringify({ ...entry, amount, currency, occurredAt, expectedBalance: limit, requestId: requestId.current }) });
       requestId.current = crypto.randomUUID();
       toast.success('Movimiento registrado');
       await load();
@@ -272,7 +280,11 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   ];
 
   return <div className="admin-finance space-y-6">
-    <header className="admin-page-heading"><p className="admin-eyebrow">ADMINISTRACIÓN</p><h1>Pagos</h1><p>Pagos, cobros y saldos de hoteles y proveedores.</p></header>
+    <header className="admin-page-heading flex flex-wrap items-end justify-between gap-3">
+      <div><p className="admin-eyebrow">ADMINISTRACIÓN</p><h1>Pagos</h1><p>Pagos, cobros y saldos de hoteles y proveedores.</p></div>
+      {!preview && <Button type="button" variant="outline" onClick={() => setShowRateReview(true)}>Recalcular tarifas históricas</Button>}
+    </header>
+    {showRateReview && <HistoricalRatesDialog onClose={() => setShowRateReview(false)} onApplied={() => void load()} />}
     <nav className="admin-payment-tasks" aria-label="Secciones de pagos">
       {paymentSections.map(({ id, label }) => {
         const Icon = paymentSectionIcons[id];

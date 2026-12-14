@@ -37,6 +37,7 @@ function ReservationSettlement({ row, money }: { row: LiquidationReservation; mo
         <div className="liquidation-detail-party"><h4>{provider.name}</h4><Status status={provider.status} waitingLabel="Servicio sin realizar" /></div>
         <p>{providerRuleLabel(provider.rule)}</p>
         <Values money={money} rows={[[ 'Costo acordado', provider.amount ], [ 'Pagado', provider.paid ], [ 'Por pagar', provider.payable ]]} />
+        {!!provider.paymentExcess && <p>Pago excedente por revisar: {money(provider.paymentExcess)}.</p>}
         {provider.paymentDate && <p>Último pago: {adminDateLabel(provider.paymentDate)}</p>}
       </article>) : <p>Sin proveedor registrado. El costo queda por revisar.</p>}
     </section>
@@ -57,6 +58,8 @@ function ReservationSettlement({ row, money }: { row: LiquidationReservation; mo
           ['Entregado a BAFT', hotel.received], ['Compensado a favor de BAFT', hotel.compensatedReceivable],
           ['Por cobrar al hotel', hotel.receivable],
         ]} />
+        {!!hotel.paymentExcess && <p>Pago excedente por revisar: {money(hotel.paymentExcess)}.</p>}
+        {!!hotel.receiptExcess && <p>Entrega excedente por revisar: {money(hotel.receiptExcess)}.</p>}
         {hotel.paymentDate && <p>Último pago: {adminDateLabel(hotel.paymentDate)}</p>}
         {hotel.receiptDate && <p>Última entrega a BAFT: {adminDateLabel(hotel.receiptDate)}</p>}
       </article> : <p>Sin hotel vendedor vinculado.</p>}

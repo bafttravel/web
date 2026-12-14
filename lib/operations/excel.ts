@@ -157,6 +157,7 @@ export function baftravelLiquidationWorkbook(reservations: BaftravelLiquidationD
       Pagado: review(provider.paid), 'Por pagar': review(provider.payable),
       Estado: provider.status === 'waiting' ? 'Servicio sin realizar' : liquidationPaymentLabels[provider.status],
       'Fecha de último pago': provider.paymentDate ?? '',
+      'Pago excedente por revisar': provider.paymentExcess || '',
     }))) },
     { title: 'Hoteles', rows: reservations.flatMap((row) => row.hotel ? [{
       Reserva: row.reservationCode, Excursión: row.excursion, Hotel: row.hotel.name, Moneda: currency,
@@ -168,6 +169,7 @@ export function baftravelLiquidationWorkbook(reservations: BaftravelLiquidationD
       'Compensado a BAFT': review(row.hotel.compensatedReceivable), 'Por cobrar al hotel': review(row.hotel.receivable),
       Estado: liquidationPaymentLabels[row.hotel.status],
       'Fecha de último pago': row.hotel.paymentDate ?? '', 'Fecha de última entrega': row.hotel.receiptDate ?? '',
+      'Pago excedente por revisar': row.hotel.paymentExcess || '', 'Entrega excedente por revisar': row.hotel.receiptExcess || '',
     }] : []) },
     { title: 'Vendedores', rows: reservations.flatMap((row) => row.vendor ? [{
       Reserva: row.reservationCode, Excursión: row.excursion, Vendedor: row.vendor.name, Moneda: row.vendor.currency,
@@ -200,10 +202,12 @@ export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, stat
         Hotel: account.name, Reserva: row.reservationCode, 'Fecha de excursión': row.date, Excursión: row.excursion,
         'Hotel debe a BAFT': row.receiptStatus === 'review' ? 'Por revisar' : row.receivable,
         'BAFT debe al hotel': row.provisional ? 'Por revisar' : row.payable,
+        'Pago excedente por revisar': row.paymentExcess || '', 'Entrega excedente por revisar': row.receiptExcess || '',
       }));
       return reservations.concat(account.missingCurrency.map((row) => ({
         Hotel: account.name, Reserva: row.reservationCode, 'Fecha de excursión': row.date, Excursión: row.excursion,
         'Hotel debe a BAFT': 'Sin moneda válida', 'BAFT debe al hotel': 'Sin moneda válida',
+        'Pago excedente por revisar': '', 'Entrega excedente por revisar': '',
       })));
     }) },
   ], {
@@ -225,6 +229,7 @@ export function providerPaymentsWorkbook(rows: readonly ProviderPaymentRow[], { 
   return excelWorkbook([{ title: 'Pagos a proveedores', rows: rows.map((row) => ({
     Proveedor: row.name, 'Fecha de excursión': row.date, Excursión: row.excursion, Reserva: row.reservationCode,
     'Saldo pendiente': row.pending, 'Monto pagado': row.paid, Estado: providerPaymentStatusLabels[row.status],
+    'Costo vigente': row.cost ?? null, 'Pago excedente por revisar': row.paymentExcess || '',
   })) }], {
     Moneda: currency, Proveedor: provider, Excursión: excursion, Estado: state, Búsqueda: query,
     'Por pagar ahora': money(totals.payable),

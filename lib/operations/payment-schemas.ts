@@ -36,6 +36,7 @@ export const financeEntrySchema = z.object({
   requestId: z.string().uuid(), kind: z.enum(['hotel_payment', 'hotel_receipt', 'provider_payment', 'offset', 'reversal']),
   counterpartyId: z.union([id, z.literal('')]).default(''), reservationId: z.union([id, z.literal('')]).default(''),
   amount, currency: currencySchema,
+  expectedBalance: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   method: z.enum(['cash', 'transfer', 'card', 'credit_balance']), note: z.string().trim().max(1000).default(''),
   occurredAt: z.string().datetime(), receiptUrl,
   reversalOf: z.union([id, z.literal('')]).default(''), pairedReservationId: z.union([id, z.literal('')]).default(''),

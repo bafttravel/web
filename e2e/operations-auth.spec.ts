@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 test('new administrative reads never disclose business data without authentication', async ({ request }) => {
-  for (const path of ['/api/admin/reportes', '/api/admin/finanzas', '/api/admin/finanzas/detalle?reserva=test', '/api/admin/counterparties', '/api/admin/package-operations?id=test', '/api/admin/emails?view=queue', '/api/admin/auditoria', '/api/admin/auditoria?archive=test']) {
+  for (const path of ['/api/admin/reportes', '/api/admin/finanzas', '/api/admin/finanzas/detalle?reserva=test', '/api/admin/finanzas/recalculo', '/api/admin/counterparties', '/api/admin/package-operations?id=test', '/api/admin/emails?view=queue', '/api/admin/auditoria', '/api/admin/auditoria?archive=test']) {
     const response = await request.get(path);
     expect([401, 403, 500]).toContain(response.status());
     const body = await response.json();
@@ -11,10 +11,11 @@ test('new administrative reads never disclose business data without authenticati
     expect(body).not.toHaveProperty('summary');
     expect(body).not.toHaveProperty('counterparties');
     expect(body).not.toHaveProperty('jobs');
+    expect(body).not.toHaveProperty('rows');
   }
 });
 test('administrative writes reject unauthenticated requests before executing mutations', async ({ request }) => {
-  for (const path of ['/api/admin/finanzas', '/api/admin/finanzas/pagos-proveedores', '/api/admin/finanzas/pagos-hoteles', '/api/admin/reservation-payments', '/api/admin/counterparties', '/api/admin/package-operations', '/api/admin/comprobantes', '/api/admin/emails', '/api/admin/auditoria', '/api/admin/auditoria/sesion', '/api/admin/catalogos']) {
+  for (const path of ['/api/admin/finanzas', '/api/admin/finanzas/pagos-proveedores', '/api/admin/finanzas/pagos-hoteles', '/api/admin/finanzas/recalculo', '/api/admin/reservation-payments', '/api/admin/counterparties', '/api/admin/package-operations', '/api/admin/comprobantes', '/api/admin/emails', '/api/admin/auditoria', '/api/admin/auditoria/sesion', '/api/admin/catalogos']) {
     const response = await request.post(path, { data: {} });
     expect([401, 403, 500]).toContain(response.status());
     expect((await response.json()).error).toBeTruthy();
@@ -161,6 +162,40 @@ test('la cuenta superadministradora entra a Administración después de verifica
   await expect(page).toHaveURL(/\/admin$/, { timeout: 15_000 });
   await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Ir al portal de vendedores' })).toHaveCount(0);
+
+  await test.step('Pagos muestra el impacto histórico antes de aplicar una corrección', async () => {
+    const batch = { ids: ['r1'], revision: 'a'.repeat(64) };
+    let applied = false;
+    await page.route('**/api/admin/finanzas?currency=*', (route) => route.fulfill({ json: {
+      obligations: [], balances: [], totals: { payable: 0, receivable: 0, providers: 0 }, currency: 'ARS',
+      reservations: [], counterparties: [], ledger: [], hotelCurrencyReview: [],
+    } }));
+    await page.route('**/api/admin/finanzas/recalculo*', (route) => {
+      if (route.request().method() === 'POST') {
+        expect(route.request().postDataJSON()).toEqual({ ...batch, replaceCustom: false, reason: 'Corrección de tarifas' });
+        applied = true;
+        return route.fulfill({ json: { applied: 1 } });
+      }
+      return route.fulfill({ json: { batch, cursor: null, scanned: 2, rows: [
+        { id: 'r1:hotel', reservationId: 'r1', code: 'BAFT-01', excursion: 'Glaciares', party: 'Hotel Sur', date: '2026-11-05', currency: 'ARS',
+          before: { amount: 10000, paid: 10000, payable: 0 }, after: { amount: 8000, paid: 10000, payable: 0, excess: 2000 } },
+        { id: 'r2:currency', reservationId: 'r2', code: 'BAFT-02', excursion: 'Glaciares', party: 'Reserva', date: '', currency: '',
+          review: 'Moneda de reserva inválida o ausente.' },
+      ] } });
+    });
+    await page.getByRole('link', { name: 'Pagos', exact: true }).click();
+    await page.getByRole('button', { name: 'Recalcular tarifas históricas' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Recalcular comisiones y costos históricos' });
+    await dialog.getByRole('button', { name: 'Generar vista previa' }).click();
+    await expect(dialog.getByText('Pago excedente', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('Moneda de reserva inválida o ausente.', { exact: false })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Aplicar a 1 reserva' })).toBeDisabled();
+    expect(applied).toBe(false);
+    await dialog.getByLabel('Motivo de la corrección').fill('Corrección de tarifas');
+    await dialog.getByRole('button', { name: 'Aplicar a 1 reserva' }).click();
+    await expect(dialog.getByText('Recálculo aplicado.', { exact: false })).toBeVisible();
+    expect(applied).toBe(true);
+  });
 });
 
 for (const admin of [false, true]) {

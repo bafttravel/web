@@ -111,6 +111,7 @@ function HotelReservationBalance({ hotel, amount, onEdit }: {
             ? hotel.commissionParts.map(({ method, share }) => `${moneyMethodLabels[method]} · ${share / 100} %`).join(' / ')
             : hotel.commissionMethod ? paymentMethodLabel(hotel.commissionMethod) : 'Sin definir'],
           ['Comisión calculada', amount(hotel.commission)], ['Comisión retenida', amount(hotel.retained)],
+          ...(hotel.rateOrigin ? [['Origen de la comisión', hotel.rateOrigin] as [string, string]] : []),
         ]} />
         {hotel.commissionParts.length > 1 && <dl className="finance-detail-method-breakdown">
           {hotel.commissionParts.map(({ method, amount: part }) => <div key={method}><dt>{moneyMethodLabels[method]}</dt><dd>{amount(part)}</dd></div>)}
@@ -122,6 +123,8 @@ function HotelReservationBalance({ hotel, amount, onEdit }: {
           ['Cobrado por el hotel', amount(hotel.collected)], ['Entregado a BAFT', amount(hotel.received)], ['Pagado al hotel', amount(hotel.paid)],
           ...(hotel.compensatedReceivable ? [['Compensado por recibir', amount(hotel.compensatedReceivable)] as [string, string]] : []),
           ...(hotel.compensatedPayable ? [['Compensado por pagar', amount(hotel.compensatedPayable)] as [string, string]] : []),
+          ...(hotel.paymentExcess ? [['Pago excedente por revisar', amount(hotel.paymentExcess)] as [string, string]] : []),
+          ...(hotel.receiptExcess ? [['Entrega excedente por revisar', amount(hotel.receiptExcess)] as [string, string]] : []),
         ]} />
       </section>
       </div>
@@ -196,7 +199,11 @@ function FinanceDetailBody({ detail, movementId, fromHotelAccount, passengerOpen
       {detail.providerCostIssue && <p className="text-sm text-amber-900">{detail.providerCostIssue}.</p>}
       {providers.length ? <ul className="space-y-2">{providers.map((provider) => <li key={provider.id} className="space-y-2 rounded-xl border border-slate-200 p-3">
         <h4 className="font-semibold text-slate-900 [overflow-wrap:anywhere]">{provider.name}</h4>
-        <DetailFields fields={[['Costo', amount(provider.cost)], ['Pagado', amount(provider.paid)], ['Saldo por pagar', amount(provider.payable)]]} />
+        <DetailFields fields={[
+          ['Costo', amount(provider.cost)], ['Pagado', amount(provider.paid)], ['Saldo por pagar', amount(provider.payable)],
+          ...(provider.rateOrigin ? [['Origen de la tarifa', provider.rateOrigin] as [string, string]] : []),
+          ...(provider.paymentExcess ? [['Pago excedente por revisar', amount(provider.paymentExcess)] as [string, string]] : []),
+        ]} />
         {provider.servicePending && <p className="text-xs text-slate-600">El pago se habilita cuando el servicio figure como realizado.</p>}
       </li>)}</ul> : <p className="text-sm text-slate-600">No hay proveedores asociados.</p>}
     </DetailSection>}

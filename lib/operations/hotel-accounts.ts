@@ -137,7 +137,9 @@ export function buildHotelAccounts(
     account.payableNeedsReview = true;
     account.receivableNeedsReview = true;
   }
-  for (const account of accounts.values()) account.status = hotelAccountStatus(account);
+  for (const account of accounts.values()) {
+    account.status = account.reservations.some((row) => row.paymentExcess || row.receiptExcess) ? 'review' : hotelAccountStatus(account);
+  }
   return [...accounts.values()].sort((a, b) =>
     Number(a.status === 'settled') - Number(b.status === 'settled') ||
     Math.max(b.receivable, b.payable) - Math.max(a.receivable, a.payable) ||

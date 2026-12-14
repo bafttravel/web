@@ -4,6 +4,7 @@ import { adminDb } from '../firebaseAdmin.ts';
 import type { BusinessReservation } from './calculations';
 import type { Counterparty, LedgerEntry, PaymentRecord, ReservationOperations, ReservationOperationsInput, PackageOperations, ReservationCatalog } from './types';
 import { isHotelSellerAllowed, resolveHotelCommissions } from './hotel-commissions.ts';
+import { commercialPackageId, liveCommercialRates } from './commercial-rates.ts';
 
 /** Read every page; never silently cap financial totals at the first 200 records. */
 export async function readAll(query: Query): Promise<Array<Record<string, unknown> & { id: string }>> {
@@ -18,9 +19,9 @@ export async function readAll(query: Query): Promise<Array<Record<string, unknow
   return rows;
 }
 export async function readOperationsData(db: Firestore) {
-  const [reservations, counterparties, packages, ledger] = await Promise.all([
+  const [reservations, counterparties, packages, ledger, excursions] = await Promise.all([
     readAll(db.collection('reservas')), readAll(db.collection('counterparties')),
-    readAll(db.collection('paquetes')), readAll(db.collection('operationsLedger')),
+    readAll(db.collection('paquetes')), readAll(db.collection('operationsLedger')), readAll(db.collection('packageOperations')),
   ]);
   const payments: PaymentRecord[] = [];
   // Bounded parallelism; query only existing reservation payment subcollections.
@@ -31,7 +32,36 @@ export async function readOperationsData(db: Firestore) {
     }));
     payments.push(...pages.flat());
   }
-  return { reservations: reservations as unknown as BusinessReservation[], counterparties: counterparties as unknown as Counterparty[], packages, ledger: ledger as unknown as LedgerEntry[], payments };
+  const parties = new Map(counterparties.map((row) => [row.id, row as unknown as Counterparty]));
+  const configurations = new Map(excursions.map((row) => [row.id, row as unknown as PackageOperations]));
+  const movements = ledger as unknown as LedgerEntry[];
+  const movementsByReservation = new Map<string, LedgerEntry[]>();
+  for (const entry of movements) {
+    const entries = movementsByReservation.get(entry.reservationId);
+    if (entries) entries.push(entry);
+    else movementsByReservation.set(entry.reservationId, [entry]);
+  }
+  const pricedReservations = (reservations as unknown as BusinessReservation[]).map((reservation) => {
+    const id = commercialPackageId(reservation);
+    return liveCommercialRates(reservation, movementsByReservation.get(reservation.id) ?? [], { parties, excursion: id ? configurations.get(id) : undefined });
+  });
+  return { reservations: pricedReservations, counterparties: [...parties.values()], packages, ledger: movements, payments };
+}
+const validDocumentId = (value: unknown): value is string => typeof value === 'string' && !!value && !value.includes('/') && value !== '.' && value !== '..';
+
+export async function readCommercialCatalogs(db: Firestore, tx: Transaction, reservations: BusinessReservation[], extraPartyIds: string[] = []) {
+  const excursionIds = [...new Set(reservations.map(commercialPackageId).filter(validDocumentId))];
+  const partyIds = [...new Set([...extraPartyIds, ...reservations.flatMap(({ operations }) =>
+    [operations?.sellerHotelId, ...(operations?.providers ?? []).map((provider) => provider.providerId)])].filter(validDocumentId))];
+  const [configs, parties] = await Promise.all([
+    excursionIds.length ? tx.getAll(...excursionIds.map((id) => db.collection('packageOperations').doc(id))) : [],
+    readCounterparties(db, partyIds, tx),
+  ]);
+  const excursions = new Map(configs.filter((doc) => doc.exists).map((doc) => [doc.id, doc.data() as PackageOperations]));
+  return (reservation: BusinessReservation) => {
+    const id = commercialPackageId(reservation);
+    return { parties, excursion: id ? excursions.get(id) : undefined };
+  };
 }
 async function readCounterparties(db: Firestore, ids: string[], tx?: Transaction) {
   const refs = [...new Set(ids.filter(Boolean))].map((id) => db.collection('counterparties').doc(id));

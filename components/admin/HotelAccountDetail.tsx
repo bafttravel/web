@@ -72,7 +72,7 @@ function AccountReservations({ account, section, money, busy, settle, openRecord
   const terms = normalizeCatalogSearch(query).split(' ').filter(Boolean);
   const matches = (...values: Array<string | undefined>) => terms.every((term) => normalizeCatalogSearch(values.join(' ')).includes(term));
   const rows = account.reservations.filter((row) => {
-    const review = row.provisional || row.receiptStatus === 'review';
+    const review = row.provisional || row.receiptStatus === 'review' || row.paymentExcess || row.receiptExcess;
     if (section === 'pending' && !(review || row.receivable > 0 || row.payable > 0)) return false;
     if (filter === 'review' && !review || filter === 'receivable' && !(row.receivable > 0) ||
         filter === 'payable' && !(row.payable > 0)) return false;
@@ -110,6 +110,10 @@ function AccountReservations({ account, section, money, busy, settle, openRecord
       {(row.provisional || row.receiptStatus === 'review') && <div className="finance-detail-review">
         {row.provisional && <p>Comisión por revisar: verificá la comisión aplicada o la moneda de los movimientos.</p>}
         {row.receiptStatus === 'review' && <p>Entrega pendiente de revisión: faltan datos para calcular lo que debe entregar el hotel.</p>}
+      </div>}
+      {(!!row.paymentExcess || !!row.receiptExcess) && <div className="finance-detail-review">
+        {!!row.paymentExcess && <p>Pago excedente por revisar: {money(row.paymentExcess)}.</p>}
+        {!!row.receiptExcess && <p>Entrega excedente por revisar: {money(row.receiptExcess)}.</p>}
       </div>}
       {row.receiptStatus === 'not_collected' && <p className="finance-detail-caption">{hotelReceiptExplanation(row.receiptStatus)}</p>}
       <div className="finance-detail-record-actions">

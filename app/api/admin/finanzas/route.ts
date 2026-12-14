@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { guardAdmin } from '@/lib/vendor-admin';
-import { readOperationsData } from '@/lib/operations/server';
+import { readCommercialCatalogs, readOperationsData } from '@/lib/operations/server';
+import { liveCommercialRates, settlementRateFields } from '@/lib/operations/commercial-rates';
 import { currencySchema } from '@/lib/operations/schemas';
 import { financeEntrySchema } from '@/lib/operations/payment-schemas';
 import { buildBaftravelLiquidation, buildFinancialDashboard, effectiveLedger, filterHotelBalanceObligations, hotelBalanceTotals, hotelMovementLimit, matchesLiquidationFilters, providerPaymentLimit, sortFinanceRecordsByCreation } from '@/lib/operations/finance';
@@ -241,7 +242,7 @@ export async function POST(request: Request) {
   const guard = await guardAdmin(request); if (guard instanceof NextResponse) return guard;
   const parsed = financeEntrySchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: 'Revisá el importe, fecha, concepto y comprobante' }, { status: 400 });
-  const { requestId, ...input } = parsed.data;
+  const { requestId, expectedBalance, ...input } = parsed.data;
   try {
     if (Date.parse(input.occurredAt) > Date.now() + 60000) throw new Error('No se pueden registrar movimientos futuros');
     const user = await guard.auth.verifyIdToken((request.headers.get('authorization') ?? '').slice(7));
@@ -273,44 +274,52 @@ export async function POST(request: Request) {
         if (!['hotel_payment', 'hotel_receipt', 'provider_payment'].includes(o.kind)) throw new Error('Solo se pueden anular pagos de las tareas disponibles');
         if (o.amount !== input.amount || o.currency !== input.currency || o.counterpartyId !== input.counterpartyId || o.reservationId !== input.reservationId || o.method !== input.method) throw new Error('La reversión debe coincidir con el movimiento original');
       } else if (input.reversalOf) throw new Error('Referencia de reversión inválida');
+      let rateFields = {};
+      let pairedRateFields = {};
       if (['hotel_payment', 'hotel_receipt', 'provider_payment', 'offset'].includes(input.kind)) {
         if (!reservation?.exists || !party?.exists) throw new Error('Seleccioná una reserva y un hotel o proveedor válidos');
-        const r = { ...reservation.data(), id: reservation.id } as BusinessReservation;
-        if (currencyCode(r.currency) !== input.currency) throw new Error('La moneda debe coincidir con la reserva');
+        const stored = { ...reservation.data(), id: reservation.id } as BusinessReservation;
+        const pairedStored = paired?.exists ? { ...paired.data(), id: paired.id } as BusinessReservation : undefined;
+        const catalogFor = await readCommercialCatalogs(guard.db, tx, pairedStored ? [stored, pairedStored] : [stored]);
+        if (currencyCode(stored.currency) !== input.currency) throw new Error('La moneda debe coincidir con la reserva');
         const ledger = entries!.docs.map((d) => ({ ...d.data(), id: d.id })) as LedgerEntry[];
+        const r = liveCommercialRates(stored, ledger, catalogFor(stored));
         const f = reservationFinancials(r, payments!.docs.map((d) => ({ ...d.data(), id: d.id, reservationId: r.id })) as PaymentRecord[], ledger);
+        rateFields = settlementRateFields(stored, r, input.kind, [input.counterpartyId]);
+        let limit: number;
         if (input.kind === 'provider_payment') {
           if (party.data()?.kind !== 'provider') throw new Error('Seleccioná un proveedor');
-          const limit = providerPaymentLimit(r, f, effectiveLedger(ledger), input.counterpartyId, input.currency);
-          if (input.amount > limit) throw new Error('El importe supera la deuda con el proveedor');
+          limit = providerPaymentLimit(r, f, effectiveLedger(ledger), input.counterpartyId, input.currency);
         } else if (input.kind === 'hotel_payment' || input.kind === 'hotel_receipt') {
           if (party.data()?.kind !== 'hotel') throw new Error('Seleccioná un hotel');
-          const limit = hotelMovementLimit(r, f, input.kind, input.counterpartyId, input.currency);
-          if (input.amount > limit) throw new Error('El importe supera el saldo pendiente');
+          limit = hotelMovementLimit(r, f, input.kind, input.counterpartyId, input.currency);
         } else {
           if (r.operations?.sellerHotelId !== input.counterpartyId) throw new Error('El hotel no corresponde a esta reserva');
           if (f.hotelPaymentProvisional || f.hotelReceiptReview) throw new Error('Faltan datos para calcular la liquidación del hotel');
           let receivable = f.hotelReceivable;
           if (pairedRef) {
-            if (!paired?.exists) throw new Error('La reserva a compensar no existe');
-            const p = { ...paired.data(), id: paired.id } as BusinessReservation;
+            if (!pairedStored) throw new Error('La reserva a compensar no existe');
+            const pairedLedger = pairedEntries!.docs.map((d) => ({ ...d.data(), id: d.id })) as LedgerEntry[];
+            const p = liveCommercialRates(pairedStored, pairedLedger, catalogFor(pairedStored));
             if (p.operations?.sellerHotelId !== input.counterpartyId || currencyCode(p.currency) !== input.currency) throw new Error('Solo se pueden compensar deudas del mismo hotel y moneda');
-             const pairedFinance = reservationFinancials(p, pairedPayments!.docs.map((d) => ({ ...d.data(), id: d.id, reservationId: p.id })) as PaymentRecord[], pairedEntries!.docs.map((d) => ({ ...d.data(), id: d.id })) as LedgerEntry[]);
-             if (pairedFinance.hotelPaymentProvisional || pairedFinance.hotelReceiptReview) throw new Error('La otra reserva tiene datos financieros incompletos');
-             receivable = pairedFinance.hotelReceivable;
+            const pairedFinance = reservationFinancials(p, pairedPayments!.docs.map((d) => ({ ...d.data(), id: d.id, reservationId: p.id })) as PaymentRecord[], pairedLedger);
+            if (pairedFinance.hotelPaymentProvisional || pairedFinance.hotelReceiptReview) throw new Error('La otra reserva tiene datos financieros incompletos');
+            receivable = pairedFinance.hotelReceivable;
+            pairedRateFields = settlementRateFields(pairedStored, p, input.kind, [input.counterpartyId]);
           }
-           const limit = Math.min(f.hotelPayable, receivable);
-          if (input.amount > limit) throw new Error('El importe supera el saldo pendiente');
+          limit = Math.min(f.hotelPayable, receivable);
         }
+        if (expectedBalance !== undefined && limit !== expectedBalance) throw new Error('El saldo cambió. Actualizá la lista y volvé a abrir el movimiento.');
+        if (input.amount > limit) throw new Error('El importe supera el saldo pendiente');
       }
       if (input.kind === 'offset' && input.method !== 'credit_balance') throw new Error('Las compensaciones usan saldo a favor');
       if (input.kind !== 'offset' && input.method === 'credit_balance') throw new Error('Un saldo a favor no es un movimiento de dinero');
       tx.create(entryRef, { ...input, ...(pairedRef ? { offsetSide: 'payable' } : {}), recordedBy: user.email ?? user.uid, createdAt: FieldValue.serverTimestamp() });
       if (pairedRef) {
         tx.create(guard.db.collection('operationsLedger').doc(`${requestId}_receive`), { ...input, reservationId: input.pairedReservationId, pairedReservationId: input.reservationId, offsetSide: 'receivable', recordedBy: user.email ?? user.uid, createdAt: FieldValue.serverTimestamp() });
-        tx.update(pairedRef, { financeVersion: FieldValue.increment(1) });
+        tx.update(pairedRef, { ...pairedRateFields, financeVersion: FieldValue.increment(1) });
       }
-      if (reservationRef) tx.update(reservationRef, { financeVersion: FieldValue.increment(1) });
+      if (reservationRef) tx.update(reservationRef, { ...rateFields, financeVersion: FieldValue.increment(1) });
       appendAuditEvent(guard.db, tx, auditActor(request, guard.user), {
         module: 'payments', action: input.kind === 'reversal' ? 'reversal' : 'payment',
         recordId: requestId, label: reservation?.data()?.reservationCode || input.reservationId || requestId, after: input,

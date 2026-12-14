@@ -37,9 +37,11 @@ export function ageBand(age: number | null): string {
 }
 export function ruleAmount(rule: CommissionRule | null | undefined, base: number, people: number, currency: string): number | null {
   const code = currencyCode(currency);
-  if (!code || !rule || !['percent', 'per_person', 'per_booking'].includes(rule.type) || !Number.isFinite(rule.value)) return null;
+  if (!code || !rule || !['percent', 'per_person', 'per_booking'].includes(rule.type) || !Number.isFinite(rule.value) ||
+    rule.value < 0 || (rule.type === 'percent' && rule.value > 100)) return null;
   if (rule.type !== 'percent' && currencyCode(rule.currency) !== code) return null;
-  return Math.round(rule.type === 'percent' ? base * rule.value / 100 : rule.value * 100 * (rule.type === 'per_person' ? people : 1));
+  const amount = Math.round(rule.type === 'percent' ? base * rule.value / 100 : rule.value * 100 * (rule.type === 'per_person' ? people : 1));
+  return Number.isSafeInteger(amount) && amount >= 0 ? amount : null;
 }
 export function isCashPayment(p: PaymentRecord): boolean {
   const statusOk = p.movementType === 'refund' ? ['paid', 'approved', 'completed', 'refunded', 'recorded', ''].includes(p.status) : ['paid', 'approved', 'completed', 'succeeded', 'accredited', 'manual_confirmed'].includes(p.status);
@@ -166,26 +168,33 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const collectedByHotel = Math.max(0, matched.filter((p) => collectorForPayment(r.operations?.sellerHotelId, p.method) === 'hotel').reduce((s, p) => s + signedPayment(p), 0));
   const entries = ledger.filter((e) => e.reservationId === r.id && !!currency && currencyCode(e.currency) === currency);
   const activeEntries = entries.filter((e) => e.kind !== 'reversal' && !entries.some((x) => x.reversalOf === e.id));
+  const hotelEntries = activeEntries.filter((e) => e.counterpartyId === r.operations?.sellerHotelId);
   const allocatedExpenses = activeEntries.filter((e) => e.kind === 'expense').reduce((s, e) => s + e.amount, 0);
-  const hotelPaidInMoney = activeEntries.filter((e) => e.kind === 'hotel_payment').reduce((s, e) => s + e.amount, 0);
-  const hotelReceivedInMoney = activeEntries.filter((e) => e.kind === 'hotel_receipt').reduce((s, e) => s + e.amount, 0);
-  const offsets = activeEntries.filter((e) => e.kind === 'offset');
+  const hotelPaidInMoney = hotelEntries.filter((e) => e.kind === 'hotel_payment').reduce((s, e) => s + e.amount, 0);
+  const hotelReceivedInMoney = hotelEntries.filter((e) => e.kind === 'hotel_receipt').reduce((s, e) => s + e.amount, 0);
+  const offsets = hotelEntries.filter((e) => e.kind === 'offset');
   const hotelPayableOffset = offsets.filter((e) => e.offsetSide !== 'receivable').reduce((s, e) => s + e.amount, 0);
   const hotelReceivableOffset = offsets.filter((e) => e.offsetSide !== 'payable').reduce((s, e) => s + e.amount, 0);
   const hotelPaid = hotelPaidInMoney + hotelPayableOffset;
   const hotelReceived = hotelReceivedInMoney + hotelReceivableOffset;
   const hotelCommissionRetained = Math.min(collectedByHotel, cashCommission, Math.max(0, hotelCommission - hotelPaid));
   const unknownHotelPayments = payments.some((p) => p.reservationId === r.id && activePayment(p) && (!p.movementType || p.movementType === 'payment' || p.movementType === 'refund') && collectorForPayment(r.operations?.sellerHotelId, p.method) === 'hotel' && !currencyCode(p.currency));
-  const unknownHotelPaymentsLedger = ledger.some((e) => e.reservationId === r.id && !currencyCode(e.currency) && (e.kind === 'hotel_payment' || e.kind === 'offset' && e.offsetSide !== 'receivable'));
-  const unknownHotelReceiptsLedger = ledger.some((e) => e.reservationId === r.id && !currencyCode(e.currency) && (e.kind === 'hotel_receipt' || e.kind === 'offset' && e.offsetSide !== 'payable'));
+  const invalidHotelEntry = (e: LedgerEntry) => e.reservationId === r.id &&
+    (currencyCode(e.currency) !== currency || e.counterpartyId !== r.operations?.sellerHotelId) &&
+    !ledger.some((reversal) => reversal.kind === 'reversal' && reversal.reversalOf === e.id);
+  const unknownHotelPaymentsLedger = ledger.some((e) => (e.kind === 'hotel_payment' || e.kind === 'offset' && e.offsetSide !== 'receivable') && invalidHotelEntry(e));
+  const unknownHotelReceiptsLedger = ledger.some((e) => (e.kind === 'hotel_receipt' || e.kind === 'offset' && e.offsetSide !== 'payable') && invalidHotelEntry(e));
   const hotelPaymentProvisional = !commissionComplete || unknownHotelPaymentsLedger;
   const hotelReceiptReview = !commissionComplete || collectedByHotel > 0 && !cashCommissionComplete || unknownHotelPayments || unknownHotelPaymentsLedger || unknownHotelReceiptsLedger;
   return {
     gross: cancelled ? 0 : gross, base, netPaid, refunds, hotelCommission, vendorCommission, providerCost, providers, allocatedExpenses,
-    margin: !!currency && !unknownPayments && !unknownEntries && !cancelled && !providerCostIssue && commissionComplete && vendorComplete && (!r.operations?.sellerHotelId || netPaid >= gross) ? gross - hotelCommission - vendorCommission - providerCost - allocatedExpenses : null,
+    margin: !!currency && !unknownPayments && !unknownEntries && !cancelled && !providerCostIssue && commissionComplete && vendorComplete &&
+      (!r.operations?.sellerHotelId || netPaid >= gross && classified === netPaid) ? gross - hotelCommission - vendorCommission - providerCost - allocatedExpenses : null,
     providerCostIssue, commissionComplete, vendorComplete, moneyComplete: !!currency && !unknownPayments && !unknownEntries,
     hotelPayable: Math.max(0, hotelCommission - hotelPaid - hotelCommissionRetained),
     hotelReceivable: Math.max(0, collectedByHotel - hotelCommissionRetained - hotelReceived),
+    hotelPaymentExcess: Math.max(0, hotelPaid + hotelCommissionRetained - hotelCommission),
+    hotelReceiptExcess: Math.max(0, hotelReceived + hotelCommissionRetained - collectedByHotel),
     hotelPaidInMoney, hotelReceivedInMoney, hotelPayableOffset, hotelReceivableOffset,
     collectedByHotel, hotelCommissionRetained, cashCommission,
     hotelCashCommission: reportedCashCommission, hotelDepositCommission: depositCommission, hotelCardCommission: cardCommission,

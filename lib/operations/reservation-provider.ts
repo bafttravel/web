@@ -9,7 +9,8 @@ export function sameProviderRule(saved: CommissionRule | undefined, proposed: Co
   return saved?.type === proposed.type && saved.value === proposed.value && saved.currency === proposed.currency;
 }
 
-export function providerRuleLabel(rule: Pick<CommissionRule, 'type' | 'value'> & { currency: string }) {
+export function providerRuleLabel(rule: (Pick<CommissionRule, 'type' | 'value'> & { currency: string }) | null | undefined) {
+  if (!rule || !Number.isFinite(rule.value) || !['percent', 'per_person', 'per_booking'].includes(rule.type)) return 'Sin tarifa válida';
   const value = rule.value.toLocaleString('es-AR', { maximumFractionDigits: 4 });
   if (rule.type === 'percent') return `${value}%`;
   return `${value} ${rule.currency} ${rule.type === 'per_person' ? 'por pasajero' : 'por reserva'}`;
@@ -18,7 +19,7 @@ export function providerRuleLabel(rule: Pick<CommissionRule, 'type' | 'value'> &
 export function providerRatesRevision(operations: ReservationOperations | undefined) {
   return JSON.stringify([
     operations?.costsComplete === true,
-    ...(operations?.providers ?? []).map(({ providerId, rule, zeroCostConfirmed }) =>
-      [providerId, rule?.type, rule?.value, rule?.currency, zeroCostConfirmed === true]),
+    ...(operations?.providers ?? []).map(({ providerId, rule, zeroCostConfirmed, rateSource }) =>
+      [providerId, rule?.type, rule?.value, rule?.currency, zeroCostConfirmed === true, rateSource ?? null]),
   ]);
 }
