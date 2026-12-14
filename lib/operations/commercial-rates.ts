@@ -44,7 +44,7 @@ function currentProviderRate(provider: Provider, catalog: CommercialCatalog): Pr
 export function liveCommercialRates<T extends BusinessReservation>(reservation: T, ledger: LedgerEntry[], catalog: CommercialCatalog): T {
   const operations = reservation.operations;
   if (!operations) return reservation;
-  const hotelLocked = ledger.some(isHotelSettlement);
+  const hotelLocked = ledger.some((entry) => isHotelSettlement(entry) && entry.counterpartyId === operations.sellerHotelId);
   const providersLocked = new Set(ledger.filter((entry) => entry.kind === 'provider_payment').map((entry) => entry.counterpartyId));
   const parts = operations.hotelCommissionParts;
   const rates = operations.sellerHotelId && (!parts?.length || operations.hotelCommissionPartsSource === 'catalog') && !hotelLocked
@@ -68,7 +68,7 @@ function withCurrentHotelParts(parts: ReservationOperations['hotelCommissionPart
 export function commercialRateOrigins(reservation: BusinessReservation, ledger: LedgerEntry[], catalog: CommercialCatalog) {
   const operations = reservation.operations;
   const seller = operations?.sellerHotelId;
-  const hotel = !seller ? undefined : ledger.some(isHotelSettlement) ? 'Condición guardada para la liquidación'
+  const hotel = !seller ? undefined : ledger.some((entry) => isHotelSettlement(entry) && entry.counterpartyId === seller) ? 'Condición guardada para la liquidación'
     : operations.hotelCommissionParts?.length && operations.hotelCommissionPartsSource !== 'catalog' ? 'Condición particular de la reserva'
       : currentHotelRates(seller, catalog) ? 'Catálogo vigente: condición de la excursión o del hotel, según el medio'
         : 'Condición guardada; no se encontró una vigente';

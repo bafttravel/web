@@ -196,6 +196,66 @@ test('la cuenta superadministradora entra a Administración después de verifica
     await expect(dialog.getByText('Recálculo aplicado.', { exact: false })).toBeVisible();
     expect(applied).toBe(true);
   });
+
+  await test.step('Ventas permite corregir BAFT por un hotel sin perder la seña', async () => {
+    const initial = {
+      version: 1, serviceExecuted: false, channel: 'front', sellerHotelId: '', sellerHotelName: '', commissionMethod: '',
+      pickupType: 'other', pickupHotelId: '', pickupHotelName: '', pickupAddress: '', pickupTime: '',
+      commissions: null, providers: [], costsComplete: false, notes: '', diet: '', automaticEmails: true,
+    };
+    let operations = initial;
+    const reservation = { id: 'seller-fixture', reservationCode: 'BAFT-17', packageId: 'excursion', packageTitle: 'Glaciares',
+      date: '2026-11-05', currency: 'ars', amountTotal: 100000, people: 1, customerName: 'Pasajero de prueba', status: 'reserved', createdByAdmin: true };
+    let writes = 0;
+    await page.route('**/api/admin/reservas/seller-fixture?payments=1', (route) => route.fulfill({ json: {
+      reservation: { ...reservation, operations }, serviceDueAt: null, statusLink: null,
+      payments: [{ id: 'deposit', amount: 40000, currency: 'ars', method: 'cash', movementType: 'payment', status: 'paid',
+        collectedBy: 'baft', collectorConfirmed: true, createdAt: '2026-10-19T13:00:00Z' }],
+    } }));
+    await page.route('**/api/admin/counterparties', (route) => route.fulfill({ json: {
+      counterparties: [{ kind: 'hotel', active: true, id: 'hotel-sur', name: 'Hotel Sur', address: 'Av. Lago' }],
+    } }));
+    await page.route('**/api/admin/reservation-operations?*', (route) => route.fulfill({ json: { providers: [], sellerHotelIds: ['hotel-sur'] } }));
+    await page.route('**/api/admin/reservation-operations', (route) => {
+      const body = route.request().postDataJSON();
+      expect(body.operations).toMatchObject({ sellerHotelId: 'hotel-sur', commissionMethod: 'cash' });
+      const { expected, collectors } = body.sellerCorrection;
+      const paidHotel = collectors[0]?.collector === 'hotel';
+      if (expected) {
+        expect(expected).toBe('b'.repeat(64));
+        expect(collectors).toEqual([{ id: 'deposit', collector: 'baft' }]);
+        writes++;
+        operations = { ...initial, sellerHotelId: 'hotel-sur', sellerHotelName: 'Hotel Sur', commissionMethod: 'cash' };
+        return route.fulfill({ json: { operations } });
+      }
+      return route.fulfill({ json: { preview: {
+        expected: 'b'.repeat(64), from: 'BAFT', to: 'Hotel Sur', hasHotel: true, currency: 'ARS', issue: null,
+        payments: [{ id: 'deposit', amount: 40000, currency: 'ARS', date: '2026-10-19', before: 'baft', collector: paidHotel ? 'hotel' : 'baft' }],
+        after: { commission: 10000, payable: paidHotel ? 0 : 10000, receivable: paidHotel ? 30000 : 0 },
+      } } });
+    });
+    await page.goto('/admin/ventas/seller-fixture');
+    await page.getByRole('button', { name: 'Editar operación', exact: true }).click();
+    await page.getByRole('button', { name: 'Hotel', exact: true }).click();
+    const seller = page.getByRole('combobox', { name: 'Hotel que realizó la venta' });
+    await seller.click();
+    await page.getByRole('option', { name: /Hotel Sur/ }).click();
+    await expect(page.getByLabel('Medio de pago de la reserva')).toHaveValue('cash');
+    await page.getByRole('button', { name: 'Guardar cambios', exact: true }).click();
+    const correction = page.getByRole('dialog', { name: 'Cambiar quién realizó la venta' });
+    const collector = correction.getByLabel('¿Quién cobró?');
+    await expect(collector).toHaveValue('baft');
+    await collector.selectOption('hotel');
+    await expect(correction.getByText('300 ARS', { exact: true })).toBeVisible();
+    await collector.selectOption('baft');
+    await expect(correction.getByText('Hotel debe a BAFT', { exact: true }).locator('..')).toContainText('0 ARS');
+    expect(writes).toBe(0);
+    await correction.getByRole('button', { name: 'Confirmar cambio' }).click();
+    await expect(correction).toHaveCount(0);
+    await expect(page.getByText('Venta realizada por:').getByText('Hotel Sur')).toBeVisible();
+    await expect(page.getByText(/Recibió BAFT/)).toBeVisible();
+    expect(writes).toBe(1);
+  });
 });
 
 for (const admin of [false, true]) {

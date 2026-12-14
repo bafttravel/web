@@ -44,6 +44,7 @@ export function ruleAmount(rule: CommissionRule | null | undefined, base: number
   return Number.isSafeInteger(amount) && amount >= 0 ? amount : null;
 }
 export function isCashPayment(p: PaymentRecord): boolean {
+  if (p.correctedBy) return false;
   const statusOk = p.movementType === 'refund' ? ['paid', 'approved', 'completed', 'refunded', 'recorded', ''].includes(p.status) : ['paid', 'approved', 'completed', 'succeeded', 'accredited', 'manual_confirmed'].includes(p.status);
   return statusOk && (!p.movementType || p.movementType === 'payment' || p.movementType === 'refund');
 }
@@ -59,6 +60,16 @@ export function commissionPaymentMethod(method: string): CommissionPaymentMethod
 }
 export function collectorForPayment(sellerHotelId: string | undefined, method: string): 'baft' | 'hotel' {
   return sellerHotelId && commissionPaymentMethod(method) === 'cash' ? 'hotel' : 'baft';
+}
+type PaymentCollectorRecord = Pick<PaymentRecord, 'method' | 'collectedBy' | 'collectorConfirmed'>;
+export function recordedPaymentCollector(sellerHotelId: string | undefined, payment: PaymentCollectorRecord) {
+  // Older records stored a derived collector that can disagree with the historically applied settlement.
+  return payment.collectorConfirmed === true && (payment.collectedBy === 'baft' || payment.collectedBy === 'hotel')
+    ? payment.collectedBy : collectorForPayment(sellerHotelId, payment.method);
+}
+export function correctedPaymentCollector(sellerHotelId: string | undefined, original: PaymentCollectorRecord, method: string) {
+  return commissionPaymentMethod(original.method) === commissionPaymentMethod(method)
+    ? recordedPaymentCollector(sellerHotelId, original) : collectorForPayment(sellerHotelId, method);
 }
 export function commissionRuleForMethod(rules: HotelCommissions, method: CommissionPaymentMethod): CommissionRule | undefined {
   if (method === 'cash') return rules.cash;
@@ -165,7 +176,7 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const providerCost = cancelled && !serviceExecuted ? 0 : providers.reduce((s, p) => s + (p.amount ?? 0), 0);
   const vendorComplete = !r.referredBy || (!!currency && currencyCode(r.referredBy.commissionCurrency) === currency && Number.isSafeInteger(r.referredBy.commissionAmount) && r.referredBy.commissionAmount >= 0);
   const vendorCommission = cancelled ? 0 : vendorComplete ? (r.referredBy?.commissionAmount ?? 0) : 0;
-  const collectedByHotel = Math.max(0, matched.filter((p) => collectorForPayment(r.operations?.sellerHotelId, p.method) === 'hotel').reduce((s, p) => s + signedPayment(p), 0));
+  const collectedByHotel = Math.max(0, matched.filter((p) => recordedPaymentCollector(r.operations?.sellerHotelId, p) === 'hotel').reduce((s, p) => s + signedPayment(p), 0));
   const entries = ledger.filter((e) => e.reservationId === r.id && !!currency && currencyCode(e.currency) === currency);
   const activeEntries = entries.filter((e) => e.kind !== 'reversal' && !entries.some((x) => x.reversalOf === e.id));
   const hotelEntries = activeEntries.filter((e) => e.counterpartyId === r.operations?.sellerHotelId);
@@ -178,7 +189,7 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const hotelPaid = hotelPaidInMoney + hotelPayableOffset;
   const hotelReceived = hotelReceivedInMoney + hotelReceivableOffset;
   const hotelCommissionRetained = Math.min(collectedByHotel, cashCommission, Math.max(0, hotelCommission - hotelPaid));
-  const unknownHotelPayments = payments.some((p) => p.reservationId === r.id && activePayment(p) && (!p.movementType || p.movementType === 'payment' || p.movementType === 'refund') && collectorForPayment(r.operations?.sellerHotelId, p.method) === 'hotel' && !currencyCode(p.currency));
+  const unknownHotelPayments = payments.some((p) => p.reservationId === r.id && activePayment(p) && (!p.movementType || p.movementType === 'payment' || p.movementType === 'refund') && recordedPaymentCollector(r.operations?.sellerHotelId, p) === 'hotel' && !currencyCode(p.currency));
   const invalidHotelEntry = (e: LedgerEntry) => e.reservationId === r.id &&
     (currencyCode(e.currency) !== currency || e.counterpartyId !== r.operations?.sellerHotelId) &&
     !ledger.some((reversal) => reversal.kind === 'reversal' && reversal.reversalOf === e.id);

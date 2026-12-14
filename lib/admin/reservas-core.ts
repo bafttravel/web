@@ -5,7 +5,7 @@ import { EMPTY_RESERVATION_OPERATIONS, type PackageOperations } from '@/lib/oper
 import { adminDb } from '@/lib/firebaseAdmin';
 import { FieldValue as AdminFieldValue, Timestamp as AdminTimestamp } from 'firebase-admin/firestore';
 import { prepareReservationOperations } from '@/lib/operations/lifecycle';
-import { collectorForPayment, signedPayment } from '@/lib/operations/calculations';
+import { collectorForPayment, commissionPaymentMethod, correctedPaymentCollector, recordedPaymentCollector, signedPayment } from '@/lib/operations/calculations';
 import type { PaymentRecord } from '@/lib/operations/types';
 import { z } from 'zod';
 import { getReservaById } from '@/lib/reservas';
@@ -84,6 +84,7 @@ const paymentMovementSchema = z.object({
   amount: z.number().int().positive(),
   currency: z.string().min(3).max(10).optional(),
   method: z.string().min(2).max(30),
+  collectedBy: z.enum(['baft', 'hotel']).optional(),
   reference: z.string().max(80).optional(),
   message: z.string().trim().max(160).default(''),
   occurredAt: z.string().datetime().optional(),
@@ -111,6 +112,7 @@ const correctionMovementSchema = z.object({
   movementType: z.enum(['payment', 'extra', 'discount', 'refund', 'adjustment']),
   amount: z.number().int().positive(),
   method: z.string().min(2).max(30),
+  collectedBy: z.enum(['baft', 'hotel']).optional(),
   reference: z.string().max(80).optional(),
   message: z.string().trim().max(160).default(''),
   reason: z.string().trim().min(3).max(160),
@@ -1113,15 +1115,18 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         const prior = movement.movementType === 'refund' ? await tx.get(ref.collection('payments')) : null;
         if (!current.exists) throw new Error('La reserva no existe');
         if (occurredAt.getTime() > Date.now() + 60000) throw new Error('No se puede registrar un movimiento futuro');
+        const sellerHotelId = String(current.data()?.operations?.sellerHotelId ?? '');
+        if (movement.collectedBy && !(sellerHotelId && movement.movementType === 'refund' && commissionPaymentMethod(movementData.method) === 'cash')) {
+          throw new Error('Solo podés elegir quién devuelve el dinero para reintegros en efectivo de una venta de hotel.');
+        }
         const collector = ['payment', 'refund'].includes(movement.movementType)
-          ? collectorForPayment(String(current.data()?.operations?.sellerHotelId ?? ''), movementData.method)
+          ? movement.collectedBy ?? collectorForPayment(sellerHotelId, movementData.method)
           : undefined;
         if (prior) {
-          const sellerHotelId = String(current.data()?.operations?.sellerHotelId ?? '');
-          const collectorPaid = prior.docs.map((d) => d.data() as PaymentRecord).filter((p) => collectorForPayment(sellerHotelId, p.method) === collector && String(p.currency ?? movementCurrency).toLowerCase() === movementCurrency).reduce((sum, p) => sum + signedPayment(p), 0);
+          const collectorPaid = prior.docs.map((d) => d.data() as PaymentRecord).filter((p) => recordedPaymentCollector(sellerHotelId, p) === collector && String(p.currency ?? movementCurrency).toLowerCase() === movementCurrency).reduce((sum, p) => sum + signedPayment(p), 0);
           if (movement.amount > collectorPaid) throw new Error(collector === 'hotel' ? 'El reintegro supera lo que recibió el hotel' : 'La devolución supera lo cobrado por BAFT');
         }
-        const payment = { ...movementData, ...(collector ? { collectedBy: collector } : {}) };
+        const payment = { ...movementData, ...(collector ? { collectedBy: collector, collectorConfirmed: true } : {}) };
         tx.create(ref.collection('payments').doc(paymentId), payment);
         tx.update(ref, {
           financeVersion: (Number(current.get('financeVersion')) || 0) + 1,
@@ -1176,14 +1181,18 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         }
         const reservationData = reservationSnap.data() ?? {};
         const sellerHotelId = String(reservationData.operations?.sellerHotelId ?? '');
+        if (correction.collectedBy && !(sellerHotelId && correction.movementType === 'refund' && commissionPaymentMethod(method) === 'cash')) {
+          throw new Error('Solo podés elegir quién devuelve el dinero para reintegros en efectivo de una venta de hotel.');
+        }
         const collector = ['payment', 'refund'].includes(correction.movementType)
-          ? collectorForPayment(sellerHotelId, method)
+          ? correction.collectedBy ?? (['payment', 'refund'].includes(String(original.movementType ?? 'payment'))
+            ? correctedPaymentCollector(sellerHotelId, original as PaymentRecord, method) : collectorForPayment(sellerHotelId, method))
           : undefined;
         if (correction.movementType === 'refund') {
           const alreadyCollected = paymentSnap.docs
             .filter((entry) => entry.id !== originalSnap.id && String(entry.data().status ?? '').toLowerCase() !== 'voided')
             .map((entry) => entry.data() as PaymentRecord)
-            .filter((entry) => collectorForPayment(sellerHotelId, entry.method) === collector && String(entry.currency ?? currency).toLowerCase() === currency)
+            .filter((entry) => recordedPaymentCollector(sellerHotelId, entry) === collector && String(entry.currency ?? currency).toLowerCase() === currency)
             .reduce((sum, entry) => sum + signedPayment(entry), 0);
           if (correction.amount > alreadyCollected) {
             throw new Error(collector === 'hotel' ? 'El reintegro supera lo que recibió el hotel.' : 'La devolución supera lo cobrado por BAFT.');
@@ -1213,7 +1222,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
           correctionReason: correction.reason,
           ...(original.includedInTotal === true ? { includedInTotal: true } : {}),
           ...(original.extraId ? { extraId: original.extraId } : {}),
-          ...(collector ? { collectedBy: collector } : {}),
+           ...(collector ? { collectedBy: collector, collectorConfirmed: true } : {}),
         };
         tx.update(originalRef, {
           status: 'voided',

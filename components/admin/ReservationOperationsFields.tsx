@@ -10,12 +10,13 @@ import { salesChannels, salesChannelLabel } from '@/lib/admin/sales-channels';
 import type { ReservationCatalogState } from './ReservationProviderField';
 import { useReservationHotels } from './useReservationHotels';
 
-export default function ReservationOperationsFields({ value, onChange, catalog, existing, getToken }: {
+export default function ReservationOperationsFields({ value, onChange, catalog, existing, getToken, suggestedCommissionMethod = '' }: {
   value: ReservationOperationsInput;
   onChange: (value: ReservationOperationsInput) => void;
   catalog: ReservationCatalogState;
   existing?: ReservationOperations;
   getToken?: () => Promise<string>;
+  suggestedCommissionMethod?: ReservationOperationsInput['commissionMethod'];
 }) {
   const { hotels, error, retry } = useReservationHotels(undefined, getToken);
   const [choosingHotel, setChoosingHotel] = useState(false);
@@ -42,7 +43,9 @@ export default function ReservationOperationsFields({ value, onChange, catalog, 
         {sellingHotel && <div className="space-y-1 text-sm">
           <label>Hotel<AdminCatalogSelect label="Hotel que realizó la venta" required value={value.sellerHotelId}
             valueLabel={sellerName || value.sellerHotelId} disabled={!ready || !sellers.length}
-            options={hotelOptions(sellers)} onValueChange={(sellerHotelId) => onChange({ ...value, sellerHotelId })} /></label>
+            options={hotelOptions(sellers)} onValueChange={(sellerHotelId) => onChange({ ...value, sellerHotelId,
+              commissionMethod: value.commissionMethod || suggestedCommissionMethod,
+            })} /></label>
           {catalog.status === 'error' && <p role="alert">No se pudo cargar la lista de la excursión.{' '}
             <button type="button" className="underline" onClick={catalog.retry}>Reintentar</button></p>}
           {(catalog.status === 'loading' || (!hotels && !error)) && <p role="status">Cargando hoteles de la excursión…</p>}

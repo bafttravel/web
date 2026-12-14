@@ -1,6 +1,6 @@
 import { resolveAdminMovementDate } from '../admin/dates.ts';
 import { computeVentaFinance, normalizeFinanceMovementType } from '../sales/finance.ts';
-import { collectorForPayment, commissionRuleForMethod, reservationFinancials, signedPayment } from './calculations.ts';
+import { commissionRuleForMethod, correctedPaymentCollector, recordedPaymentCollector, reservationFinancials, signedPayment } from './calculations.ts';
 import { currencyCode } from './currency.ts';
 import { canCorrectLedgerMovement, canCorrectPassengerMovement, type FinanceDetailPayment, type FinanceDetailReservation } from './finance-detail.ts';
 import { effectiveLedger, hotelMovementLimit, providerPaymentsTotal } from './finance.ts';
@@ -79,13 +79,13 @@ export function planFinancialCorrection(records: FinancialRecords, input: Financ
         status: original.status, currency: original.currency, movementType: type, method: monetary ? method : original.method,
         occurredAt: date.date, createdAt: now, message: edit.note, reference: edit.reference || null,
         receiptUrl: edit.receiptUrl, correctsPaymentId: original.id, correctionReason: reason,
-        ...(monetary ? { collectedBy: collectorForPayment(seller, method) } : {}),
+        ...(monetary ? { collectedBy: correctedPaymentCollector(seller, original, method), collectorConfirmed: true } : {}),
       }));
       next.payments = [...payments.filter(({ id }) => id !== original.id), ...paymentParts];
       if (monetary) {
         for (const collector of ['hotel', 'baft'] as const) {
           const received = (rows: FinanceDetailPayment[]) => rows.filter((payment) => !payment.correctedBy &&
-            currencyCode(payment.currency) === currency && collectorForPayment(seller, payment.method) === collector)
+            currencyCode(payment.currency) === currency && recordedPaymentCollector(seller, payment) === collector)
             .reduce((sum, payment) => sum + signedPayment(payment), 0);
           if (received(next.payments) < Math.min(0, received(payments))) {
             throw new Error('La corrección dejaría reintegros por encima de lo que recibió el hotel o BAFT.');

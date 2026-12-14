@@ -8,9 +8,10 @@ import { attachReservationFile } from '@/lib/reservas/attachment-client';
 import { MAX_MULTIPART_FILE_BYTES } from '@/lib/utils/imageValidation';
 import { adminCreationTime, adminDateLabel, adminDateTimeLabel, argentinaDateKey, resolveAdminMovementDate } from '@/lib/admin/dates';
 import ReservationOperationsPanel from '@/components/admin/ReservationOperationsPanel';
+import SellerCorrectionDialog from '@/components/admin/SellerCorrectionDialog';
 import ReservationCommunicationPanel from '@/components/admin/ReservationCommunicationPanel';
 import ReservationSaleHeader from '@/components/admin/ReservationSaleHeader';
-import { collectorForPayment } from '@/lib/operations/calculations';
+import { collectorForPayment, commissionPaymentMethod, recordedPaymentCollector } from '@/lib/operations/calculations';
 import AddonDisclosureButton from '@/components/admin/AddonDisclosureButton';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -73,11 +74,12 @@ import { EMPTY_RESERVATION_OPERATIONS, type ReservationOperationsInput } from '@
 import type { ReservationOperationDraft } from '@/lib/operations/reservation-provider';
 import { reservationProviderRateSchema } from '@/lib/operations/schemas';
 import { operationsFetch } from '@/lib/operations/client';
+import type { SellerCorrectionConfirmation, SellerCorrectionRequest } from '@/lib/operations/seller-correction';
 
 /* ---------------------------------- types --------------------------------- */
 
 type PaymentMovementType = 'payment' | 'extra' | 'discount' | 'refund' | 'adjustment';
-type PaymentFormState = { movementType: PaymentMovementType; amount: string; method: string; reference: string; message: string; occurredAt: string };
+type PaymentFormState = { movementType: PaymentMovementType; amount: string; method: string; reference: string; message: string; occurredAt: string; collectedBy?: 'baft' | 'hotel' };
 type CustomerEditDraft = {
   customerName: string; customerEmail: string; customerPhone: string; customerCountry: string;
   customerDocument: string; customerBirthDate: string; customerComments: string;
@@ -230,6 +232,7 @@ export default function ReservaDetailPage() {
   const [paymentsLoading, setPaymentsLoading] = useState(false);
   const [otherPurchases, setOtherPurchases] = useState<Reservation[]>([]);
   const [operationDraft, setOperationDraft] = useState<ReservationOperationDraft>({ ...EMPTY_RESERVATION_OPERATIONS });
+  const [sellerReview, setSellerReview] = useState<SellerCorrectionRequest | null>(null);
   const [savingChanges, setSavingChanges] = useState(false);
   const [vendorId, setVendorId] = useState('');
   const [referralReady, setReferralReady] = useState(false);
@@ -467,6 +470,7 @@ export default function ReservaDetailPage() {
   const savedOperations = operationDraftFrom(reserva);
   const { providerRate, providerId, ...operationFields } = operationDraft;
   const operationFieldsDirty = JSON.stringify({ ...operationFields, serviceExecuted: savedOperations.serviceExecuted }) !== JSON.stringify(savedOperations);
+  const sellerChanged = operationFields.sellerHotelId !== savedOperations.sellerHotelId;
   const operationDirty = operationFieldsDirty || !!providerId || !!providerRate;
   const referralCodeDraft = manualCode.trim() || pickedCode.trim();
   const referralDirty = referralReady && (vendorId !== String(reserva.referredBy?.vendorId ?? '') || referralCodeDraft !== String(reserva.referredBy?.code ?? ''));
@@ -502,7 +506,9 @@ export default function ReservaDetailPage() {
     return result;
   };
 
-  const saveAllChanges = async () => {
+  const cashRefundWithHotel = form.movementType === 'refund' && commissionPaymentMethod(form.method) === 'cash' && !!operationFields.sellerHotelId;
+
+  const saveAllChanges = async (sellerCorrection?: SellerCorrectionConfirmation) => {
     if (savingChanges || !hasUnsavedChanges) return;
     const token = await authed();
     if (!token) return;
@@ -541,16 +547,23 @@ export default function ReservaDetailPage() {
       if ('error' in movementDate) { toast.error(movementDate.error); return; }
       if (editingMovementId && correctionReason.trim().length < 3) { toast.error('Indicá el motivo de la corrección (al menos 3 caracteres)'); return; }
     }
+    if (sellerChanged && !sellerCorrection) {
+      setSellerReview({ reservationId: reserva.id, operations: operationFields, providerId, providerRate });
+      return;
+    }
 
     setSavingChanges(true);
+    let operationSaved = false;
     try {
       if (operationDirty) {
         const result = await operationsFetch<{ operations: NonNullable<Reservation['operations']> }>('/api/admin/reservation-operations', {
           method: 'PATCH',
-          body: JSON.stringify({ reservationId: reserva.id, operations: operationFieldsDirty ? operationFields : undefined, providerId, providerRate }),
+          body: JSON.stringify({ reservationId: reserva.id, operations: operationFieldsDirty ? operationFields : undefined, providerId, providerRate, sellerCorrection }),
         });
         setReserva((current) => current ? { ...current, operations: result.operations } : current);
         setOperationDraft(operationDraftFrom({ ...reserva, operations: result.operations }));
+        setSellerReview(null);
+        operationSaved = true;
         await load(false, false, true);
       }
 
@@ -594,6 +607,7 @@ export default function ReservaDetailPage() {
         const movement = {
           movementType: form.movementType, amount: moneyToCents(form.amount), method: form.method,
           reference: form.reference.trim() || undefined, message: form.message.trim(), occurredOn: form.occurredAt,
+          ...(cashRefundWithHotel && form.collectedBy ? { collectedBy: form.collectedBy } : {}),
         };
         await patchReservation(token, editingMovementId ? {
           correctPaymentEvent: { ...movement, paymentId: editingMovementId, reason: correctionReason.trim() },
@@ -625,6 +639,7 @@ export default function ReservaDetailPage() {
 
       toast.success('Todos los cambios quedaron guardados');
     } catch (error) {
+      if (sellerCorrection && !operationSaved) throw error;
       toast.error(error instanceof Error ? error.message : 'No se pudieron guardar todos los cambios');
     } finally {
       setSavingChanges(false);
@@ -646,6 +661,7 @@ export default function ReservaDetailPage() {
       movementType: movementOf(movement),
       amount: (Number(movement.amount ?? 0) / 100).toFixed(2),
       method: String(movement.method ?? 'transfer'),
+      collectedBy: recordedPaymentCollector(reserva.operations?.sellerHotelId, movement),
       reference: String(movement.reference ?? ''),
       message: String(movement.message ?? ''),
       occurredAt: movementDateInput(movement.occurredAt ?? movement.createdAt),
@@ -793,7 +809,7 @@ export default function ReservaDetailPage() {
                       {paymentRows.map((p) => {
                         const t = movementOf(p);
                         const neg = t === 'discount' || t === 'refund';
-                        const collector = collectorForPayment(reserva.operations?.sellerHotelId ?? '', p.method) === 'hotel' ? reserva.operations?.sellerHotelName || 'el hotel' : 'BAFT';
+                         const collector = recordedPaymentCollector(reserva.operations?.sellerHotelId, p) === 'hotel' ? reserva.operations?.sellerHotelName || 'el hotel' : 'BAFT';
                         return (
                           <li key={p.id} className="flex items-center justify-between gap-3 px-3.5 py-3">
                             <div className="min-w-0">
@@ -818,14 +834,14 @@ export default function ReservaDetailPage() {
                       <div className="sm:col-span-2"><p className="text-sm font-semibold text-slate-900">{editingMovementId ? 'Corregir movimiento' : 'Registrar movimiento'}</p><p className="mt-1 text-xs text-slate-500">{editingMovementId ? 'El registro original se conservará marcado como corregido.' : 'El movimiento se agregará al historial financiero de esta reserva.'}</p></div>
                       <div className="space-y-1">
                         <Label>Tipo</Label>
-                        <Select value={form.movementType} onValueChange={(v) => setForm((c) => ({ ...c, movementType: v as PaymentMovementType }))} disabled={savingChanges}>
+                         <Select value={form.movementType} onValueChange={(v) => setForm((c) => ({ ...c, movementType: v as PaymentMovementType, collectedBy: undefined }))} disabled={savingChanges}>
                           <SelectTrigger><SelectValue /></SelectTrigger>
                           <SelectContent>{Object.entries(movementLabels).map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
                         </Select>
                       </div>
                       <div className="space-y-1">
                         <Label>Medio</Label>
-                        <Select value={form.method} onValueChange={(v) => setForm((c) => ({ ...c, method: v }))} disabled={savingChanges}>
+                         <Select value={form.method} onValueChange={(v) => setForm((c) => ({ ...c, method: v, collectedBy: undefined }))} disabled={savingChanges}>
                           <SelectTrigger><SelectValue /></SelectTrigger>
                           <SelectContent>
                             <SelectItem value="transfer">Transferencia</SelectItem>
@@ -836,7 +852,14 @@ export default function ReservaDetailPage() {
                           </SelectContent>
                         </Select>
                       </div>
-                      {['payment', 'refund'].includes(form.movementType) && <p className="self-center text-sm text-slate-600">{form.movementType === 'refund' ? 'Reintegro a cargo de: ' : 'Recibe: '}<strong>{collectorForPayment(reserva.operations?.sellerHotelId ?? '', form.method) === 'hotel' ? reserva.operations?.sellerHotelName || 'el hotel' : 'BAFT'}</strong></p>}
+                       {cashRefundWithHotel ? <label className="grid gap-1 self-center text-sm">
+                         ¿Quién devuelve el efectivo?
+                         <select className="rounded border px-2 py-1" disabled={savingChanges} value={form.collectedBy ?? 'hotel'}
+                           onChange={(event) => setForm((current) => ({ ...current, collectedBy: event.target.value === 'baft' ? 'baft' : 'hotel' }))}>
+                           <option value="hotel">{sellerChanged ? 'Hotel seleccionado' : reserva.operations?.sellerHotelName || 'Hotel vendedor'}</option>
+                           <option value="baft">BAFT</option>
+                         </select>
+                       </label> : ['payment', 'refund'].includes(form.movementType) && <p className="self-center text-sm text-slate-600">{form.movementType === 'refund' ? 'Reintegro a cargo de: ' : 'Recibe: '}<strong>{(editingMovementId && form.collectedBy ? form.collectedBy : collectorForPayment(reserva.operations?.sellerHotelId, form.method)) === 'hotel' ? reserva.operations?.sellerHotelName || 'el hotel' : 'BAFT'}</strong></p>}
                       <div className="space-y-1">
                         <Label>Monto</Label>
                         <Input value={form.amount} onChange={(e) => setForm((c) => ({ ...c, amount: e.target.value }))} placeholder="0,00" inputMode="decimal" disabled={savingChanges} />
@@ -1013,6 +1036,7 @@ export default function ReservaDetailPage() {
                 onCancel={() => setOperationDraft(operationDraftFrom(reserva))}
                 disabled={savingChanges}
               />
+              {sellerReview && <SellerCorrectionDialog draft={sellerReview} onClose={() => setSellerReview(null)} onConfirm={saveAllChanges} saving={savingChanges} />}
 
               {/* Comprobantes — lista única */}
               <Card className="admin-sale-documents">

@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import { guardAdmin } from '@/lib/vendor-admin';
 import { reservationOperationsSchema, reservationProviderRateSchema } from '@/lib/operations/schemas';
-import { loadReservationCatalog, snapshotOperations } from '@/lib/operations/server';
+import { loadReservationCatalog, readCommercialCatalogs, snapshotOperations } from '@/lib/operations/server';
 import { EMPTY_RESERVATION_OPERATIONS } from '@/lib/operations/types';
 import type { LedgerEntry, PackageOperations, PaymentRecord, ReservationOperations } from '@/lib/operations/types';
 import { reservationServiceExecuted } from '@/lib/reservas/business-status';
@@ -12,16 +13,26 @@ import { effectiveLedger, validateReservationProviderRate } from '@/lib/operatio
 import { moneyLabel } from '@/lib/operations/currency';
 import { providerRatesRevision, providerRuleLabel, sameProviderRule } from '@/lib/operations/reservation-provider';
 import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
+import { isHotelSettlement, liveCommercialRates } from '@/lib/operations/commercial-rates';
+import { planSellerCorrection } from '@/lib/operations/seller-correction';
 
 export const runtime = 'nodejs';
 const idSchema = z.string().min(1).max(128).refine((id) => !id.includes('/'));
+const sellerCorrectionSchema = z.object({
+  expected: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  collectors: z.array(z.object({ id: z.string().min(1).max(1500), collector: z.enum(['baft', 'hotel']) })).max(450)
+    .refine((rows) => new Set(rows.map(({ id }) => id)).size === rows.length),
+});
 const schema = z.object({
   reservationId: idSchema,
   operations: reservationOperationsSchema.optional(),
   providerId: idSchema.optional(),
   providerRate: reservationProviderRateSchema.optional(),
-}).refine(({ operations, providerId, providerRate }) =>
-  Boolean(operations || providerRate) && (!providerId || !operations?.providerId || operations.providerId === providerId));
+  sellerCorrection: sellerCorrectionSchema.optional(),
+}).refine(({ operations, providerId, providerRate, sellerCorrection }) =>
+  Boolean(operations || providerRate) && (!sellerCorrection || !!operations) && (!providerId || !operations?.providerId || operations.providerId === providerId));
+
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 export async function GET(request: Request) {
   const guard = await guardAdmin(request);
@@ -42,11 +53,19 @@ export async function PATCH(request: Request) {
   const parsed = schema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: 'Revisá los datos de operación' }, { status: 400 });
   try {
-    const { reservationId, operations: input, providerId = input?.providerId, providerRate } = parsed.data;
+    const { reservationId, operations: input, providerId = input?.providerId, providerRate, sellerCorrection } = parsed.data;
     const ref = guard.db.collection('reservas').doc(reservationId);
-    const operations = await guard.db.runTransaction(async (tx) => {
-      const current = (await tx.get(ref)).data();
+    const actor = auditActor(request, guard.user);
+    const fingerprint = sellerCorrection ? digest([actor.uid, reservationId, input, providerId, providerRate, sellerCorrection.collectors]) : null;
+    const receipt = sellerCorrection?.expected ? guard.db.collection('financeCorrections').doc(`seller_${sellerCorrection.expected}`) : null;
+    const result = await guard.db.runTransaction(async (tx) => {
+      const [snapshot, correction] = await Promise.all([tx.get(ref), receipt ? tx.get(receipt) : null]);
+      const current = snapshot.data();
       if (!current) throw new Error('La reserva ya no existe.');
+      if (correction?.exists) {
+        if (correction.get('fingerprint') !== fingerprint) throw new Error('La corrección ya se registró con otros datos.');
+        return { operations: current.operations as ReservationOperations };
+      }
       const packageId = String(current.packageId || current.experienceId || '');
       const previous = current.operations as ReservationOperations | undefined;
       const previousProviders = previous?.providers ?? [];
@@ -64,15 +83,19 @@ export async function PATCH(request: Request) {
         tx.get(guard.db.collection('operationsLedger').where('reservationId', '==', reservationId)),
         tx.get(ref.collection('payments')),
       ]);
-      const hasHotelLedger = ledger.docs.some((doc) => ['hotel_payment', 'hotel_receipt', 'offset'].includes(String(doc.get('kind'))));
       const entries = ledger.docs.map((doc) => ({ ...doc.data(), id: doc.id, reservationId })) as LedgerEntry[];
+      const records = payments.docs.map((doc) => ({ ...doc.data(), id: doc.id, reservationId })) as PaymentRecord[];
+      const stored = { ...current, id: reservationId } as BusinessReservation;
+      const active = effectiveLedger(entries);
       const serviceExecuted = reservationServiceExecuted({ status: current.status, createdByAdmin: current.createdByAdmin,
         serviceExecutedAt: current.serviceExecutedAt, operations: previous, statusHistory: current.statusHistory });
-      if (providerChanged && (current.status === 'cancelled' || serviceExecuted || effectiveLedger(entries).some((entry) => entry.kind === 'provider_payment'))) {
+      if (providerChanged && (current.status === 'cancelled' || serviceExecuted || active.some((entry) => entry.kind === 'provider_payment'))) {
         throw new Error('No se puede cambiar el proveedor de una reserva cancelada, realizada o con pagos a proveedores registrados.');
       }
-      if (input && previous && previous.sellerHotelId !== input.sellerHotelId && (ledger.size || payments.size)) throw new Error('No se puede cambiar quién realizó la venta después de registrar movimientos');
-      if (input && previous?.commissionMethod && previous.commissionMethod !== input.commissionMethod && (payments.size || hasHotelLedger)) throw new Error('No se puede cambiar el medio de comisión después de registrar movimientos');
+      const sellerChanged = !!input && (previous?.sellerHotelId ?? '') !== input.sellerHotelId;
+      if (sellerCorrection && !sellerChanged) throw new Error('El vendedor cambió. Actualizá la venta antes de confirmar.');
+      if (!sellerChanged && input && previous?.commissionMethod && previous.commissionMethod !== input.commissionMethod &&
+        (payments.size || entries.some(isHotelSettlement))) throw new Error('No se puede cambiar el medio de comisión después de registrar movimientos');
 
       const useCurrentRate = providerRate?.source === 'current';
       const readCatalogProvider = providerChanged || useCurrentRate;
@@ -97,11 +120,9 @@ export async function PATCH(request: Request) {
         if (useCurrentRate && !sameProviderRule(selected.rule, rule)) {
           throw new Error('La tarifa de la excursión cambió. Volvé a cargar los proveedores antes de aplicarla.');
         }
-        const reservation = { ...current, id: reservationId } as BusinessReservation;
-        const paymentRecords = payments.docs.map((doc) => ({ ...doc.data(), id: doc.id, reservationId })) as PaymentRecord[];
-        const { base, cost, currency } = validateReservationProviderRate(reservation, paymentRecords, entries, providerId, rule);
+        const { base, cost, currency } = validateReservationProviderRate(stored, records, entries, providerId, rule);
         const oldRate = previousProviders.find((provider) => provider.providerId === providerId)?.rule;
-        const previousCost = ruleAmount(oldRate, base, reservation.people, currency);
+        const previousCost = ruleAmount(oldRate, base, stored.people, currency);
         const provider = { ...selected, rule, zeroCostConfirmed: rule.value === 0, rateSource: useCurrentRate ? 'catalog' as const : 'manual' as const };
         providers = providers.map((item) => item.providerId === providerId ? provider : item);
         const before = oldRate && Number.isFinite(oldRate.value) ? `${providerRuleLabel(oldRate)} = ${moneyLabel(previousCost, currency)}` : 'Sin tarifa anterior';
@@ -120,21 +141,50 @@ export async function PATCH(request: Request) {
       } : previous ?? next;
       if (!savedOperations) throw new Error('No se pudieron determinar los datos operativos de la reserva.');
       const operations: ReservationOperations = { ...savedOperations, providers, costsComplete };
+      let correctionPreview: ReturnType<typeof planSellerCorrection>['preview'] | undefined;
+      if (sellerChanged) {
+        const catalog = await readCommercialCatalogs(guard.db, tx, [stored]);
+        const priced = liveCommercialRates(stored, entries, catalog(stored));
+        const { changes, preview } = planSellerCorrection(priced, operations, records, entries, sellerCorrection?.collectors ?? []);
+        const versions = [snapshot, ...payments.docs, ...ledger.docs, ...(packageOps ? [packageOps] : [])].map((doc) =>
+          [doc.ref.path, doc.updateTime?.seconds, doc.updateTime?.nanoseconds]);
+        const expected = digest([fingerprint, versions, operations, preview, changes]);
+        if (sellerCorrection && !receipt) return { preview: { ...preview, expected } };
+        if (!sellerCorrection && preview.payments.length) throw new Error('Revisá los cobros de la reserva antes de cambiar quién realizó la venta.');
+        if (sellerCorrection?.expected !== undefined && sellerCorrection.expected !== expected) {
+          throw new Error('Los importes o las tarifas cambiaron. Volvé a abrir la vista previa.');
+        }
+        if (preview.issue) throw new Error(preview.issue);
+        correctionPreview = preview;
+        for (const { id, after } of changes) {
+          tx.update(ref.collection('payments').doc(id), { collectedBy: after, collectorConfirmed: true, updatedAt: FieldValue.serverTimestamp() });
+        }
+        for (let start = 0; start < changes.length; start += 20) {
+          const group = changes.slice(start, start + 20);
+          appendAuditEvent(guard.db, tx, actor, {
+            module: 'payments', action: 'update', recordId: reservationId, label: current.reservationCode || reservationId,
+            before: { movimientos: group.map(({ id, before }) => ({ id, cobrador: before === 'hotel' ? preview.from : 'BAFT' })) },
+            after: { movimientos: group.map(({ id, after }) => ({ id, cobrador: after === 'hotel' ? preview.to : 'BAFT' })), motivo: 'Corrección de vendedor' },
+          });
+        }
+        if (receipt) tx.create(receipt, { fingerprint, createdAt: FieldValue.serverTimestamp() });
+      }
       tx.update(ref, {
         operations,
         updatedAt: FieldValue.serverTimestamp(),
-        statusHistory: FieldValue.arrayUnion({
+        ...(sellerChanged ? { financeVersion: FieldValue.increment(1) } : { statusHistory: FieldValue.arrayUnion({
           status: current.status, actor: 'admin', createdAt: new Date(),
           note: providerNote || 'Datos operativos actualizados',
-        }),
+        }) }),
       });
-      appendAuditEvent(guard.db, tx, auditActor(request, guard.user), {
+      appendAuditEvent(guard.db, tx, actor, {
         module: 'reservations', action: 'update', recordId: reservationId, label: current.reservationCode || reservationId,
-        before: previous, after: operations,
+        before: correctionPreview ? { ...previous, saldoHotel: correctionPreview.before } : previous,
+        after: correctionPreview ? { ...operations, saldoHotel: correctionPreview.after, motivo: 'Corrección de vendedor' } : operations,
       });
-      return operations;
-    });
-    return NextResponse.json({ ok: true, operations });
+      return { operations };
+    }, sellerCorrection && !receipt ? { readOnly: true } : undefined);
+    return NextResponse.json({ ok: true, ...result }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'No se pudo actualizar' }, { status: 400 });
   }

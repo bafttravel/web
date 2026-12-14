@@ -17,6 +17,7 @@ import ReservationProviderEditor from './ReservationProviderEditor';
 import { useReservationCatalog } from './ReservationProviderField';
 import { reservationOperationLabels } from '@/lib/admin/reservation-operation-labels';
 import type { ReservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
+import { commissionPaymentMethod } from '@/lib/operations/calculations';
 
 const commissionMethodLabel = (method?: CommissionPaymentMethod | '') => method ? ({ cash: 'Pesos / efectivo', transfer: 'Transferencia / depósito', card: 'Tarjeta de crédito' } satisfies Record<CommissionPaymentMethod, string>)[method] : 'Sin definir';
 
@@ -38,6 +39,8 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
   const [downloading, setDownloading] = useState(false);
   const summaryHintId = useId();
   const operation = reservationOperationLabels(reservation);
+  const commissionMethods = new Set(paymentMethods?.map(commissionPaymentMethod));
+  const suggestedCommissionMethod = commissionMethods.size === 1 ? [...commissionMethods][0] ?? '' : '';
   const whatsappRecipient = reservationWhatsAppRecipient(reservation);
   const whatsappLabel = whatsappRecipient ? 'Abrir chat de WhatsApp' : 'Compartir por WhatsApp';
   const summaryLink = reservation.status === 'cancelled' ? null : statusLink;
@@ -91,7 +94,8 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
       <p>Proveedor: <strong>{operation.providers}</strong></p>
     </div>
      {editing && <form className="admin-sale-operations-form" onSubmit={(event) => event.preventDefault()}><fieldset disabled={disabled} className="admin-sale-operations-fieldset">
-        <ReservationOperationsFields value={value} onChange={onChange} catalog={catalog} existing={reservation.operations} getToken={getProviderToken} />
+        <ReservationOperationsFields value={value} onChange={onChange} catalog={catalog} existing={reservation.operations} getToken={getProviderToken}
+          suggestedCommissionMethod={suggestedCommissionMethod} />
         <ReservationProviderEditor reservation={reservation} payments={payments} value={value} onChange={onChange} catalog={catalog} />
       </fieldset>
       <div className="admin-sale-inline-hint">Los cambios de esta sección se aplicarán con el botón flotante de guardar.</div>

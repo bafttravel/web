@@ -3,7 +3,7 @@ import { paymentEntryLabels } from '../admin/payments.ts';
 import { referralStatus } from '../admin/referrals.ts';
 import { reservationBusinessStatus, reservationStatusLabels } from '../reservas/business-status.ts';
 import { computeVentaFinance, normalizeFinanceMovementType } from '../sales/finance.ts';
-import { collectorForPayment, commissionPaymentMethod, isCashPayment, providerCostIssueLabels, reservationFinancials, type BusinessReservation } from './calculations.ts';
+import { commissionPaymentMethod, isCashPayment, providerCostIssueLabels, recordedPaymentCollector, reservationFinancials, type BusinessReservation } from './calculations.ts';
 import { currencyCode } from './currency.ts';
 import { effectiveLedger, providerPaymentsTotal, sortFinanceRecordsByCreation } from './finance.ts';
 import type { LedgerEntry, PaymentRecord } from './types';
@@ -160,7 +160,7 @@ export function buildFinanceReservationDetail({
       const method = String(payment.method ?? '').trim().toLowerCase();
       const state = String(payment.status ?? '').trim().toLowerCase();
       const collector = type === 'payment' || type === 'refund'
-        ? payment.collectedBy ?? (reservation && commissionPaymentMethod(method) ? collectorForPayment(ops?.sellerHotelId, method) : null)
+        ? (payment.collectedBy || (reservation && commissionPaymentMethod(method)) ? recordedPaymentCollector(ops?.sellerHotelId, payment) : null)
         : null;
       return {
         id: payment.id, title: passengerMovementLabels[type], type, method,

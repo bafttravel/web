@@ -1,4 +1,4 @@
-import { collectorForPayment, commissionRuleForMethod, dateKey, providerCostIssueLabels, reservationFinancials, ruleAmount, signedPayment, type BusinessReservation } from './calculations.ts';
+import { commissionRuleForMethod, dateKey, providerCostIssueLabels, recordedPaymentCollector, reservationFinancials, ruleAmount, signedPayment, type BusinessReservation } from './calculations.ts';
 import type { ReportData, ReportRow } from './reports';
 import type { CommissionPaymentMethod, CommissionRule, LedgerEntry, PaymentRecord } from './types';
 import { currencyCode, currencyIssues } from './currency.ts';
@@ -115,7 +115,7 @@ export function buildFinancialDashboard(data: ReportData, currency: string) {
   });
   const reservationsById = new Map(data.reservations.map((r) => [r.id, r]));
   const cash = [
-    ...data.payments.filter((p) => !!currencyCode(p.currency) && currencyCode(p.currency) === currency && collectorForPayment(reservationsById.get(p.reservationId)?.operations?.sellerHotelId, p.method) !== 'hotel' && !['credit_balance', 'saldo_a_favor'].includes(p.method) && signedPayment(p) !== 0).map((p) => ({ id: p.id, date: dateKey(p.occurredAt ?? p.createdAt), method: p.method, amount: signedPayment(p), note: signedPayment(p) < 0 ? 'Devolución de reserva' : 'Cobro de reserva', reservationId: p.reservationId, counterpartyId: reservationsById.get(p.reservationId)?.operations?.sellerHotelId ?? '', receiptUrl: '' })),
+    ...data.payments.filter((p) => !!currencyCode(p.currency) && currencyCode(p.currency) === currency && recordedPaymentCollector(reservationsById.get(p.reservationId)?.operations?.sellerHotelId, p) !== 'hotel' && !['credit_balance', 'saldo_a_favor'].includes(p.method) && signedPayment(p) !== 0).map((p) => ({ id: p.id, date: dateKey(p.occurredAt ?? p.createdAt), method: p.method, amount: signedPayment(p), note: signedPayment(p) < 0 ? 'Devolución de reserva' : 'Cobro de reserva', reservationId: p.reservationId, counterpartyId: reservationsById.get(p.reservationId)?.operations?.sellerHotelId ?? '', receiptUrl: '' })),
     ...data.ledger.filter((e) => !!currencyCode(e.currency) && currencyCode(e.currency) === currency && e.kind !== 'offset').map((e) => {
       const original = e.kind === 'reversal' ? data.ledger.find((x) => x.id === e.reversalOf) : e;
       const sign = original && ['hotel_receipt', 'income'].includes(original.kind) ? 1 : -1;

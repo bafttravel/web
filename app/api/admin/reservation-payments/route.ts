@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { guardAdmin } from '@/lib/vendor-admin';
 import { reservationPaymentSchema } from '@/lib/operations/payment-schemas';
-import { collectorForPayment, signedPayment } from '@/lib/operations/calculations';
+import { collectorForPayment, recordedPaymentCollector, signedPayment } from '@/lib/operations/calculations';
 import type { PaymentRecord } from '@/lib/operations/types';
 import { prepareReservationOperations } from '@/lib/operations/lifecycle';
 import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
@@ -23,7 +23,7 @@ export async function POST(request: Request) {
       if (String(r.currency).toUpperCase() !== input.currency) throw new Error('La moneda no coincide con la reserva');
        const collector = collectorForPayment(String(r.operations?.sellerHotelId ?? ''), input.method);
        const payments = await tx.get(ref.collection('payments'));
-       const collectorPaid = payments.docs.map((d) => d.data() as PaymentRecord).filter((p) => collectorForPayment(String(r.operations?.sellerHotelId ?? ''), p.method) === collector && String(p.currency ?? '').toUpperCase() === input.currency).reduce((s, p) => s + signedPayment(p), 0);
+        const collectorPaid = payments.docs.map((d) => d.data() as PaymentRecord).filter((p) => recordedPaymentCollector(r.operations?.sellerHotelId, p) === collector && String(p.currency ?? '').toUpperCase() === input.currency).reduce((s, p) => s + signedPayment(p), 0);
        if (input.movementType === 'refund' && input.amount > collectorPaid) throw new Error('La devolución supera lo que recibió quien realiza el reintegro');
        tx.create(paymentRef, { amount: input.amount, currency: input.currency.toLowerCase(), method: input.method, collectedBy: collector, movementType: input.movementType, status: 'paid', message: input.note, occurredAt: new Date(input.occurredAt), recordedBy: user.email ?? user.uid, createdAt: FieldValue.serverTimestamp() });
        tx.update(ref, { updatedAt: FieldValue.serverTimestamp(), financeVersion: FieldValue.increment(1) });

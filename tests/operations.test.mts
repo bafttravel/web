@@ -21,6 +21,7 @@ import ExcelJS from 'exceljs';
 import { paymentMethodLabel } from '../lib/operations/labels.ts';
 import { currencyCode, currencyWarning, moneyLabel, moneyTotalsLabel } from '../lib/operations/currency.ts';
 import { liveCommercialRates, planHistoricalRates, type CommercialCatalog } from '../lib/operations/commercial-rates.ts';
+import { planSellerCorrection } from '../lib/operations/seller-correction.ts';
 
 const r = (): BusinessReservation => ({ id: 'r1', packageId: 'p1', packageTitle: 'Glaciares', date: '2026-11-05', createdAt: '2026-11-01', people: 2, amountTotal: 100000, baseSubtotalAmount: 100000, currency: 'ars', status: 'reserved', customerName: 'Ana Pérez', customerEmail: 'ana@example.test', customerCountry: 'Argentina', customerBirthDate: '1990-11-06', passengerDetails: [{ firstName: 'Juan', lastName: 'Pérez', nationality: 'Chile', birthDate: '2010-01-01' }], operations: { ...EMPTY_RESERVATION_OPERATIONS, sellerHotelId: 'h1', commissionMethod: 'cash', sellerHotelName: 'Hotel 1', pickupHotelName: '', version: 1, commissions: { cash: { type: 'percent', value: 10, currency: 'ARS' }, bank: { type: 'percent', value: 20, currency: 'ARS' } }, providers: [{ providerId: 's1', name: 'Guía', rule: { type: 'per_person', value: 100, currency: 'ARS' } }], costsComplete: true } });
 const p = (amount: number, method = 'cash', extra: Partial<PaymentRecord> = {}): PaymentRecord => ({ id: crypto.randomUUID(), reservationId: 'r1', amount, currency: 'ars', method, status: 'paid', createdAt: '2026-11-02', ...extra });
@@ -38,6 +39,47 @@ function commercialCatalog(): CommercialCatalog {
       providers: [{ providerId: provider.id, rule: { type: 'per_person', value: 80, currency: 'ARS' } }], costsComplete: true },
   };
 }
+
+test('correcting a BAFT sale keeps a deposit at BAFT unless the admin confirms the hotel received it', () => {
+  const reservation = r();
+  const hotel = reservation.operations!;
+  const direct = { ...reservation, operations: { ...hotel, sellerHotelId: '', sellerHotelName: '', commissions: null } };
+  const cash = p(40000, 'cash', { id: 'deposit', collectedBy: 'baft' });
+  const bank = p(60000, 'transfer', { id: 'bank' });
+  const ledger = [e('provider_payment', 15000)];
+  const kept = planSellerCorrection(direct, hotel, [cash, bank], ledger, []);
+  assert.deepEqual(kept.changes, [{ id: cash.id, before: 'baft', after: 'baft' }]);
+  assert.deepEqual(kept.preview.after, { commission: 10000, payable: 10000, receivable: 0 });
+  const records = [{ ...cash, collectedBy: kept.changes[0].after, collectorConfirmed: true }, bank];
+  const dashboard = buildFinancialDashboard({ ...data(), reservations: [reservation], payments: records, ledger }, 'ARS');
+  assert.equal(dashboard.totals.receivable, 0);
+  assert.equal(dashboard.totals.payable, 10000);
+  assert.ok(dashboard.cash.some((entry) => entry.id === cash.id && entry.amount === 40000));
+  assert.equal(buildFinanceReservationDetail({ reservation, payments: records, ledger }).passengerMovements.find(({ id }) => id === cash.id)?.collector, 'BAFT');
+  const receivedByHotel = planSellerCorrection(direct, hotel, [cash, bank], ledger, [{ id: cash.id, collector: 'hotel' }]);
+  assert.deepEqual(receivedByHotel.preview.after, { commission: 10000, payable: 0, receivable: 30000 });
+  assert.equal(cash.collectedBy, 'baft');
+});
+
+test('seller correction distinguishes active hotel settlements and verifies the collector of existing refunds', () => {
+  const reservation = r();
+  const operations = reservation.operations!;
+  const next = { ...operations, sellerHotelId: 'another-hotel', sellerHotelName: 'Hotel 2' };
+  const cash = p(10000, 'cash', { id: 'payment' });
+  const refund = p(5000, 'cash', { id: 'refund', movementType: 'refund' });
+  const hotelPayment = e('hotel_payment', 1000);
+  assert.throws(() => planSellerCorrection(reservation, next, [cash], [hotelPayment], []), /vigente con un hotel/);
+  const reversed = e('reversal', 1000, { reversalOf: hotelPayment.id });
+  assert.equal(planSellerCorrection(reservation, next, [cash], [hotelPayment, reversed], []).preview.after, null);
+  const mismatch = planSellerCorrection(reservation, next, [cash, refund], [], [
+    { id: cash.id, collector: 'baft' }, { id: refund.id, collector: 'hotel' },
+  ]);
+  assert.match(mismatch.preview.issue!, /reintegro/);
+  const sameReceiver = planSellerCorrection(reservation, next, [cash, refund], [], [
+    { id: cash.id, collector: 'baft' }, { id: refund.id, collector: 'baft' },
+  ]);
+  assert.equal(sameReceiver.preview.issue, null);
+});
 
 test('open reservations inherit excursion and hotel rates, while settlements freeze only the relevant counterparty', () => {
   const reservation = r();

@@ -229,6 +229,7 @@ export type ReservaPaymentEvent = {
   method: 'mercadopago' | 'admin' | string;
   movementType?: 'payment' | 'extra' | 'discount' | 'refund' | string;
   collectedBy?: 'baft' | 'hotel';
+  collectorConfirmed?: boolean;
   source?: 'system' | 'manual' | string;
   status: string;
   amount: number;

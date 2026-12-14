@@ -77,6 +77,7 @@ export type PaymentRecord = {
   status: string;
   movementType?: string;
   collectedBy?: 'baft' | 'hotel';
+  collectorConfirmed?: boolean;
   correctedBy?: string;
   correctsPaymentId?: string;
   includedInTotal?: boolean;
