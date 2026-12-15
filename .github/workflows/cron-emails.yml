@@ -21,10 +21,13 @@ jobs:
           : "${APP_URL:?Falta APP_URL}"
           : "${CRON_SECRET:?Falta CRON_SECRET}"
           result=$(mktemp)
-          status=0
-          curl --fail-with-body --silent --show-error --connect-timeout 10 --max-time 95 \
-            -H "Authorization: Bearer ${CRON_SECRET}" "${APP_URL%/}/api/cron/email" -o "$result" || status=$?
-          jq -c '{processed, sent, deferred, cancelled, failed, queue}' "$result"
+          for attempt in {1..5}; do
+            curl --fail-with-body --silent --show-error --retry 2 --connect-timeout 10 --max-time 95 \
+              -H "Authorization: Bearer ${CRON_SECRET}" "${APP_URL%/}/api/cron/email" -o "$result"
+            jq -c '{processed, sent, deferred, cancelled, failed, recovered, queue}' "$result"
+            jq -e '.ok == true' "$result" >/dev/null
+            if ! jq -e '.hasMore == true' "$result" >/dev/null; then break; fi
+          done
           if jq -e '.queue.indexFallback == true' "$result" >/dev/null; then
             echo "::warning::Faltan índices de Firestore para el despacho prioritario de vouchers."
           fi
@@ -32,4 +35,3 @@ jobs:
             echo "::error::La cola tiene correos esperando o en envío desde hace al menos 15 minutos."
             exit 1
           fi
-          exit "$status"

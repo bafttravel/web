@@ -112,7 +112,7 @@ async function readReservationCommunication(db: Firestore, reservation: Document
   const finance = computeVentaFinance(data as Parameters<typeof computeVentaFinance>[0],
     (payments?.docs.map((doc) => doc.data()) ?? []) as Parameters<typeof computeVentaFinance>[1]);
   const voucherSchedule = calculateVoucherReminderSchedule({
-    date: data.date, departureTime: data.operations?.pickupTime || data.departureTime, timeZone: data.timeZone ?? data.timezone, nowMs: now,
+    date: data.date, departureTime: data.operations?.pickupTime || data.pickupPointTime || data.serviceStartTime || data.departureTime, timeZone: data.timeZone ?? data.timezone, nowMs: now,
   });
   const voucherBlock = reservationServiceExecuted({ ...data, status: data.status })
     ? 'El servicio ya se realizó.'
@@ -143,7 +143,7 @@ async function readReservationCommunication(db: Firestore, reservation: Document
     return {
       kind, job, previousSentAt, historicalSend, expectedRecipient, recipientChanged, blocked,
       ...(kind === 'voucher' && !blocked && !historicalSend && voucherSchedule.kind === 'scheduled' && (!job || job.status === 'cancelled' || recipientChanged)
-        ? { voucherScheduledFor: new Date(voucherSchedule.reminderAtMs).toISOString() } : {}),
+        ? { voucherScheduledFor: new Date(voucherSchedule.nextAttemptAtMs).toISOString() } : {}),
     };
   });
   await readEmailReceipts(db, rows.map(({ job }) => job));
@@ -261,10 +261,10 @@ export async function POST(request: Request) {
       return NextResponse.json(await cancelQueuedEmails(adminDb, input.jobIds, actor.email || 'admin', audit));
     }
     if (input.action === 'retry') {
+      if (!isResendConfigured()) return NextResponse.json({ error: 'Resend no está configurado.' }, { status: 503 });
       const result = await retryFailedEmail(adminDb, input.jobId, audit);
       if (result === 'missing') return NextResponse.json({ error: 'No encontramos ese correo.' }, { status: 404 });
       if (result !== 'queued') return NextResponse.json({ error: 'Solo se pueden reintentar correos con un problema de envío.' }, { status: 409 });
-      return NextResponse.json({ ok: true, queued: true });
     }
     const result = await sendEmailJobNow(input.jobId, { actor: audit });
     if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });

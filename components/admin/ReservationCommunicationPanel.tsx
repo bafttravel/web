@@ -18,6 +18,7 @@ export const labels: Record<string, string> = {
   no_record: 'Sin registro', blocked: 'No disponible', legacy: 'Envío histórico',
   scheduled: 'Programado', pending: 'En cola', sending: 'Enviando',
   sent: 'Enviado', delivered: 'Entregado', bounced: 'Rebotado', delivery_failed: 'Falló la entrega',
+  delayed: 'Entrega demorada', complained: 'Reporte de spam', suppressed: 'Suprimido',
   failed: 'Con problema', cancelled: 'Cancelado',
 };
 const tones: Record<string, string> = {
@@ -27,6 +28,9 @@ const tones: Record<string, string> = {
   sent: 'bg-emerald-50 text-emerald-900',
   delivered: 'bg-emerald-100 text-emerald-900',
   bounced: 'bg-rose-100 text-rose-900',
+  delayed: 'bg-amber-100 text-amber-900',
+  complained: 'bg-rose-100 text-rose-900',
+  suppressed: 'bg-rose-100 text-rose-900',
   delivery_failed: 'bg-rose-100 text-rose-900',
   failed: 'bg-rose-100 text-rose-900',
 };
@@ -40,7 +44,7 @@ async function performCommunicationAction(request: typeof operationsFetch, reser
     return emails.some((email) => email.deferred) ? 'Voucher programado' : 'Correo enviado';
   }
   const result = await request<{ deferred?: boolean }>('/api/admin/emails', { method: 'POST', body: JSON.stringify(action) });
-  return action.action === 'retry' ? 'Correo reencolado' : result.deferred ? 'Voucher programado' : 'Correo enviado';
+  return result.deferred ? 'Voucher programado' : 'Correo aceptado por Resend';
 }
 
 function rowAction(row: Row, checkedAt: string): { label: string; input: Action } | null {
@@ -66,7 +70,7 @@ function rowTiming(row: Row, status: string) {
     return row.historicalSend.sentAt ? `Fecha registrada: ${adminDateTimeLabel(row.historicalSend.sentAt)}` : 'Sin fecha registrada.';
   }
   if (!job) return null;
-  if (job.receipt) return `Informado por Resend: ${adminDateTimeLabel(job.receipt.occurredAt)}`;
+  if (job.receipt) return `${job.receipt.source === 'lookup' ? 'Consultado en Resend' : 'Informado por Resend'}: ${adminDateTimeLabel(job.receipt.occurredAt)}`;
   if (status === 'sent') {
     const sent = job.providerMessageId ? 'Aceptado por Resend' : 'Envío registrado';
     return job.sentAt ? `${sent}: ${adminDateTimeLabel(job.sentAt)}` : `${sent} · Sin hora registrada`;

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 test('new administrative reads never disclose business data without authentication', async ({ request }) => {
-  for (const path of ['/api/admin/reportes', '/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/detalle?reserva=test', '/api/admin/finanzas/recalculo', '/api/admin/counterparties', '/api/admin/package-operations?id=test', '/api/admin/emails?view=queue', '/api/admin/auditoria', '/api/admin/auditoria?archive=test']) {
+  for (const path of ['/api/admin/reportes', '/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/detalle?reserva=test', '/api/admin/finanzas/recalculo', '/api/admin/counterparties', '/api/admin/package-operations?id=test', '/api/admin/emails?view=queue', '/api/admin/emails/monitor', '/api/admin/auditoria', '/api/admin/auditoria?archive=test']) {
     const response = await request.get(path);
     expect([401, 403, 500]).toContain(response.status());
     const body = await response.json();
@@ -15,7 +15,7 @@ test('new administrative reads never disclose business data without authenticati
   }
 });
 test('administrative writes reject unauthenticated requests before executing mutations', async ({ request }) => {
-  for (const path of ['/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/pagos-proveedores', '/api/admin/finanzas/pagos-hoteles', '/api/admin/finanzas/recalculo', '/api/admin/reservation-payments', '/api/admin/counterparties', '/api/admin/package-operations', '/api/admin/comprobantes', '/api/admin/emails', '/api/admin/auditoria', '/api/admin/auditoria/sesion', '/api/admin/catalogos']) {
+  for (const path of ['/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/pagos-proveedores', '/api/admin/finanzas/pagos-hoteles', '/api/admin/finanzas/recalculo', '/api/admin/reservation-payments', '/api/admin/counterparties', '/api/admin/package-operations', '/api/admin/comprobantes', '/api/admin/emails', '/api/admin/emails/monitor', '/api/admin/auditoria', '/api/admin/auditoria/sesion', '/api/admin/catalogos']) {
     const response = await request.post(path, { data: {} });
     expect([401, 403, 500]).toContain(response.status());
     expect((await response.json()).error).toBeTruthy();
@@ -165,6 +165,42 @@ test('la cuenta superadministradora entra a Administración después de verifica
   await expect(page.getByRole('menuitem', { name: 'Nueva reserva' })).toHaveAttribute('href', '/admin/ventas/nueva');
   await expect(page.getByRole('menuitem', { name: 'Portal de vendedores' })).toHaveCount(0);
   await page.keyboard.press('Escape');
+
+  await test.step('Correos verifica las reservas sin enviar y permite procesar urgentes con confirmación', async () => {
+    let sends = 0;
+    await page.route('**/api/admin/emails?*', route => route.fulfill({ json: { jobs: [], sendingAvailable: true } }));
+    await page.route('**/api/admin/emails/monitor*', route => {
+      const request = route.request();
+      if (request.method() === 'POST') {
+        expect(request.postDataJSON()).toEqual({ action: 'dispatch' });
+        sends++;
+        return route.fulfill({ json: { sent: 1, skipped: 0, failed: 0 } });
+      }
+      const query = new URL(request.url()).searchParams;
+      if (query.has('review')) return route.fulfill({ json: query.has('cursor')
+        ? { scanned: 1, rows: [{ id: 'r1', code: 'BAFT-123', issues: ['Sin confirmación'] }], cursor: null }
+        : { scanned: 30, rows: [], cursor: 'previous' } });
+      return route.fulfill({ json: { sender: 'reservas@avisos.baftravel.com', aligned: true, webhook: false, pending: 1,
+        due: sends ? 0 : 1, delayed: 0, urgent: 1, failed: 0, sent: 4, delivered: 1, unconfirmed: 3, bounced: 0,
+        complained: 0, suppressed: 0, deferred: 0, deliveryFailed: 0 } });
+    });
+    await page.getByRole('link', { name: 'Correos', exact: true }).click();
+    const monitor = page.getByRole('region', { name: 'Control de comunicaciones' });
+    await expect(monitor.getByText(/Sin webhook de Resend/)).toBeVisible({ timeout: 15_000 });
+    await monitor.getByRole('button', { name: 'Revisar reservas' }).click();
+    const review = page.getByRole('dialog');
+    await expect(review.getByText(/31 reservas revisadas/)).toBeVisible();
+    await expect(review.getByRole('link', { name: 'Reserva BAFT-123' })).toHaveAttribute('href', '/admin/ventas/r1');
+    await page.keyboard.press('Escape');
+    const process = monitor.getByRole('button', { name: 'Procesar urgentes y pendientes' });
+    await process.click();
+    expect(sends).toBe(0);
+    await page.getByRole('button', { name: 'Confirmar envío' }).click();
+    await expect(process).toBeDisabled();
+    await expect(review).toBeHidden();
+    expect(sends).toBe(1);
+    await page.unroute('**/api/admin/emails?*');
+  });
 
   await test.step('Pagos muestra el impacto histórico antes de aplicar una corrección', async () => {
     const batch = { ids: ['r1'], revision: 'a'.repeat(64) };

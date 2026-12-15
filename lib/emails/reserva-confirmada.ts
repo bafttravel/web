@@ -42,8 +42,8 @@ function customerMessage(data: ReservaEmailData): ReservationMessage {
   return {
     brand: SITE_NAME,
     title: 'Tu reserva',
-    intro: ['¡Hola! 😊'],
-    status: status === 'completed' ? 'Te confirmamos que tu reserva está OK ✅' : reservationStatusLabels[status],
+    intro: ['Hola,'],
+    status: status === 'completed' ? 'Tu reserva está confirmada.' : reservationStatusLabels[status],
     details: [
       ...reservationSummary({ ...data, paymentLabel }),
       ...(data.peopleLabel ? [`Pasajeros: ${data.peopleLabel}`] : []),
@@ -52,8 +52,7 @@ function customerMessage(data: ReservaEmailData): ReservationMessage {
       ...(data.moneyDetails ? ['', 'Detalle del importe:', ...reservationMoneyTextLines(data.moneyDetails)] : priceBreakdown(data)),
     ],
     outro: status === 'cancelled' ? undefined : [
-      awaitingPayment ? 'Aguardamos comprobante para emitir el voucher' : '¡Ya está todo listo! 🙌',
-      '¡Te esperamos para disfrutar de la Patagonia! 🏔️✨',
+      awaitingPayment ? 'El voucher se emite cuando se confirma el pago completo.' : 'Recibirás el voucher en un correo separado antes de la salida.',
     ],
     action: data.lookupUrl ? { label: 'Ver mi reserva', url: data.lookupUrl } : undefined,
     support: { email: RESERVATIONS_EMAIL, whatsapp: CONTACT_INFO.whatsapp },

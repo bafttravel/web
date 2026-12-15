@@ -1,0 +1,6 @@
+; Importar en Cloudflare, zona baftravel.com. Solo DNS (sin proxy).
+resend._domainkey.avisos.baftravel.com. 300 IN TXT "p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDPRH15rxHyZaUefwJsyx1MPNPUhpsR8I+nAQWWqdAk+TmhWwxGoy9IPvvLoURHzg+N0XLhB2E7WsDaUKj2eFo/dM92kGQccaQRLmEZp+HxF2mchMoTbg0ddBeE6d4ET6rhDflw0UtKbVXthwa3mVdYQJawyzsTRCEyOkYW5c8BmwIDAQAB"
+send.avisos.baftravel.com. 300 IN MX 10 feedback-smtp.sa-east-1.amazonses.com.
+send.avisos.baftravel.com. 300 IN TXT "v=spf1 include:amazonses.com ~all"
+rsend.avisos.baftravel.com. 300 IN CNAME send.forge.rmta.net.
+_dmarc.avisos.baftravel.com. 300 IN TXT "v=DMARC1; p=none; adkim=s; aspf=r"

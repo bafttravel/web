@@ -12,6 +12,7 @@ import { adminDateTimeLabel } from '@/lib/admin/dates';
 import { emailQueueTabs, type EmailQueueAction, type EmailQueueActionResult, type EmailQueueJob, type EmailQueueList, type EmailQueueQuery, type EmailQueueView } from '@/lib/admin/email-queue';
 import { operationsFetch } from '@/lib/operations/client';
 import { canCancelEmailJob } from '@/lib/sales/email-jobs';
+import { EmailInspection, EmailMonitor } from './EmailMonitor';
 
 export type EmailQueueLoader = (query: EmailQueueQuery) => Promise<EmailQueueList>;
 export type EmailQueuePerformer = (action: EmailQueueAction) => Promise<EmailQueueActionResult>;
@@ -38,6 +39,7 @@ const postEmailAction: EmailQueuePerformer = async (action) => {
 function emailType(job: EmailQueueJob) {
   return ({
     cliente_confirmacion_compra: 'Confirmación de reserva',
+    cliente_cancelacion: 'Cancelación de reserva',
     cliente_voucher_48hs: 'Voucher y recordatorio de salida',
     cliente_confirmacion: 'Voucher y recordatorio de salida',
     admin_aviso: 'Aviso al equipo',
@@ -46,13 +48,16 @@ function emailType(job: EmailQueueJob) {
 }
 
 function emailStatus(job: EmailQueueJob) {
-  if (job.receipt) return ({ delivered: 'Entregado', bounced: 'Rebotado', failed: 'Falló la entrega' })[job.receipt.status];
+  if (job.receipt) return ({ delivered: 'Entregado', bounced: 'Rebotado', failed: 'Falló la entrega',
+    delayed: 'Entrega demorada', complained: 'Reporte de spam', suppressed: 'Suprimido' })[job.receipt.status];
+  if (job.status === 'failed' && job.nextAttemptAt) return 'Reintento programado';
+  if (job.status === 'sent' && job.providerMessageId) return 'Aceptado por Resend';
   if (job.status === 'pending') return job.nextAttemptAt && Date.parse(job.nextAttemptAt) > Date.now() ? 'Programado' : 'Pendiente';
   return ({ sending: 'Enviando', sent: 'Enviado', failed: 'Con problema', cancelled: 'Cancelado' } as Record<string, string>)[job.status] || 'Estado sin informar';
 }
 
 function emailTime(job: EmailQueueJob) {
-  if (job.receipt) return `Informado por Resend: ${adminDateTimeLabel(job.receipt.occurredAt)}`;
+  if (job.receipt) return `${job.receipt.source === 'lookup' ? 'Consultado en Resend' : 'Informado por Resend'}: ${adminDateTimeLabel(job.receipt.occurredAt)}`;
   if (job.status === 'sent') {
     const sent = job.providerMessageId ? 'Aceptado por Resend' : 'Envío registrado';
     return job.sentAt ? `${sent}: ${adminDateTimeLabel(job.sentAt)}` : `${sent} · Sin hora registrada`;
@@ -91,11 +96,14 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
   const [result, setResult] = useState<{ key: string; list: EmailQueueList }>();
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [revision, setRevision] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [selection, setSelection] = useState<string[]>([]);
   const [details, setDetails] = useState<EmailQueueJob | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [acting, setActing] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
   const sequence = useRef(0);
   const searchInput = useRef<HTMLInputElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -114,6 +122,8 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
     try {
       const fresh = await loader({ view, search, cursor, reservationId });
       if (request !== sequence.current) return;
+      setExpanded(!!cursor);
+      if (!cursor) setRevision(new Date().toISOString());
       setResult((previous) => ({
         key,
         list: cursor && previous?.key === key
@@ -127,10 +137,15 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
     }
   }, [key, loader, search, view, reservationId]);
 
+  useEffect(() => { void load(); }, [load]);
+
   useEffect(() => {
-    void load();
-    return () => { sequence.current++; };
-  }, [load]);
+    if (acting || expanded || selection.length || details || confirmation || loading || loadingMore) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load();
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [load, acting, expanded, selection.length, details, confirmation, loading, loadingMore]);
 
   function applySearch(event: FormEvent) {
     event.preventDefault();
@@ -157,13 +172,30 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
         if (skipped) toast.info(`${skipped === 1 ? 'Un correo cambió' : `${skipped} correos cambiaron`} de estado y no se cancelaron.`);
         if (response.failed) toast.error(`No se pudieron cancelar ${response.failed === 1 ? 'uno de los correos' : `${response.failed} correos`}.`);
         setSelection([]);
-      } else if (action.action === 'retry') toast.success('El correo volvió a la cola.');
-      else toast.success(response.deferred ? 'El recordatorio quedó programado según la salida.' : 'Correo enviado.');
+      } else toast.success(response.deferred ? 'El recordatorio quedó programado según la salida.' : 'Correo aceptado por Resend.');
     } catch (failure) {
       toast.error(failure instanceof Error ? failure.message : 'No pudimos completar la acción.');
     } finally {
       setConfirmation(null);
       setActing(false);
+      await load();
+    }
+  }
+
+  async function retrySelected() {
+    if (acting || !retryCount) return;
+    setActing(true);
+    let failed = 0;
+    try {
+      for (const jobId of selectedIds) {
+        try { await performer({ action: 'retry', jobId }); } catch { failed++; }
+      }
+      if (failed) toast.error(`${failed} correos requieren revisión.`);
+      else toast.success('Se procesaron los reintentos.');
+      setSelection([]);
+    } finally {
+      setActing(false);
+      setRetryCount(0);
       await load();
     }
   }
@@ -184,6 +216,7 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
       <div><p className="admin-eyebrow">ADMINISTRACIÓN</p><h1>Correos</h1><p>Consultá y gestioná las confirmaciones, vouchers y avisos de tus reservas.</p></div>
       <Button type="button" variant="outline" onClick={() => void load()} disabled={loading || loadingMore || acting}><RefreshCw size={16} />Actualizar</Button>
     </header>
+    {loader === loadEmailQueue && !reservationId && !search && revision && <EmailMonitor revision={revision} disabled={!list?.sendingAvailable || acting} refresh={() => void load()} />}
     {list && !list.sendingAvailable && <p role="status" className="flex items-center gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
       <AlertCircle size={18} />El envío de correos no está disponible en este momento. Podés gestionar los pendientes.
     </p>}
@@ -227,8 +260,13 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
           onClick={() => openConfirmation({ action: 'cancel', jobIds: selectedIds })}>
           Cancelar seleccionados ({selectedIds.length})
         </Button>}
+        {view === 'problems' && selectedIds.length > 0 && <Button type="button" variant="outline" size="sm" disabled={acting || !list?.sendingAvailable}
+          onClick={() => setRetryCount(selectedIds.length)}>Reintentar seleccionados ({selectedIds.length})</Button>}
       </div>}
-      {!list && loading ? <p role="status" className="rounded-xl bg-white p-5 text-sm text-slate-600">Cargando correos…</p> : null}
+      {!list && loading ? <div role="status" className="space-y-3 rounded-xl bg-white p-5 motion-safe:animate-pulse">
+        <span className="sr-only">Cargando correos…</span>
+        {[0, 1, 2, 3].map(i => <div key={i} className="space-y-2 border-b py-3"><div className="h-4 w-2/5 rounded bg-slate-200"/><div className="h-3 w-2/3 rounded bg-slate-100"/></div>)}
+      </div> : null}
       {list && !jobs.length && <div className="flex flex-col items-center gap-2 rounded-xl bg-white p-8 text-center text-slate-600">
         <Mail size={24} aria-hidden="true" /><p>{list.nextCursor ? 'No hay correos en este tramo de la lista.' : search ? 'No encontramos correos para esta búsqueda en la pestaña actual.' : 'No hay correos en esta pestaña.'}</p>
       </div>}
@@ -261,6 +299,14 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
         {loadingMore ? 'Cargando…' : 'Ver más correos'}
       </Button>}
     </section>
+    <Dialog open={retryCount > 0} onOpenChange={open => { if (!open && !acting) setRetryCount(0); }}>
+      <DialogContent showCloseButton={!acting}>
+        <DialogHeader><DialogTitle>Reintentar {retryCount} correos</DialogTitle>
+          <DialogDescription>Se comprobará cada envío antes de contactar al destinatario. Los vouchers futuros mantienen su programación.</DialogDescription>
+        </DialogHeader>
+        <Button disabled={acting} onClick={() => void retrySelected()}>{acting ? 'Procesando…' : 'Confirmar reintentos'}</Button>
+      </DialogContent>
+    </Dialog>
     <Dialog open={!!details} onOpenChange={(open) => { if (!open) setDetails(null); }}>
       <DialogContent className="max-h-[88dvh] overflow-y-auto" onCloseAutoFocus={restoreFocus}>
         {details && <>
@@ -280,6 +326,8 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
           ) : null}
           {details.status === 'failed' && <p className="rounded-lg bg-rose-50 p-3 text-sm text-rose-900">No se pudo enviar el correo. Podés reintentar o cancelar futuros intentos.</p>}
           {details.status === 'cancelled' && <p className="rounded-lg bg-slate-50 p-3 text-sm">{details.cancelledBy ? `Cancelado por ${details.cancelledBy}. El correo no volverá a la cola.` : details.lastError || 'Este envío quedó cancelado.'}</p>}
+          {loader === loadEmailQueue && <EmailInspection jobId={details.id} canVerify={details.status === 'sent' && !!details.providerMessageId}
+            refresh={() => { setDetails(null); void load(); }} />}
           <details className="rounded-lg border border-slate-200 p-3 text-sm [overflow-wrap:anywhere]">
             <summary className="cursor-pointer font-medium">Información técnica</summary>
             <p className="mt-2">Identificador del correo: {details.id}</p>

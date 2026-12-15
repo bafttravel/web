@@ -14,8 +14,6 @@ export function buildVoucherEmail(data: ReminderData, brand: Brand) {
     brand: brand.name,
     title: 'Voucher de tu excursión',
     intro: [
-      '¡Hola! 😊',
-      'Te confirmamos que tu reserva está OK ✅',
       'Adjuntamos el voucher de tu excursión con los datos de la reserva.',
     ],
     details: [
@@ -27,7 +25,7 @@ export function buildVoucherEmail(data: ReminderData, brand: Brand) {
         ? ['', 'Adicionales incluidos:', ...data.extras.map((extra) => `- ${extra}`)] : []),
       ...(data.moneyDetails ? ['', 'Detalle del importe:', ...reservationMoneyTextLines(data.moneyDetails)] : []),
     ],
-    outro: ['¡Ya está todo listo! 🙌', '¡Te esperamos para disfrutar de la Patagonia! 🏔️✨'],
+    outro: ['Revisá el horario y el punto de encuentro. Podés presentar el PDF desde tu teléfono.'],
     action: data.lookupUrl ? { label: 'Ver mi reserva', url: data.lookupUrl } : undefined,
     support: brand,
   };

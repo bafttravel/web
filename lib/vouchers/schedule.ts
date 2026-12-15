@@ -112,11 +112,14 @@ export function calculateVoucherReminderSchedule(input: {
 
   const nowMs = input.nowMs ?? Date.now();
   if (!Number.isFinite(nowMs) || departureAtMs <= nowMs) return { kind: 'skipped', reason: 'departure_already_passed' };
+  // Compare calendar dates, not an interval of 24/48 hours (DST and late departures).
+  const local = readWallClockParts(nowMs, timeZone);
+  const urgent = local && calendarDate - Date.UTC(local.year, local.month - 1, local.day) <= 86_400_000;
   return {
     kind: 'scheduled',
     departureAtMs,
     reminderAtMs,
-    nextAttemptAtMs: Math.max(nowMs, reminderAtMs),
+    nextAttemptAtMs: urgent ? nowMs : Math.max(nowMs, reminderAtMs),
     timeZone,
     departureTime,
   };

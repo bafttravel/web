@@ -10,10 +10,14 @@ import { reservationBreakdown, reservationMoneyDetails, type ReservationMoneyDet
 import { legacyBaseUnitAmountAt, reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
 import { fractionDigitsForCents } from '@/lib/utils/currency';
 import { reservationBusinessStatus, reservationServiceExecuted, reservationStatusLabels } from '@/lib/reservas/business-status';
+import { emailDeliveryPathForJobType, type VentaEmailJobType } from '@/lib/sales/email-jobs';
+import { reservationMessageHtml, reservationMessageText } from '@/lib/emails/reservation-message';
+import type { Timestamp } from 'firebase-admin/firestore';
 
 /** Voucher contents are rebuilt at delivery, not frozen weeks before pickup is assigned. */
-export async function currentReservationEmail(reservationId: string, type: string, queuedTo: unknown, issueAtMs: number, queuedVersion?: string | null, jobId?: string): Promise<{
+export async function currentReservationEmail(reservationId: string, type: VentaEmailJobType, queuedTo: unknown, issueAtMs: number, queuedVersion?: string | null, jobId?: string): Promise<{
   suppressed: boolean;
+  version?: Timestamp;
   recipientChanged?: boolean;
   subject?: string;
   replyTo?: string;
@@ -25,19 +29,30 @@ export async function currentReservationEmail(reservationId: string, type: strin
 }> {
   const voucher = type === 'cliente_voucher_48hs' || type === 'cliente_confirmacion';
   if (voucher && !reservationId) throw new Error('El recordatorio requiere una reserva para adjuntar su voucher');
-  if (!type.startsWith('cliente_')) return { suppressed: false };
   if (!adminDb || !reservationId) throw new Error('No se puede preparar el correo sin consultar la reserva.');
   const snap = await adminDb.collection('reservas').doc(reservationId).get();
   if (!snap.exists) return { suppressed: true };
   const r = snap.data()!;
-  const activeVoucherJobId = r.emailDelivery?.customerVoucher?.jobId;
-  if (voucher && jobId && activeVoucherJobId && activeVoucherJobId !== jobId) return { suppressed: true };
+  const activeId = snap.get(emailDeliveryPathForJobType(type))?.jobId;
+  if (jobId && activeId && activeId !== jobId) return { suppressed: true };
+  const cancelled = r.status === 'cancelled' || r.cancelledByOperator === true;
+  if (cancelled !== (type === 'cliente_cancelacion')) return { suppressed: true };
+  if (!type.startsWith('cliente_')) return { suppressed: false };
   const customerEmail = String(r.customerEmail ?? '').trim();
   if (!customerEmail || customerEmail.toLowerCase() !== String(queuedTo ?? '').trim().toLowerCase() ||
       (r.statusLinkVersion ?? null) !== (queuedVersion ?? null)) {
     return { suppressed: true, recipientChanged: true };
   }
-  if (r.status === 'cancelled') return { suppressed: true };
+  if (type === 'cliente_cancelacion') {
+    const message = {
+      brand: SITE_NAME, title: 'Reserva cancelada',
+      details: [`Reserva: ${r.reservationCode || reservationId}`, `Excursión: ${r.packageTitle || r.experienceTitle || SITE_NAME}`,
+        `Fecha: ${voucherData(r).date}`, 'La reserva fue cancelada. El voucher de esta salida ya no es válido.'],
+      support: { email: RESERVATIONS_EMAIL, whatsapp: CONTACT_INFO.whatsapp },
+    };
+    return { suppressed: false, version: snap.updateTime, subject: `Reserva cancelada · ${r.reservationCode || SITE_NAME}`,
+      html: reservationMessageHtml(message), text: reservationMessageText(message) };
+  }
   const op = r.operations;
   let voucherDecision: ReturnType<typeof decideVoucherDelivery> | undefined;
   if (voucher) {
@@ -45,7 +60,7 @@ export async function currentReservationEmail(reservationId: string, type: strin
       reservationStatus: reservationServiceExecuted({ status: r.status, createdByAdmin: r.createdByAdmin, serviceExecutedAt: r.serviceExecutedAt,
         operations: op, statusHistory: r.statusHistory }) ? 'completed' : r.status === 'completed' ? 'reserved' : r.status,
       date: r.date,
-      departureTime: op?.pickupTime || r.departureTime,
+      departureTime: op?.pickupTime || r.pickupPointTime || r.serviceStartTime || r.departureTime,
       timeZone: r.timeZone ?? r.timezone,
     });
     if (voucherDecision.action !== 'send') return { suppressed: false, voucherDecision };
@@ -63,7 +78,7 @@ export async function currentReservationEmail(reservationId: string, type: strin
   const paymentLabel = r.complimentary && finance.billedTotal === 0 ? 'Cortesía' : moneyDetails ? financeStatusLabel(finance) : 'Importe a confirmar';
   if (voucher) {
     return {
-      suppressed: false,
+      suppressed: false, version: snap.updateTime,
       voucherDecision,
       replyTo: RESERVATIONS_EMAIL,
       moneyDetails,
@@ -83,5 +98,5 @@ export async function currentReservationEmail(reservationId: string, type: strin
     reservationCode: code, lookupUrl, sessionId: reservationId, customerEmail,
     reservationStatus: status,
   };
-  return { suppressed: false, replyTo: RESERVATIONS_EMAIL, subject: `${reservationStatusLabels[status]}: ${data.experienceTitle}`, html: buildClienteCompraConfirmadaHtml(data), text: buildClienteCompraConfirmadaText(data), moneyDetails };
+  return { suppressed: false, version: snap.updateTime, replyTo: RESERVATIONS_EMAIL, subject: `${jobId?.includes('_viaje_') ? 'Nueva fecha de tu reserva' : reservationStatusLabels[status]}: ${data.experienceTitle}`, html: buildClienteCompraConfirmadaHtml(data), text: buildClienteCompraConfirmadaText(data), moneyDetails };
 }

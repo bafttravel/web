@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
 import { adminDb } from '@/lib/firebaseAdmin';
 import { getFromEmail } from '@/lib/resend';
-import { emailReceiptCollection, isNewerEmailReceipt, readSignedResendReceipt, type EmailReceipt } from '@/lib/sales/email-receipts';
-import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
+import { readSignedResendReceipt } from '@/lib/sales/email-receipts';
+import { auditActor } from '@/lib/admin/audit-server';
+import { recordEmailReceipt } from '@/lib/sales/email-delivery';
 
 export const runtime = 'nodejs';
 
@@ -27,17 +28,8 @@ export async function POST(request: Request) {
       if (jobs.empty) return NextResponse.json({ ok: true });
     }
     // Keep provider events by message ID so even a callback arriving before the send is recorded can be joined later.
-    const ref = db.collection(emailReceiptCollection).doc(event.id);
     const actor = auditActor(request, { uid: 'resend' }, 'system');
-    await db.runTransaction(async (tx) => {
-      const previous = (await tx.get(ref)).data() as EmailReceipt | undefined;
-      if (!isNewerEmailReceipt(previous, event.receipt)) return;
-      tx.set(ref, event.receipt);
-      appendAuditEvent(db, tx, actor, {
-        module: 'emails', action: 'update', recordId: event.id, label: `Entrega de correo · ${event.id}`,
-        before: previous, after: event.receipt,
-      });
-    });
+    await recordEmailReceipt(db, event, actor);
     return NextResponse.json({ ok: true });
   } catch (error) {
     console.error('[resend] No se pudo registrar el resultado de entrega', error);

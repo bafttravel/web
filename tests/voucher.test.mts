@@ -10,7 +10,9 @@ import { renderVoucherPdf } from '../lib/vouchers/pdf.ts';
 import { buildReservationVoucher } from '../lib/vouchers/server.ts';
 import { buildVoucherReminder } from '../lib/vouchers/delivery.ts';
 import { buildVoucherEmail } from '../lib/emails/voucher-reminder.ts';
-import { nextEmailRetryAt, pickReadyEmails } from '../lib/sales/email-batch.ts';
+import { emailFailureKind, immediateEmailIds, nextEmailRetryAt, pickReadyEmails } from '../lib/sales/email-batch.ts';
+import { inspectEmails } from '../lib/sales/email-review.ts';
+import { recoverSending } from '../lib/sales/email-queue-server.ts';
 import { computeVentaFinance } from '../lib/sales/finance.ts';
 import { reservationBreakdown, reservationMoneyDetails, reservationMoneyTextLines } from '../lib/sales/reservation-breakdown.ts';
 import { reservationWhatsAppUrl } from '../lib/reservas/whatsapp-message.ts';
@@ -116,9 +118,9 @@ test('reminder renders the voucher copy on a white card, with a safe action on a
   assert.match(html, /<table role="presentation"[^>]+bgcolor="#eef3ef"/);
   assert.match(html, /<table role="presentation"[^>]+bgcolor="#ffffff"[^>]+border-top:5px solid #174c3c/);
   assert.match(text, /Adjuntamos el voucher de tu excursión/);
-  assert.match(text, /🏔️ Excursión: Discovery C\/T\n📅 Para el día: 17\/01\/2027\n⏰ A partir de: 07:30\n📍 Pick up: A confirmar/);
-  assert.match(text, /👤 A nombre de: <script>test<\/script>\n💳 Pago: Confirmado/);
-  assert.match(text, /¡Ya está todo listo! 🙌/);
+  assert.match(text, /Excursión: Discovery C\/T\nFecha: 17\/01\/2027\nA partir de: 07:30\nPunto de encuentro: A confirmar/);
+  assert.match(text, /A nombre de: <script>test<\/script>\nPago: Confirmado/);
+  assert.match(text, /presentar el PDF/);
   assert.doesNotMatch(text, /Aguardamos comprobante/);
   assert.match(text, /BAFT-5806/); assert.match(text, /5492966701907/);
   const privateUrl = 'https://www.example.test/consultar-reserva/detalle#token-de-prueba';
@@ -148,8 +150,74 @@ test('la tanda prioriza salidas próximas sin postergar confirmaciones antiguas 
   assert.deepEqual(pickReadyEmails([...ready, urgent[1]], urgent, 4).map(({ id }) => id),
     ['voucherSoon', 'voucherNext', 'confirmation1', 'confirmation2']);
   assert.deepEqual(pickReadyEmails([], urgent, 3).map(({ id }) => id), ['voucherSoon', 'voucherNext', 'voucherLate']);
-  assert.equal(nextEmailRetryAt(1, 1_000), 121_000);
+  assert.deepEqual([1, 2, 3, 4, 5].map(attempt => nextEmailRetryAt(attempt, 1_000)), [61_000, 181_000, 601_000, 1801_000, 3601_000]);
   assert.equal(nextEmailRetryAt(6, 1_000), null);
+});
+
+test('el primer intento incluye los trabajos de la pasarela y respeta los vouchers futuros', () => {
+  const now = Date.parse('2027-01-16T05:00:00Z');
+  const queued = (jobId: string) => ({ jobId, status: 'queued' });
+  const delivery = { customerConfirmation: queued('mp_confirm'), customerVoucher: queued('mp_voucher'),
+    adminNotification: queued('admin'), vendorNotification: queued('admin') };
+  assert.deepEqual(immediateEmailIds(delivery, now, now), ['mp_confirm', 'mp_voucher', 'admin']);
+  assert.deepEqual(immediateEmailIds(delivery, now, now + 1), ['mp_confirm', 'admin']);
+  assert.deepEqual(immediateEmailIds({ customerConfirmation: { jobId: 'c', status: 'sent' },
+    customerVoucher: { jobId: 'v', status: 'cancelled' }, adminNotification: queued('../other') }, now), []);
+  assert.equal(emailFailureKind('rate_limit_exceeded', 429), 'temporary');
+  assert.equal(emailFailureKind('application_error'), 'temporary');
+  assert.equal(emailFailureKind('validation_error'), 'permanent');
+  assert.equal(emailFailureKind('invalid_from_address'), 'configuration');
+  assert.equal(emailFailureKind('invalid_idempotent_request', 409), 'permanent');
+});
+
+test('la revisión no recrea avisos históricos, cancelados, sin pago o ya emitidos', () => {
+  const now = Date.parse('2027-01-16T05:00:00Z');
+  const r = { status: 'reserved', date: '2027-01-17', customerEmail: 'sample@example.test', createdAt: Timestamp.fromMillis(now - 300_000) };
+  assert.equal(inspectEmails(r, [], true, now).repair, true);
+  for (const update of [{ status: 'cancelled' }, { cancelledByOperator: true }, { date: 'sin-fecha' },
+    { serviceExecutedAt: now }, { createdAt: '2021-01-01' }, { operations: { automaticEmails: false } }]) {
+    assert.equal(inspectEmails({ ...r, ...update }, [], true, now).repair, false);
+  }
+  assert.equal(inspectEmails(r, [], false, now).repair, false);
+  const confirmation = { type: 'cliente_confirmacion_compra', status: 'sent' };
+  const voucher = { type: 'cliente_voucher_48hs', status: 'cancelled' };
+  assert.equal(inspectEmails(r, [confirmation, voucher], true, now).repair, false);
+  const pending = { ...voucher, status: 'pending', to: 'old@example.test' };
+  const issues = inspectEmails(r, [confirmation, pending, pending], true, now).issues;
+  assert.ok(issues.includes('Destinatario desactualizado'));
+  assert.ok(issues.includes('Posible duplicado'));
+});
+
+test('los bloqueados con acuse se cierran sin reenvío y los inciertos antiguos quedan para revisión', async () => {
+  const now = Date.now();
+  const stuck = { status: 'sending', updatedAt: Timestamp.fromMillis(now - 1_800_000), type: 'admin_aviso', to: 'demo@example.test' };
+  const jobs = new Map<string, Record<string, unknown>>([
+    ['accepted', { ...stuck, dispatchKey: 'verified', claimId: 'known' }],
+    ['retry', { ...stuck, claimId: 'retry' }], ['uncertain', stuck],
+    ['recent', { ...stuck, updatedAt: Timestamp.now() }],
+    ['expired', { ...stuck, claimId: 'expired', firstProviderAttemptAt: Timestamp.fromMillis(now - 86_400_000) }],
+  ]);
+  const db = {
+    collection(name: string) {
+      const query = {
+        where: () => query, limit: () => query,
+        get: () => ({ docs: [...jobs].map(([id, value]) => ({ id, data: () => value })) }),
+        doc: (id: string) => ({ id, get: () => ({ get: () => name === 'emailAcknowledgements' ? 'resend-id' : null }) }),
+      };
+      return query;
+    },
+    runTransaction: (run: (tx: unknown) => Promise<void>) => run({
+      get: ({ id }: { id: string }) => ({ get: (field: string) => jobs.get(id)?.[field] }),
+      update: ({ id }: { id: string }, data: object) => jobs.set(id, { ...jobs.get(id), ...data }),
+      create: () => undefined,
+    }),
+  } as unknown as Firestore;
+  const result = await recoverSending(db, { role: 'system', uid: 'test', ip: null, email: null, browser: null });
+  assert.deepEqual(result, { recovered: 2, unresolved: 2 });
+  assert.equal(jobs.get('accepted')?.providerMessageId, 'resend-id');
+  assert.equal(jobs.get('accepted')?.status, 'sent');
+  assert.equal(jobs.get('retry')?.status, 'pending');
+  for (const key of ['uncertain', 'recent', 'expired']) assert.equal(jobs.get(key)?.status, 'sending');
 });
 
 test('Comunicación usa el trabajo vigente de su tipo y no interpreta aceptación como entrega', () => {
@@ -190,6 +258,13 @@ test('la entrega registrada por Resend es idempotente y no retrocede con eventos
   assert.equal(bounce.receipt.reason, 'Correo inválido');
   assert.equal(isNewerEmailReceipt(sent.receipt, bounce.receipt), true);
   assert.equal(isNewerEmailReceipt(bounce.receipt, sent.receipt), false);
+  const spam = parseResendReceipt({ ...event, type: 'email.complained' })!;
+  assert.match(spam.blockedAddress!, /^[0-9a-f]{64}$/);
+  assert.equal(isNewerEmailReceipt(spam.receipt, sent.receipt), false);
+  assert.equal(isNewerEmailReceipt(sent.receipt, parseResendReceipt({ ...event, type: 'email.delivery_delayed' })!.receipt), false);
+  assert.equal(parseResendReceipt({ ...event, type: 'email.suppressed' })?.blockedAddress, spam.blockedAddress);
+  assert.equal(parseResendReceipt({ ...event, type: 'email.bounced', data: { ...event.data, bounce: { type: 'Permanent' } } })?.blockedAddress, spam.blockedAddress);
+  assert.equal(bounce.blockedAddress, null);
   assert.equal(parseResendReceipt({ ...event, type: 'email.sent' }), null);
   assert.equal(parseResendReceipt({ ...event, data: { email_id: '../unsafe' } }), null);
 });
@@ -298,7 +373,7 @@ test('reminder attachment and exported voucher contain the same PDF data, refres
   const direct = await buildReservationVoucher(source);
   const reminder = await buildVoucherReminder(source, brand, undefined, '1200.00 ARS');
   assert.equal(reminder.subject, 'Voucher de tu excursión: Discovery C/T');
-  assert.match(reminder.text, /💳 Pago: 1200.00 ARS/);
+  assert.match(reminder.text, /Pago: 1200.00 ARS/);
   assert.equal(reminder.attachments.length, 1);
   assert.equal(reminder.attachments[0].filename, direct.filename);
   assert.equal(streams(reminder.attachments[0].content), streams(direct.bytes));
@@ -379,7 +454,18 @@ test('delivery revalidates reservation status and defers early jobs to the recal
   assert.equal(decideVoucherDelivery({ reservationStatus: 'reserved', date: '2027-01-17', nowMs: dueAt }).action, 'send');
 });
 
-test('migration brings a pending voucher forward to 08:00 and leaves completed and cancelled jobs untouched', async (t) => {
+test('hoy y mañana se despachan al confirmar, incluso antes de las 08 y a más de 24 horas de la salida', () => {
+  const nowMs = Date.parse('2027-12-31T05:00:00Z');
+  const input = { reservationStatus: 'reserved', date: '2028-01-01', departureTime: '23:30', nowMs };
+  assert.equal(decideVoucherDelivery(input).action, 'send');
+  assert.equal(decideVoucherDelivery({ ...input, departureTime: undefined }).action, 'send');
+  assert.equal(decideVoucherDelivery({ ...input, timeZone: 'America/Los_Angeles' }).action, 'defer');
+  assert.equal(decideVoucherDelivery({ ...input, date: '2027-12-31', departureTime: '02:00' }).action, 'cancel');
+  assert.equal(decideVoucherDelivery({ ...input, date: '2027-12-31', departureTime: '02:01' }).action, 'send');
+  assert.equal(decideVoucherDelivery({ ...input, date: '2028-01-02' }).action, 'defer');
+});
+
+test('migration brings a pending voucher for tomorrow forward immediately and leaves completed and cancelled jobs untouched', async (t) => {
   t.mock.method(Date, 'now', () => Date.parse('2027-01-16T09:00:00Z'));
   const future = Timestamp.fromMillis(Date.parse('2027-01-16T18:00:00Z'));
   const jobs = {
@@ -418,9 +504,9 @@ test('migration brings a pending voucher forward to 08:00 and leaves completed a
   } as unknown as Firestore;
   await migrateVoucherSchedule(db);
   assert.deepEqual([...written.keys()], ['emailJobs/pending', 'reservas/sample']);
-  const expected = Date.parse('2027-01-16T11:00:00Z');
+  const expected = Date.parse('2027-01-16T09:00:00Z');
   assert.equal((written.get('emailJobs/pending')?.nextAttemptAt as Timestamp).toMillis(), expected);
-  assert.equal(written.get('emailJobs/pending')?.scheduledReminderAtMs, expected);
+  assert.equal(written.get('emailJobs/pending')?.scheduledReminderAtMs, Date.parse('2027-01-16T11:00:00Z'));
   assert.equal((written.get('reservas/sample')?.voucherScheduledAt as Timestamp).toMillis(), expected);
   written.clear();
   await migrateVoucherSchedule(db);

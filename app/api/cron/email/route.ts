@@ -5,13 +5,16 @@ import { adminCreationTime } from '@/lib/admin/dates';
 import { isResendConfigured } from '@/lib/resend';
 import { sendEmailJobNow } from '@/lib/sales/send-email-job';
 import { migrateVoucherSchedule } from '@/lib/sales/migrate-voucher-schedule';
+import { reconcileRecentEmails } from '@/lib/operations/email-maintenance';
+import { recoverSending } from '@/lib/sales/email-queue-server';
+import { reconcileReceipts } from '@/lib/sales/email-delivery';
 import { EMAIL_DISPATCH_ALERT_MS, emailDispatchHealthJob, pickReadyEmails, type ReadyEmail } from '@/lib/sales/email-batch';
 
 export const runtime = 'nodejs';
 export const maxDuration = 90;
 
 const batchSize = 25;
-const urgentWindowMs = 24 * 60 * 60 * 1000;
+const urgentWindowMs = 48 * 60 * 60 * 1000;
 const voucherTypes = new Set(['cliente_voucher_48hs', 'cliente_confirmacion']);
 const queueFields = ['status', 'type', 'nextAttemptAt', 'scheduledDepartureAtMs'];
 
@@ -73,8 +76,11 @@ export async function GET(request: Request) {
   const processed: string[] = [];
   try {
     await migrateVoucherSchedule(adminDb).catch((error) => console.error('[emails] No se pudo actualizar el horario de los vouchers pendientes', error));
-    const stuck = await adminDb.collection('emailJobs').where('status', '==', 'sending').limit(50).select('updatedAt').get();
-    const stuckSendingSeen = stuck.docs.filter((doc) => (adminCreationTime(doc.get('updatedAt')) ?? 0) < started - EMAIL_DISPATCH_ALERT_MS).length;
+    const { unresolved: stuckSendingSeen, recovered } = await recoverSending(adminDb,
+      { role: 'system', uid: 'email-recovery', email: null, ip: null, browser: null }).catch(error => {
+        console.error('[emails] Recuperación de envíos', error);
+        return { unresolved: 1, recovered: 0 };
+      });
     let queue = { indexFallback: false, readySeen: 0, urgentReadySeen: 0, oldestReadyAgeSeconds: null as number | null };
     const attempted = new Set<string>();
     let configurationIssue = false;
@@ -110,13 +116,22 @@ export async function GET(request: Request) {
       }
       if (metrics.indexFallback || (jobs.length < batchSize && metrics.readySeen <= jobs.length)) break;
     }
-    const oldestReadyAgeSeconds = queue.oldestReadyAgeSeconds === -1 ? null : queue.oldestReadyAgeSeconds;
+    if (Date.now() - started < 40_000) {
+      await reconcileRecentEmails(adminDb).catch(error => console.error('[emails] Revisión de salidas', error));
+    }
+    // Alert on the backlog left after processing, not the one we just cleared.
+    const remaining = await fetchEmailBatch(adminDb, Timestamp.now());
+    if (!remaining.jobs.length && Date.now() - started < 55_000) {
+      await reconcileReceipts(adminDb).catch(error => console.error('[emails] Consulta de entregas', error));
+    }
+    const oldestReadyAgeSeconds = remaining.oldestReadyAgeSeconds;
     const overdue = (oldestReadyAgeSeconds ?? 0) >= EMAIL_DISPATCH_ALERT_MS / 1000;
     await health.set({ checkedAt: Timestamp.now(), success: !configurationIssue, overdue, stuckSendingSeen, indexFallback: queue.indexFallback });
     if (overdue || stuckSendingSeen || queue.indexFallback) {
       console.warn('[emails] Cola requiere seguimiento', { ...queue, overdue, stuckSendingSeen });
     }
-    return NextResponse.json({ ok: !configurationIssue, processed: processed.length, ...counts, ids: processed,
+    return NextResponse.json({ ok: !configurationIssue, processed: processed.length, ...counts, ids: processed, recovered,
+      hasMore: !configurationIssue && remaining.jobs.some(job => !attempted.has(job.id)),
       queue: { ...queue, oldestReadyAgeSeconds, overdue, stuckSendingSeen } });
   } catch (error) {
     console.error('[emails] No se pudo consultar la cola', error);

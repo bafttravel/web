@@ -11,7 +11,7 @@ import {
   runTransaction,
 } from 'firebase/firestore';
 import { getPaqueteById } from '@/lib/paquetes';
-import { INTERNAL_NOTIFICATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
+import { INTERNAL_NOTIFICATIONS_EMAIL, RESERVATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
 import {
   buildAdminNuevaReservaHtml,
   buildAdminNuevaReservaText,
@@ -19,7 +19,7 @@ import {
   buildClienteCompraConfirmadaText,
   buildClienteVoucherEmail,
 } from '@/lib/emails/reserva-confirmada';
-import { getFromEmail, isResendConfigured, resend } from '@/lib/resend';
+import { getFromEmail } from '@/lib/resend';
 import { getPayment, isPaymentApproved, mapPaymentStatusToReservationStatus, searchPayments } from '@/lib/mercadopago';
 import { normalizeDigits, normalizeEmail, reserveNextReservationCode } from '@/lib/reservas/code';
 import { buildQueuedEmailDelivery } from '@/lib/sales/status';
@@ -114,35 +114,6 @@ function buildPriceBreakdown(input: {
     selectedExtras: rawExtras.length > 0 ? rawExtras : null,
     ...(hasBreakdown ? { extrasTotalAmount: extrasCents } : {}),
   };
-}
-
-async function trySendEmailNow(input: {
-  to: string;
-  subject: string;
-  html: string;
-  text?: string | null;
-  replyTo?: string | null;
-  from: string;
-}): Promise<string | null> {
-  if (!isResendConfigured() || !resend) return null;
-  try {
-    const { data, error } = await resend.emails.send({
-      from: input.from,
-      to: input.to,
-      subject: input.subject,
-      html: input.html,
-      text: input.text ?? undefined,
-      replyTo: input.replyTo ?? undefined,
-    });
-    if (error) {
-      console.error('[verify-direct] Resend rechazó el email:', error);
-      return null;
-    }
-    return data?.id ?? 'sent';
-  } catch (error) {
-    console.error('[verify-direct] No se pudo enviar el email ahora:', error);
-    return null;
-  }
 }
 
 export async function GET(request: Request) {
@@ -357,7 +328,7 @@ export async function POST(request: Request) {
   const customerPhone = intentData.customerPhone || payer?.phone?.number || '';
   const customerDocument = intentData.customerDocument || payer?.identification?.number || '';
   const from = getFromEmail(true);
-  const replyTo = process.env.SUPPORT_EMAIL || getFromEmail(false);
+  const replyTo = RESERVATIONS_EMAIL;
   const now = Timestamp.now();
   const peopleLabel = people === 1 ? '1 persona' : `${people} personas`;
   const priceBreakdown = buildPriceBreakdown({
@@ -406,13 +377,6 @@ export async function POST(request: Request) {
   const nextAttemptAtVoucher = shouldQueueVoucher && voucherSchedule.kind === 'scheduled'
     ? Timestamp.fromMillis(voucherSchedule.nextAttemptAtMs)
     : null;
-
-  // Los emails se envían desde /api/cron/email después de que la transacción
-  // haya creado la reserva y los jobs. Enviar antes de la transacción provoca
-  // duplicados cuando el webhook y esta verificación llegan simultáneamente.
-  const confirmSendId: string | null = null;
-  const voucherSendId: string | null = null;
-  const adminSendId: string | null = null;
 
   const referredBy = await buildReferredByFromCode({
     code: intentData.referral?.code,
@@ -534,17 +498,17 @@ export async function POST(request: Request) {
       if (!emailClienteConfirmSnap.exists()) {
         tx.set(emailClienteConfirmRef, {
           type: 'cliente_confirmacion_compra',
-          status: confirmSendId ? 'sent' : 'pending',
+          status: 'pending',
           to: customerEmail,
           from,
           replyTo,
           subject: `Compra confirmada: ${finalPackageTitle || SITE_NAME}`,
           html: htmlConfirm,
           text: textConfirm,
-          attempts: confirmSendId ? 1 : 0,
+          attempts: 0,
           lastError: null,
-          providerMessageId: confirmSendId,
-          sentAt: confirmSendId ? now : null,
+          providerMessageId: null,
+          sentAt: null,
           mercadoPagoPaymentId: String(directPaymentId),
           reservationId,
           nextAttemptAt: now,
@@ -555,15 +519,15 @@ export async function POST(request: Request) {
       if (!emailClienteVoucherSnap.exists() && shouldQueueVoucher) {
         tx.set(emailClienteVoucherRef, {
           type: 'cliente_voucher_48hs',
-          status: voucherSendId ? 'sent' : 'pending',
+          status: 'pending',
           to: customerEmail,
           from,
           replyTo,
           ...voucherEmail,
-          attempts: voucherSendId ? 1 : 0,
+          attempts: 0,
           lastError: null,
-          providerMessageId: voucherSendId,
-          sentAt: voucherSendId ? now : null,
+          providerMessageId: null,
+          sentAt: null,
           mercadoPagoPaymentId: String(directPaymentId),
           reservationId,
           nextAttemptAt: nextAttemptAtVoucher!,
@@ -575,17 +539,17 @@ export async function POST(request: Request) {
       if (!emailAdminSnap.exists() && INTERNAL_NOTIFICATIONS_EMAIL) {
         tx.set(emailAdminRef, {
           type: 'admin_aviso',
-          status: adminSendId ? 'sent' : 'pending',
+          status: 'pending',
           to: INTERNAL_NOTIFICATIONS_EMAIL,
           from,
           replyTo,
           subject: `Nueva reserva: ${finalPackageTitle || 'Paquete'} — ${customerName || customerEmail}`,
           html: htmlAdmin,
           text: textAdmin,
-          attempts: adminSendId ? 1 : 0,
+          attempts: 0,
           lastError: null,
-          providerMessageId: adminSendId,
-          sentAt: adminSendId ? now : null,
+          providerMessageId: null,
+          sentAt: null,
           mercadoPagoPaymentId: String(directPaymentId),
           reservationId,
           nextAttemptAt: now,
@@ -632,6 +596,6 @@ export async function POST(request: Request) {
     paymentStatus: directPaymentStatus,
     amountTotal,
     currency,
-    emailStatus: confirmSendId ? 'sent' : 'pending',
+    emailStatus: 'pending',
   });
 }

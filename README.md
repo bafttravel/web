@@ -70,7 +70,7 @@ Para Firebase Admin, configura **una** de estas opciones:
 
 - **Mercado Pago:** `MERCADO_PAGO_ACCESS_TOKEN`.
 - **WeeTravel:** `WETRAVEL_API_KEY`, `WETRAVEL_API_URL`, `WETRAVEL_AUTH_URL` y, según la cuenta, `WETRAVEL_PARTICIPANT_FEES` y `WETRAVEL_WEBHOOK_SECRET`. La API key alternativa `WETRAVEL_API_TOKEN` también es aceptada. Ver [configuración de WeeTravel](docs/wetravel-production.md).
-- **Emails:** `RESEND_API_KEY`; opcionalmente `RESEND_FROM_EMAIL`, `SUPPORT_EMAIL` y `BRAND_NAME`.
+- **Emails:** `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `RESERVATION_STATUS_LINK_SECRET` y `NEXT_PUBLIC_SITE_URL`. Configurá `RESEND_WEBHOOK_SECRET` para eventos de entrega. Ver [dominio, seguimiento y despacho](docs/BAFT-ADMIN.md#correos).
 - **Traducción del CMS:** `DEEPL_API_KEY` y, opcionalmente, `DEEPL_API_URL`.
 - **Tareas programadas:** `CRON_SECRET`. Para GitHub Actions también se necesita `APP_URL` como secret del repositorio.
 - **Acceso administrativo:** `NEXT_PUBLIC_ADMIN_DOMAINS` o `NEXT_PUBLIC_ADMIN_DOMAIN`, y la lista de emails permitidos configurada para el entorno (`ADMIN_EMAILS` o `ADMIN_EMAIL`, según el flujo).
@@ -81,7 +81,7 @@ Las credenciales de Firebase Admin, R2, pagos, WeeTravel y Resend son privadas. 
 
 La aplicación está configurada para desplegarse en Vercel. Configura allí las variables de entorno de Firebase, R2 y de cada integración habilitada. `vercel.json` define la región y los recursos de la ruta de carga de archivos.
 
-Los trabajos programados se ejecutan desde GitHub Actions, no desde Vercel. Configura `APP_URL` y `CRON_SECRET` en **Settings → Secrets and variables → Actions**; `CRON_SECRET` debe coincidir con el del entorno de despliegue. Los workflows procesan emails, liberan holds vencidos y reconcilian pagos de WeeTravel.
+Los trabajos programados se ejecutan desde GitHub Actions. Vercel también solicita el despacho de correos a las 11:00 UTC como respaldo diario. Configura `APP_URL` y `CRON_SECRET` en **Settings → Secrets and variables → Actions**; `CRON_SECRET` debe coincidir con el del entorno de despliegue. Los workflows procesan emails, liberan holds vencidos y reconcilian pagos de WeeTravel.
 
 La llegada a la página de éxito del checkout no confirma por sí sola un pago pendiente. La confirmación se procesa mediante las notificaciones y verificaciones del proveedor. Para los pasos de producción de WeeTravel, consulta [docs/wetravel-production.md](docs/wetravel-production.md).
 

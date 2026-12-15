@@ -60,7 +60,7 @@
     "processing": "Payment received, processing reservation",
     "processingDescription": "We are finishing your reservation. Do not pay again.",
     "confirmed": "Payment and reservation confirmed",
-    "confirmedDescription": "Your reservation is confirmed. We will email your confirmation; your voucher is sent according to the activity date.",
+    "confirmedDescription": "We’ll email your confirmation. Once fully paid, trips for today or tomorrow receive a separate voucher email right away. For later trips, we send the voucher the day before.",
     "failed": "Payment attempt not completed",
     "failedDescription": "The system reported that this attempt failed, was cancelled or expired. You can return to checkout to review your details.",
     "review": "Your payment needs review",

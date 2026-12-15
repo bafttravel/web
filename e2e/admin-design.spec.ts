@@ -323,7 +323,7 @@ test('reservation PDF download uses the shared attachment renderer and a minimal
   const confirmed = await page.evaluate(() => document.documentElement.dataset.sharedVoucherUrl || '');
   expect(new URL(confirmed).searchParams.get('text')).toContain('Estado del pago: Pago completado');
   const mail = page.frameLocator('iframe[title="Email de recordatorio con datos de prueba"]');
-  await expect(mail.getByText('¡Hola! 😊', { exact: true })).toBeVisible();
+  await expect(mail.getByRole('heading', { name: 'Voucher de tu excursión' })).toBeVisible();
   await expect(mail.getByText('Adjuntamos el voucher de tu excursión con los datos de la reserva.')).toBeVisible();
   await expect(mail.getByText(/A partir de:\s*07:30 \(salida: 08:00\)/)).toBeVisible();
   await expect(mail.getByText(/Navegación \(por pasajero\).*Lunch \(por reserva\)/)).toBeVisible();

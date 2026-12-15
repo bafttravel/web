@@ -60,7 +60,7 @@
     "processing": "Pago recibido, procesando reserva",
     "processingDescription": "Estamos terminando de registrar tu reserva. No vuelvas a pagar.",
     "confirmed": "Pago y reserva confirmados",
-    "confirmedDescription": "Tu reserva está confirmada. Te enviaremos la confirmación por email; el voucher se envía según la fecha de la actividad.",
+    "confirmedDescription": "Te enviamos la confirmación por email. Con el pago completo, si la excursión es hoy o mañana, el voucher sale en otro correo en el momento. Para fechas posteriores lo enviamos el día anterior.",
     "failed": "El intento de pago no se completó",
     "failedDescription": "El sistema informó que este intento falló, fue cancelado o venció. Podés volver al checkout para revisar los datos.",
     "review": "Tu pago requiere revisión",

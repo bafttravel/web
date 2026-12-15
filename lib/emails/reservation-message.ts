@@ -25,12 +25,12 @@ export function reservationSummary(data: {
     ? ` (salida: ${data.departureTime})`
     : '';
   return [
-    `🏔️ Excursión: ${data.experienceTitle}`,
-    `📅 Para el día: ${data.dateFormatted || 'A coordinar'}`,
-    `⏰ A partir de: ${time}${departure}`,
-    `📍 Pick up: ${pickup || 'A confirmar'}`,
-    `👤 A nombre de: ${data.customerName || 'Sin informar'}`,
-    `💳 Pago: ${data.paymentLabel}`,
+    `Excursión: ${data.experienceTitle}`,
+    `Fecha: ${data.dateFormatted || 'A coordinar'}`,
+    `A partir de: ${time}${departure}`,
+    `Punto de encuentro: ${pickup || 'A confirmar'}`,
+    `A nombre de: ${data.customerName || 'Sin informar'}`,
+    `Pago: ${data.paymentLabel}`,
   ];
 }
 
@@ -77,6 +77,10 @@ export function reservationMessageHtml(message: ReservationMessage) {
   const action = linkUrl(message.action);
   const { email, whatsapp } = supportLinks(message.support);
   const paragraphs = (lines: string[]) => lines.map((line) => escape(line).replace(/\r?\n/g, '<br>')).join('<br>');
+  const details = message.details.map(line => {
+    const safe = paragraphs([line]);
+    return /^(Reserva|Excursión|Fecha|A partir de|Punto de encuentro):/.test(line) ? `<strong>${safe}</strong>` : safe;
+  }).join('<br>');
   const link = (label: string, url: string) => `<a href="${escape(url)}" style="color:#174c3c;font-weight:600;text-decoration:underline">${escape(label)}</a>`;
   const contact = [whatsapp ? link('WhatsApp', whatsapp) : '', email ? `correo a ${link(email, `mailto:${email}`)}` : ''].filter(Boolean).join(' o por ');
   return `<!DOCTYPE html>
@@ -98,7 +102,7 @@ export function reservationMessageHtml(message: ReservationMessage) {
               <h1 style="margin:0 0 20px;font-size:28px;line-height:1.2">${escape(message.title)}</h1>
               ${(message.intro ?? []).map((line) => `<p style="margin:0 0 14px">${escape(line)}</p>`).join('\n              ')}
               ${message.status ? `<p style="margin:0 0 14px;color:#174c3c;font-weight:700">${escape(message.status)}</p>` : ''}
-              <p style="margin:0${action || contact || message.outro?.length ? ' 0 22px' : ''}">${paragraphs(message.details)}</p>
+              <p style="margin:0${action || contact || message.outro?.length ? ' 0 22px' : ''}">${details}</p>
               ${message.outro?.length ? `<p style="margin:0${action || contact ? ' 0 22px' : ''}">${paragraphs(message.outro)}</p>` : ''}
               ${action ? `<p style="margin:0${contact ? ' 0 22px' : ''}"><a href="${escape(action)}" style="display:inline-block;background-color:#174c3c;border:1px solid #174c3c;border-radius:6px;color:#fff;padding:10px 18px;mso-padding-alt:0;font-weight:700;text-decoration:none"><!--[if mso]><i style="mso-font-width:150%;mso-text-raise:18pt" hidden>&emsp;</i><![endif]--><span style="mso-text-raise:9pt">${escape(message.action!.label)}</span><!--[if mso]><i style="mso-font-width:150%" hidden>&emsp;&#8203;</i><![endif]--></a></p>` : ''}
               ${contact ? `<p style="margin:0;color:#535b54;font-size:14px">Si necesitás ayuda, escribinos por ${contact}.</p>` : ''}

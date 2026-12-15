@@ -7,7 +7,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { getPaqueteById } from '@/lib/paquetes';
-import { INTERNAL_NOTIFICATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
+import { INTERNAL_NOTIFICATIONS_EMAIL, RESERVATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
 import {
   buildAdminNuevaReservaHtml,
   buildAdminNuevaReservaText,
@@ -98,7 +98,7 @@ export async function finalizeWeTravelPaidCheckout(input: {
     status: 'reserved',
     hasConfirmedPayment: true,
   });
-  const replyTo = process.env.SUPPORT_EMAIL || getFromEmail(false);
+  const replyTo = RESERVATIONS_EMAIL;
   const siteUrl = String(process.env.NEXT_PUBLIC_SITE_URL || '').trim().replace(/\/+$/, '');
 
   const result = await runTransaction(db, async (tx) => {

@@ -2,6 +2,9 @@ import { Timestamp, type DocumentData, type DocumentSnapshot, type Firestore, ty
 import { buildEmailDeliveryState, canCancelEmailJob, emailDeliveryPathForJobType, type VentaEmailJobStatus, type VentaEmailJobType } from './email-jobs.ts';
 import { appendAuditEvent } from '../admin/audit-server.ts';
 import type { AuditActor } from '../admin/audit';
+import { adminCreationTime } from '../admin/dates.ts';
+import { EMAIL_DISPATCH_ALERT_MS } from './email-batch.ts';
+import { isProviderEmailId } from './email-receipts.ts';
 
 export type QueuedEmailJob = {
   status: VentaEmailJobStatus;
@@ -21,9 +24,44 @@ export type QueuedEmailJob = {
   nextAttemptAt?: unknown;
   createdAt?: Timestamp;
   providerMessageId?: string | null;
+  claimId?: string;
+  dispatchKey?: string;
+  firstProviderAttemptAt?: Timestamp;
+  failureKind?: string;
+  updatedAt?: Timestamp;
 };
 
 export const administratorCancellationReason = 'Envío cancelado desde el panel de administración.';
+
+// A retry is safe only with a known claim and inside Resend's 24 h idempotency window.
+export async function recoverSending(db: Firestore, actor: AuditActor) {
+  const page = await db.collection('emailJobs').where('status', '==', 'sending').limit(50).get();
+  let recovered = 0;
+  let unresolved = 0;
+  const now = Timestamp.now();
+  for (const snap of page.docs) {
+    const job = snap.data() as QueuedEmailJob;
+    if ((adminCreationTime(job.updatedAt) ?? 0) > now.toMillis() - EMAIL_DISPATCH_ALERT_MS) continue;
+    const ack = job.dispatchKey && await db.collection('emailAcknowledgements').doc(job.dispatchKey).get();
+    const providerMessageId = job.providerMessageId || (ack && ack.get('providerMessageId'));
+    if (isProviderEmailId(providerMessageId)) {
+      await finishEmailJob(db, snap.id, job, {
+        status: 'sent', nextAttemptAt: null, sentAt: job.firstProviderAttemptAt ?? now, providerMessageId,
+        attempts: (job.attempts ?? 0) + 1, lastError: null,
+      }, { status: 'sent', now, providerMessageId }, actor);
+    } else if (job.claimId && (!job.firstProviderAttemptAt || now.toMillis() - job.firstProviderAttemptAt.toMillis() < 23 * 3_600_000)) {
+      await finishEmailJob(db, snap.id, job, {
+        status: 'pending', nextAttemptAt: now, lastError: 'Intento interrumpido; se conserva la clave de envío.',
+        failureKind: job.firstProviderAttemptAt ? 'ambiguous' : 'temporary',
+      }, { status: 'queued', now, nextAttemptAt: now }, actor);
+    } else {
+      unresolved++;
+      continue;
+    }
+    recovered++;
+  }
+  return { recovered, unresolved };
+}
 
 export function emailReservationRef(db: Firestore, job: QueuedEmailJob) {
   return typeof job.reservationId === 'string' && job.reservationId && !job.reservationId.includes('/')
@@ -39,7 +77,7 @@ export function updateReservationEmailDelivery(
   update: { status: 'queued' | 'sent' | 'failed' | 'cancelled'; now: Timestamp; error?: string; providerMessageId?: string | null; nextAttemptAt?: Timestamp },
 ) {
   const data = reservation?.data();
-  if (!reservation || !data || !['cliente_confirmacion_compra', 'cliente_voucher_48hs', 'cliente_confirmacion', 'admin_aviso', 'vendedor_aviso'].includes(job.type)) return;
+  if (!reservation || !data || !['cliente_cancelacion', 'cliente_confirmacion_compra', 'cliente_voucher_48hs', 'cliente_confirmacion', 'admin_aviso', 'vendedor_aviso'].includes(job.type)) return;
   const path = emailDeliveryPathForJobType(job.type);
   const current = reservation.get(path);
   if (current?.jobId && current.jobId !== jobId) return;
@@ -62,7 +100,7 @@ export async function finishEmailJob(
   const ref = db.collection('emailJobs').doc(jobId);
   await db.runTransaction(async (tx) => {
     const current = await tx.get(ref);
-    if (current.get('status') !== 'sending') throw new Error('El estado del correo cambió durante el envío.');
+    if (current.get('status') !== 'sending' || job.claimId && job.claimId !== current.get('claimId')) throw new Error('El estado del correo cambió durante el envío.');
     const reservationRef = delivery ? emailReservationRef(db, job) : null;
     const reservation = reservationRef ? await tx.get(reservationRef) : undefined;
     tx.update(ref, { ...fields, updatedAt: delivery?.now ?? Timestamp.now() });

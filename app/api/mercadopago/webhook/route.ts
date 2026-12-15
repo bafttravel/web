@@ -2,9 +2,9 @@ import { NextResponse } from 'next/server';
 import { auditGatewayPayment, findGatewayReservationArchive } from '@/lib/sales/payment-audit';
 import { compareGatewayPayment, completedCheckoutStatuses, mercadoPagoEvidence, pendingCheckoutStatuses } from '@/lib/sales/payment-reconciliation';
 import { getPayment, isPaymentApproved, isPaymentRejected, mapPaymentStatusToReservationStatus } from '@/lib/mercadopago';
-import { getFromEmail, isResendConfigured, resend } from '@/lib/resend';
+import { getFromEmail } from '@/lib/resend';
 import { getPaqueteById } from '@/lib/paquetes';
-import { INTERNAL_NOTIFICATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
+import { INTERNAL_NOTIFICATIONS_EMAIL, RESERVATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
 import {
   buildClienteCompraConfirmadaHtml,
   buildClienteCompraConfirmadaText,
@@ -172,40 +172,6 @@ function formatDate(date: string): string {
     });
   } catch {
     return date;
-  }
-}
-
-/**
- * Envía un email con Resend si está configurado. Devuelve el id del proveedor
- * o null cuando no se pudo enviar (para que el job quede pendiente y el cron
- * lo reintente). Nunca lanza: fallar el envío no debe romper el webhook.
- */
-async function trySendEmailNow(input: {
-  to: string;
-  subject: string;
-  html: string;
-  text?: string | null;
-  replyTo?: string | null;
-  from: string;
-}): Promise<string | null> {
-  if (!isResendConfigured() || !resend) return null;
-  try {
-    const { data, error } = await resend.emails.send({
-      from: input.from,
-      to: input.to,
-      subject: input.subject,
-      html: input.html,
-      text: input.text ?? undefined,
-      replyTo: input.replyTo ?? undefined,
-    });
-    if (error) {
-      console.error('[mercadopago-webhook] Resend rechazó el email:', error);
-      return null;
-    }
-    return data?.id ?? 'sent';
-  } catch (error) {
-    console.error('[mercadopago-webhook] No se pudo enviar el email ahora:', error);
-    return null;
   }
 }
 
@@ -401,7 +367,7 @@ export async function POST(request: Request) {
       const intentComments = intentData.customerComments || null;
 
       const from = getFromEmail(true);
-      const replyTo = process.env.SUPPORT_EMAIL || getFromEmail(false);
+      const replyTo = RESERVATIONS_EMAIL;
       const now = Timestamp.now();
 
       const cartRef = doc(db, 'carts', String(cartId));
@@ -451,62 +417,6 @@ export async function POST(request: Request) {
             });
             return NextResponse.json({ received: true });
           }
-        }
-      }
-
-      // Envío inmediato de emails (no depende del cron): se preparan los
-      // cuerpos por item usando su propio código y se envían con Resend.
-      // Si el envío funciona, el job se guarda como "sent"; si no, queda
-      // "pending" para que el cron lo reintente.
-      const sendResults: { confirm: Record<string, string>; voucher: Record<string, string>; admin: Record<string, string> } = {
-        confirm: {},
-        voucher: {},
-        admin: {},
-      };
-      if (isApproved) {
-        for (let idx = 0; idx < cartItems.length; idx += 1) {
-          const it = cartItems[idx] as any;
-          const reservationId = orderId
-            ? `ord_${orderId}_${String(it.cartItemId || it.id || `idx_${idx}`)}`
-            : `mp_${paymentId}_${String(it.cartItemId || it.id || `idx_${idx}`)}`;
-          const code = reservedCodes[idx] ?? '';
-          const pkg = pkgs.get(String(it.packageId || '')) ?? null;
-          const finalTitle = String(it.packageTitle || it.experienceTitle || '') || pkg?.titulo || SITE_NAME;
-          const itemDate = String(it.date || 'sin-fecha');
-          const itemPeople = Number(it.people ?? 0) || 0;
-          const itemCurrency = String(it.currency || intentData.currency || 'ars');
-          const itemAmount = Number(it.subtotalAmount ?? it.amountTotal ?? 0) || 0;
-          const itemPeopleLabel = itemPeople === 1 ? '1 persona' : `${itemPeople} personas`;
-          const breakdown = buildPriceBreakdown({
-            rawExtras: (it as any).selectedExtras ?? intentData.selectedExtras,
-            baseSubtotalAmount: (it as any).baseSubtotalAmount ?? intentData.baseSubtotalAmount,
-            people: itemPeople,
-            currency: itemCurrency,
-            peopleLabel: itemPeopleLabel,
-          });
-          const siteUrl = String(process.env.NEXT_PUBLIC_SITE_URL ?? '').trim().replace(/\/+$/, '');
-          const itemLookupUrl = siteUrl && code ? `${siteUrl}/consultar-reserva?code=${encodeURIComponent(code)}` : undefined;
-          const itemEmailData = {
-            customerName,
-            experienceTitle: finalTitle,
-            dateFormatted: formatDate(itemDate),
-            peopleLabel: itemPeopleLabel,
-            seatsLabel: Array.isArray((it as any).selectedSeats) && (it as any).selectedSeats.length
-              ? (it as any).selectedSeats.map((s: any) => String(s)).join(', ')
-              : undefined,
-            amountFormatted: formatAmount(itemAmount || 0, itemCurrency),
-            ...breakdown,
-            reservationCode: code,
-            lookupUrl: itemLookupUrl,
-            sessionId: reservationId,
-            customerEmail,
-            customerPhone: customerPhone || undefined,
-            customerCountry: customerCountry || undefined,
-            customerComments: intentComments || undefined,
-          };
-          // Los jobs se crean dentro de la transacción y los procesa el cron.
-          // No enviar desde antes de la transacción: webhook duplicado + flujo
-          // de retorno pueden ejecutarse en paralelo y mandar dos emails.
         }
       }
 
@@ -989,22 +899,19 @@ export async function POST(request: Request) {
 
               if (!emailClienteConfirmSnap.exists() && customerEmail && isApproved) {
                 const subjectConfirm = `Compra confirmada: ${finalPackageTitle || SITE_NAME}`;
-                // Jobs "sent" cuando el envío inmediato funcionó: el cliente
-                // recibe el email aunque el cron no esté configurado.
-                const confirmSendId = sendResults.confirm[reservationId] ?? null;
                 queueSet(emailClienteConfirmRef, {
                   type: 'cliente_confirmacion_compra',
-                  status: confirmSendId ? 'sent' : 'pending',
+                  status: 'pending',
                   to: customerEmail,
                   from,
                   replyTo,
                   subject: subjectConfirm,
                   html: htmlConfirm,
                   text: textConfirm,
-                  attempts: confirmSendId ? 1 : 0,
+                  attempts: 0,
                   lastError: null,
-                  providerMessageId: confirmSendId,
-                  sentAt: confirmSendId ? now : null,
+                  providerMessageId: null,
+                  sentAt: null,
                   mercadoPagoPaymentId: String(paymentId),
                   reservationId,
                   nextAttemptAt: now,
@@ -1014,18 +921,17 @@ export async function POST(request: Request) {
               }
 
               if (!emailClienteVoucherSnap.exists() && customerEmail && isApproved && shouldQueueVoucher) {
-                const voucherSendId = sendResults.voucher[reservationId] ?? null;
                 queueSet(emailClienteVoucherRef, {
                   type: 'cliente_voucher_48hs',
-                  status: voucherSendId ? 'sent' : 'pending',
+                  status: 'pending',
                   to: customerEmail,
                   from,
                   replyTo,
                   ...voucherEmail,
-                  attempts: voucherSendId ? 1 : 0,
+                  attempts: 0,
                   lastError: null,
-                  providerMessageId: voucherSendId,
-                  sentAt: voucherSendId ? now : null,
+                  providerMessageId: null,
+                  sentAt: null,
                   mercadoPagoPaymentId: String(paymentId),
                   reservationId,
                   nextAttemptAt: nextAttemptAtVoucher!,
@@ -1036,20 +942,19 @@ export async function POST(request: Request) {
               }
 
               if (!emailAdminSnap.exists() && INTERNAL_NOTIFICATIONS_EMAIL && isApproved) {
-                const adminSendId = sendResults.admin[reservationId] ?? null;
                 queueSet(emailAdminRef, {
                   type: 'admin_aviso',
-                  status: adminSendId ? 'sent' : 'pending',
+                  status: 'pending',
                   to: INTERNAL_NOTIFICATIONS_EMAIL,
                   from,
                   replyTo,
                   subject: `Nueva reserva: ${finalPackageTitle || 'Paquete'} — ${customerName || customerEmail}`,
                   html: htmlAdmin,
                   text: textAdmin,
-                  attempts: adminSendId ? 1 : 0,
+                  attempts: 0,
                   lastError: null,
-                  providerMessageId: adminSendId,
-                  sentAt: adminSendId ? now : null,
+                  providerMessageId: null,
+                  sentAt: null,
                   mercadoPagoPaymentId: String(paymentId),
                   reservationId,
                   nextAttemptAt: now,
@@ -1299,11 +1204,13 @@ export async function POST(request: Request) {
           amount: typeof paymentInfo.transaction_amount === 'number' ? Math.round(paymentInfo.transaction_amount * 100) : null,
           currency: String(paymentInfo.currency_id ?? ''), newReservations: applied,
         }, request);
-        if (isApproved && orderId) {
-          const savedOrder = await getDoc(doc(db, 'orders', orderId));
-          const ids = savedOrder.data()?.reservationIds ?? [];
+        if (isApproved) {
+          const ids = cartItems.map((item: { cartItemId?: string; id?: string }, index: number) => {
+            const key = String(item.cartItemId || item.id || `idx_${index}`);
+            return orderId ? `ord_${orderId}_${key}` : `mp_${paymentId}_${key}`;
+          });
           const { prepareReservationOperations } = await import('@/lib/operations/lifecycle');
-          for (const id of ids) await prepareReservationOperations(String(id)).catch((error) => console.error('[operaciones]', error));
+          for (const id of ids) await prepareReservationOperations(id, true).catch((error) => console.error('[operaciones]', error));
         }
         return NextResponse.json({ received: true, processed: true });
       } catch (error) {
@@ -1413,8 +1320,7 @@ export async function POST(request: Request) {
     const htmlAdmin = buildAdminNuevaReservaHtml(emailData);
     const textAdmin = buildAdminNuevaReservaText(emailData);
     const from = getFromEmail(true);
-    const replyTo = process.env.SUPPORT_EMAIL || getFromEmail(false);
-    const directSend: { confirm?: string; voucher?: string; admin?: string } = {};
+    const replyTo = RESERVATIONS_EMAIL;
 
     // Crear o actualizar reserva en Firestore
     try {
@@ -1680,22 +1586,21 @@ export async function POST(request: Request) {
           }
         }
 
-        // Email al cliente (solo si aprobado). Si el envío inmediato
-        // funcionó, el job nace como "sent"; si no, "pending" para el cron.
+        // El primer intento se hace después de confirmar la transacción.
         if (!emailClienteConfirmSnap.exists() && customerEmail && isApproved) {
           tx.set(emailClienteConfirmRef, {
             type: 'cliente_confirmacion_compra',
-            status: directSend.confirm ? 'sent' : 'pending',
+            status: 'pending',
             to: customerEmail,
             from,
             replyTo,
             subject: `Compra confirmada: ${finalPackageTitle || SITE_NAME}`,
             html: htmlConfirm,
             text: textConfirm,
-            attempts: directSend.confirm ? 1 : 0,
+            attempts: 0,
             lastError: null,
-            providerMessageId: directSend.confirm ?? null,
-            sentAt: directSend.confirm ? now : null,
+            providerMessageId: null,
+            sentAt: null,
             mercadoPagoPaymentId: String(paymentId),
             reservationId,
             nextAttemptAt: now,
@@ -1707,15 +1612,15 @@ export async function POST(request: Request) {
         if (!emailClienteVoucherSnap.exists() && customerEmail && isApproved && shouldQueueVoucher) {
           tx.set(emailClienteVoucherRef, {
             type: 'cliente_voucher_48hs',
-            status: directSend.voucher ? 'sent' : 'pending',
+            status: 'pending',
             to: customerEmail,
             from,
             replyTo,
             ...voucherEmail,
-            attempts: directSend.voucher ? 1 : 0,
+            attempts: 0,
             lastError: null,
-            providerMessageId: directSend.voucher ?? null,
-            sentAt: directSend.voucher ? now : null,
+            providerMessageId: null,
+            sentAt: null,
             mercadoPagoPaymentId: String(paymentId),
             reservationId,
             nextAttemptAt: nextAttemptAtVoucher!,
@@ -1729,17 +1634,17 @@ export async function POST(request: Request) {
         if (!emailAdminSnap.exists() && INTERNAL_NOTIFICATIONS_EMAIL && isApproved) {
           tx.set(emailAdminRef, {
             type: 'admin_aviso',
-            status: directSend.admin ? 'sent' : 'pending',
+            status: 'pending',
             to: INTERNAL_NOTIFICATIONS_EMAIL,
             from,
             replyTo,
             subject: `Nueva reserva: ${finalPackageTitle || 'Paquete'} — ${customerName || customerEmail}`,
             html: htmlAdmin,
             text: textAdmin,
-            attempts: directSend.admin ? 1 : 0,
+            attempts: 0,
             lastError: null,
-            providerMessageId: directSend.admin ?? null,
-            sentAt: directSend.admin ? now : null,
+            providerMessageId: null,
+            sentAt: null,
             mercadoPagoPaymentId: String(paymentId),
             reservationId,
             nextAttemptAt: now,

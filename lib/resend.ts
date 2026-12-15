@@ -2,7 +2,7 @@ import { Resend } from 'resend';
 import { normalizeBrandName } from './branding.ts';
 
 const apiKey = process.env.RESEND_API_KEY;
-const fromEnv = process.env.RESEND_FROM_EMAIL ?? 'reply@tucsdigital.app';
+const fromEnv = process.env.RESEND_FROM_EMAIL ?? '';
 const brandName = normalizeBrandName(process.env.BRAND_NAME ?? 'BAFT');
 
 export const resend = apiKey ? new Resend(apiKey) : null;
@@ -34,5 +34,5 @@ export function isResendSenderConfigurationError(message: string): boolean {
 }
 
 export function isResendConfigured(): boolean {
-  return Boolean(apiKey);
+  return Boolean(apiKey && isValidResendSender(getFromEmail()));
 }

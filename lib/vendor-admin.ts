@@ -6,7 +6,8 @@ import { adminAuth, adminDb } from '@/lib/firebaseAdmin';
 import { requireAdminToken } from '@/lib/adminAuth';
 import { AccessError, vendorsCollection } from '@/lib/auth/access-server';
 import { resend, getFromEmail, isResendConfigured } from '@/lib/resend';
-import { SITE_NAME, SITE_URL } from '@/lib/constants';
+import { RESERVATIONS_EMAIL, SITE_NAME, SITE_URL } from '@/lib/constants';
+import { addressKey } from '@/lib/sales/email-receipts';
 import { siteConfig } from '@/lib/siteConfig';
 
 export const VENDORS_COLLECTION = vendorsCollection;
@@ -73,22 +74,21 @@ export function createVendorAuthUser(auth: Auth, vendor: { email: string; name: 
 export async function sendAccountPasswordLink(auth: Auth, to: string, action: 'create' | 'reset', role: 'admin' | 'vendor' = 'vendor'): Promise<boolean> {
   if (!isResendConfigured() || !resend) return false;
   const portal = role === 'admin' ? 'Panel Admin' : 'Portal de Vendedores';
-  const fromName = `${SITE_NAME} • ${portal}`;
-  const fromEmail = getFromEmail(false);
   const subject = action === 'create' ? `Tu acceso a ${portal} — ${SITE_NAME}`
     : `Restablecé tu contraseña de ${portal} — ${SITE_NAME}`;
   const instructions = action === 'create'
     ? `Creá una contraseña para entrar a ${portal}.`
     : `Usá este enlace para elegir una nueva contraseña de ${portal}.`;
   try {
+    if (adminDb && (await adminDb.collection('emailSuppressions').doc(addressKey(to)).get()).exists) return false;
     const link = await auth.generatePasswordResetLink(to, {
       url: new URL('/admin/login', SITE_URL).toString(),
       handleCodeInApp: false,
     });
     const result = await resend.emails.send({
-      from: `${fromName} <${fromEmail}>`, to, subject,
+      from: getFromEmail(), to, subject,
       text: `${instructions}\n\n${link}\n\nEl enlace es temporal y de un solo uso. Si no lo solicitaste, podés ignorar este correo.`,
-      replyTo: process.env.SUPPORT_EMAIL || fromEmail,
+      replyTo: RESERVATIONS_EMAIL,
     });
     if (result.error) console.error('[acceso] No se pudo enviar el enlace de contraseña', result.error.name);
     return Boolean(result.data?.id && !result.error);

@@ -17,6 +17,7 @@ export async function migrateVoucherSchedule(db: Firestore) {
     const candidates = page.docs.flatMap((doc) => {
       const job = doc.data() as QueuedEmailJob;
       if (!['cliente_voucher_48hs', 'cliente_confirmacion'].includes(job.type) || job.scheduledReminderAtMs != null ||
+          job.status === 'failed' && !job.nextAttemptAt ||
           (job.retryAttempts ?? 0) >= MAX_EMAIL_RETRY_ATTEMPTS) return [];
       const ref = emailReservationRef(db, job);
       return ref ? [{ doc, job, ref }] : [];
@@ -32,7 +33,7 @@ export async function migrateVoucherSchedule(db: Firestore) {
       if (!data || data.status === 'cancelled' || (data.statusLinkVersion ?? null) !== (job.statusLinkVersion ?? null) ||
           (data.emailDelivery?.customerVoucher?.jobId && data.emailDelivery.customerVoucher.jobId !== doc.id)) continue;
       const schedule = calculateVoucherReminderSchedule({
-        date: data.date, departureTime: data.operations?.pickupTime || data.departureTime,
+        date: data.date, departureTime: data.operations?.pickupTime || data.pickupPointTime || data.serviceStartTime || data.departureTime,
         timeZone: data.timeZone ?? data.timezone, nowMs: now.toMillis(),
       });
       if (schedule.kind !== 'scheduled') continue;

@@ -430,7 +430,7 @@ async function enqueueReservationEmailJob(options: {
     let voucherFields;
     if (voucherEmail) {
       const schedule = calculateVoucherReminderSchedule({
-        date: record.date, departureTime: record.operations?.pickupTime || record.departureTime,
+        date: record.date, departureTime: record.operations?.pickupTime || record.pickupPointTime || record.serviceStartTime || record.departureTime,
         timeZone: record.timeZone ?? record.timezone, nowMs: now.toMillis(),
       });
       if (schedule.kind !== 'scheduled') throw new Error('La reserva necesita una salida futura para programar el voucher.');
@@ -906,7 +906,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
       try {
         const preview = await changeReservationItinerary(adminDb, reservation, itinerary, ctx.email, payload.note, ctx.audit);
         if (!itinerary.preview) {
-          await prepareReservationOperations(reservation.id, true).catch((error) => console.error('[reservas] actualización de avisos:', error));
+          await prepareReservationOperations(reservation.id, true, itinerary.date !== reservation.date ? 'itinerary' : undefined).catch((error) => console.error('[reservas] actualización de avisos:', error));
         }
         return NextResponse.json({ success: true, itinerary: preview });
       } catch (error) {
@@ -921,7 +921,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
       const firestore = adminDb;
       if (!firestore) return NextResponse.json({ error: 'Firestore Admin no disponible.' }, { status: 503 });
       const ref = firestore.collection(COLLECTION).doc(reservation.id);
-      await firestore.runTransaction(async (tx) => {
+      const cancellationId = await firestore.runTransaction(async (tx) => {
         const snapshot = await tx.get(ref);
         const current = snapshot.data();
         if (!current) throw new Error('La reserva no existe.');
@@ -946,10 +946,20 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
           tx.update(mapRef, { seats, updatedAt: now });
         }
         const note = 'Reserva cancelada';
-        const cancelVoucher = job?.exists && canCancelEmailJob(job.get('status'));
-        if (cancelVoucher && jobRef) tx.update(jobRef, { status: 'cancelled', lastError: note, updatedAt: now });
+        const cancelVoucher = job?.get('reservationId') === ref.id && canCancelEmailJob(job.get('status'));
+        if (cancelVoucher && jobRef) tx.update(jobRef, { status: 'cancelled', lastError: note, updatedAt: now, nextAttemptAt: null, cancelledAt: now });
+        const to = normalizeEmail(current.customerEmail);
+        const notice = to && !current.emailDelivery?.customerCancellation?.jobId
+          ? firestore.collection('emailJobs').doc(`${ref.id}_cliente_cancelacion`) : null;
+        if (notice && to) {
+          tx.create(notice, buildEmailJobDocument({ type: 'cliente_cancelacion', to, from: getFromEmail(),
+            subject: note, html: '', reservationId: ref.id, now, extra: { statusLinkVersion: current.statusLinkVersion ?? null } }));
+          if (ctx.audit) appendAuditEvent(firestore, tx, ctx.audit, { module: 'emails', action: 'create', recordId: notice.id,
+            label: current.reservationCode || ref.id, after: { type: 'cliente_cancelacion', status: 'pending', reservationId: ref.id } });
+        }
         tx.update(ref, {
           status, updatedAt: now, cancelledByOperator: true,
+          ...(notice ? { 'emailDelivery.customerCancellation': buildEmailDeliveryState({ status: 'queued', now, jobId: notice.id }) } : {}),
           ...(cancelVoucher ? { 'emailDelivery.customerVoucher.status': 'cancelled', 'emailDelivery.customerVoucher.error': note, voucherScheduledAt: null } : {}),
           statusHistory: AdminFieldValue.arrayUnion({ status, actor: ctx.role, actorEmail: ctx.email, note: payload.note?.trim() || note, createdAt: now }),
         });
@@ -957,7 +967,10 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
           module: 'reservations', action: 'cancel', recordId: reservation.id, label: current.reservationCode || reservation.id,
           before: { status: current.status }, after: { status, note: payload.note?.trim() || note },
         });
+        return notice?.id;
       });
+      if (cancellationId) await sendEmailJobNow(cancellationId, { scheduled: true, actor: ctx.audit, reservationId: ref.id })
+        .catch(error => console.error('[reservas] Aviso de cancelación', error));
     }
     if (payload.updateCustomer) {
       const customer = payload.updateCustomer;
@@ -1434,7 +1447,8 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         before: { payoutStatus: previous }, after: { payoutStatus: next },
       });
     }).catch((error) => console.error('[reservas] No se pudo actualizar la comisión:', error));
-    await prepareReservationOperations(payload.reservationId, true).catch((error) => console.error('[reservas] preparación de avisos:', error));
+    const manualEmail = payload.enqueueCustomerVoucherEmail || payload.enqueueCustomerConfirmationEmail || payload.enqueueAdminNotificationEmail;
+    await prepareReservationOperations(payload.reservationId, true, manualEmail ? 'manual' : undefined).catch((error) => console.error('[reservas] preparación de avisos:', error));
 
     const emailResults: Array<{ type: string; sent: boolean; deferred?: boolean; error?: string }> = [];
     const queueEmail = async (type: 'cliente_confirmacion_compra' | 'cliente_voucher_48hs' | 'admin_aviso') => {
