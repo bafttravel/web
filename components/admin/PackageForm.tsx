@@ -965,7 +965,7 @@ export default function PackageForm(props: PackageFormProps) {
             {(Array.isArray(watch('peopleCategories')) ? watch('peopleCategories') : []).map((item: any, index: number) => (
               <div
                 key={index}
-                className="grid gap-3 rounded-lg border border-gray-200 bg-white p-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_76px_76px_40px]"
+                className="grid gap-3 rounded-lg border border-gray-200 bg-white p-3 md:grid-cols-[minmax(0,1fr)_76px_76px_40px]"
               >
                 <div className="space-y-1">
                   <Label className="text-sm text-gray-600">Nombre</Label>
@@ -978,20 +978,6 @@ export default function PackageForm(props: PackageFormProps) {
                       setValue('peopleCategories', next as any, { shouldValidate: true });
                     }}
                     placeholder="Ej: Adultos"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <Label className="text-sm text-gray-600">Clave</Label>
-                  <Input
-                    aria-label={`Clave de categoría ${index + 1}`}
-                    value={String(item?.key ?? '')}
-                    onChange={(event) => {
-                      const current = Array.isArray(watch('peopleCategories')) ? (watch('peopleCategories') as any[]) : [];
-                      const next = current.map((row, idx) => (idx === index ? { ...row, key: event.target.value } : row));
-                      setValue('peopleCategories', next as any, { shouldValidate: true });
-                    }}
-                    placeholder="adultos"
                   />
                 </div>
 

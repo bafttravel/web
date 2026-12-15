@@ -1639,8 +1639,18 @@ test('excursion package: deep links, seven panels, mobile inspector and draft ca
     await expect(page.locator('.pk-panel')).toHaveAttribute('aria-label',name);
     await page.screenshot({path:info.outputPath(`${index+1}.png`),fullPage:true});
     await expect(page.locator('.pk-panel')).toHaveCount(1);
+    if(name==='Publicación') await expect(page.getByRole('columnheader',{name:'Clave'})).toHaveCount(0);
     for(const width of [1366,390,1672]){
       await page.setViewportSize({width,height:width===390?844:941});
+      if(name==='Operación y costos'){
+        const row=page.locator('.admin-hotel-row').first();
+        if(width===390) await expect(row.getByRole('button',{name:'Ver comisiones'})).toBeVisible();
+        else {
+          await expect(row.locator('.admin-hotel-expand')).toBeHidden();
+          await expect(row.locator('.admin-hotel-rates-cell')).toBeVisible();
+          expect(await row.evaluate(el=>el.children[1].getBoundingClientRect().left>=el.children[0].getBoundingClientRect().right)).toBe(true);
+        }
+      }
       await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth),{message:name+' '+width}).toBeLessThanOrEqual(width);
       if(width===390)await page.screenshot({path:info.outputPath(`mobile-${index+1}.png`),fullPage:true});
     }
@@ -1761,6 +1771,7 @@ test('excursion package: draft keeps departures, content, costs, categories, fil
   await page.getByLabel('Costo del servicio: valor').fill('1200');
   await tab('Publicación');
   await button('Agregar categoría').click();
+  await expect(page.getByLabel(/Clave de categoría/)).toHaveCount(0);
   await page.getByLabel('Nombre de categoría 3').fill('Jóvenes');
   await tab('Contenido');
   await expect(page.getByLabel('Texto de la condición 1',{exact:true})).toHaveValue('Condición revisada');

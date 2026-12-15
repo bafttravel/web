@@ -129,11 +129,11 @@
 .pk .admin-operation-module { min-width:0 }
 .pk.pk-drawer { position:fixed; inset:0 0 0 auto; transform:none; translate:none; width:min(100%,510px); max-width:100%; height:100dvh; overflow:auto; padding:38px 10px; background:var(--soft); align-content:start }
 @media(min-width:1210px){
- .pk[data-edit=false] .admin-excursion-operations { grid-template-columns:minmax(0,1.55fr) minmax(350px,1fr); align-items:start; grid-template-rows:auto 1fr }
- .pk[data-edit=false] .admin-excursion-operations>:is(.admin-excursion-hotels,[aria-label="Comisiones de hoteles"]) { grid-row:span 2 }
- .pk[data-edit=false] .admin-hotel-table { --hotel-columns:minmax(120px,1fr) minmax(0,2.6fr) }
+ .pk[data-edit=false] .admin-excursion-operations { grid-template-columns:minmax(0,1.55fr) minmax(350px,1fr); align-items:start }
+ .pk[data-edit=false] .admin-excursion-operations>:is(.admin-excursion-hotels,[aria-label="Comisiones de hoteles"],.admin-operation-catalog-error) { grid-column:1/-1 }
 }
-@container excursion-hotels (min-width:741px){
+@container excursion-hotels (width > 640px){
+ .pk[data-edit=false] .admin-hotel-table { --hotel-columns:minmax(0,1.25fr) minmax(0,2.35fr) }
  .pk[data-edit=false] :is(.admin-hotel-row-actions,.admin-hotel-column-headings>th:last-child) { display:none }
 }
 @media(max-width:1200px){

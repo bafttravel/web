@@ -488,7 +488,6 @@ export default function PackageWorkspace({
                     <thead>
                       <tr>
                         <th>Nombre</th>
-                        <th>Clave</th>
                         <th>Mín.</th>
                         <th>Máx.</th>
                       </tr>
@@ -497,7 +496,6 @@ export default function PackageWorkspace({
                       {v.peopleCategories?.map((c) => (
                         <tr key={c.key}>
                           <td>{c.label}</td>
-                          <td>{c.key}</td>
                           <td>{c.min}</td>
                           <td>{c.max}</td>
                         </tr>

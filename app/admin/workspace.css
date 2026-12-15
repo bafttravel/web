@@ -328,7 +328,7 @@ body[data-admin-ui='true'] .admin-hotel-commission-dialog { width: min(620px, ca
 .admin-hotel-change-preview dt { font-size: var(--admin-text-caption); color: #485f83; }
 .admin-hotel-change-preview dd { font-weight: 650; color: #19375e; overflow-wrap: anywhere; }
 
-@container excursion-hotels (max-width: 740px) {
+@container excursion-hotels (max-width: 640px) {
   .admin-hotel-column-headings { grid-template-columns: minmax(0, 1fr); }
   .admin-hotel-column-headings > th:not(:first-child) { display: none; }
   .admin-hotel-rows { max-height: none; }
