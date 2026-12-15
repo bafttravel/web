@@ -1,6 +1,7 @@
 'use client';
 
 import { ChevronDown, ChevronUp, Plus, Trash2 } from 'lucide-react';
+import { useState } from 'react';
 import RichTextEditor from '@/components/admin/RichTextEditor';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -12,12 +13,14 @@ function createStepId() {
 }
 
 type Props = {
+  collapsible?:boolean;
   steps: ItineraryStepFormItem[];
   onChange: (steps: ItineraryStepFormItem[]) => void;
   disabled?: boolean;
 };
 
-export default function ItineraryStepsEditor({ steps, onChange, disabled }: Props) {
+export default function ItineraryStepsEditor({ steps, onChange, disabled,collapsible }: Props) {
+  const [selected,select]=useState('');
   const items = Array.isArray(steps) ? steps : [];
 
   const moveStep = (from: number, to: number) => {
@@ -39,10 +42,12 @@ export default function ItineraryStepsEditor({ steps, onChange, disabled }: Prop
   };
 
   const addStep = () => {
+    const id=createStepId();
+    select(id);
     onChange([
       ...items,
       {
-        id: createStepId(),
+        id,
         titulo: '',
         descripcion: '',
       },
@@ -55,7 +60,8 @@ export default function ItineraryStepsEditor({ steps, onChange, disabled }: Prop
         <div className="grid gap-3">
           {items.map((step, index) => (
             <div key={step.id} className="rounded-xl border border-gray-200 bg-white p-4">
-              <div className="flex items-start justify-between gap-3">
+              {collapsible&&<button type="button" className="flex w-full justify-between text-left" aria-expanded={selected===step.id} onClick={()=>select(selected===step.id?'':step.id)}>{index+1}. {step.titulo||'Paso sin título'}<ChevronDown size={18}/></button>}
+              {(!collapsible||selected===step.id)&&<div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 flex-1 space-y-4">
                   <div className="flex items-center gap-2">
                     <div className="inline-flex h-7 min-w-7 items-center justify-center rounded-full bg-gray-900 px-2 text-xs font-semibold text-white">
@@ -67,6 +73,7 @@ export default function ItineraryStepsEditor({ steps, onChange, disabled }: Prop
                   <div>
                     <Label className="text-sm">Título (opcional)</Label>
                     <Input
+                      aria-label={`Título del paso ${index+1}`}
                       value={step.titulo}
                       onChange={(event) => updateStep(index, { titulo: event.target.value })}
                       placeholder="Ej: Día 1 · Llegada"
@@ -120,7 +127,7 @@ export default function ItineraryStepsEditor({ steps, onChange, disabled }: Prop
                     <Trash2 className="h-4 w-4" />
                   </Button>
                 </div>
-              </div>
+              </div>}
             </div>
           ))}
         </div>

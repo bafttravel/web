@@ -14,11 +14,11 @@ const category = {
 const excursionType = { id: 'naturaleza', value: 'naturaleza', label: 'Naturaleza' };
 const defaultCondiciones = DEFAULT_CONDICIONES.map((condition) => ({ ...condition }));
 
-export default function ExcursionEditorPreview({ mode }: { mode: 'create' | 'edit' }) {
+export default function ExcursionEditorPreview({ mode,directory }: { mode: 'create' | 'edit';directory:import('@/lib/operations/types').Counterparty[] }) {
   const editor = usePackageEditorState({ defaultCondiciones });
   const [cover, setCover] = useState(mode === 'edit' ? ['/images/pexels-igor-fedoriv-315288-1260991.jpg'] : []);
   const [result, setResult] = useState('');
-  const { register, control, watch, setValue, handleSubmit, formState: { errors } } = useForm<PackageAdminFormData>({
+  const { register, control, watch, setValue, handleSubmit, reset, formState: { errors } } = useForm<PackageAdminFormData>({
     resolver: zodResolver(packageAdminFormSchema),
     defaultValues: {
       ...packageAdminDefaultValues, titulo: mode === 'edit' ? 'Pasarelas del glaciar' : '',
@@ -28,8 +28,8 @@ export default function ExcursionEditorPreview({ mode }: { mode: 'create' | 'edi
   });
 
   return <form onSubmit={handleSubmit(({ titulo }) => setResult(`Formulario enviado: ${titulo}`), () => setResult('Formulario inválido'))}>
-    <PackageForm mode={mode} categorias={[category]} excursionTypes={[excursionType]} onCreateExcursionType={async () => null}
-      register={register} control={control} watch={watch} setValue={setValue} errors={errors}
+    <PackageForm mode={mode} onDiscard={()=>{reset();editor.setAddons([]);editor.setSalidas([]);editor.setIncludeItems([])}} categorias={[category]} excursionTypes={[excursionType]} onCreateExcursionType={async () => null}
+      directory={directory} register={register} control={control} watch={watch} setValue={setValue} errors={errors}
       includeItems={editor.includeItems} onIncludeItemsChange={editor.setIncludeItems}
       selectedTransportes={editor.selectedTransportes} onSelectedTransportesChange={editor.setSelectedTransportes}
       noIncludeItems={editor.noIncludeItems} onNoIncludeItemsChange={editor.setNoIncludeItems}

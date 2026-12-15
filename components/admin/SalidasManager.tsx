@@ -14,6 +14,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea';
 
 type Props = {
+  readOnly?:boolean;
+  currency?:string;
   salidas: Salida[];
   onSalidasChange: (salidas: Salida[]) => void;
 };
@@ -54,9 +56,8 @@ function makeSalida(draft: Draft, fecha: string, id?: string): Salida {
   };
 }
 
-export default function SalidasManager({ salidas, onSalidasChange }: Props) {
-  const PAGE_SIZE_OPTIONS = [10, 25, 50] as const;
-  const today = toIso(new Date());
+const PAGE_SIZE_OPTIONS = [10, 25, 50] as const;
+export function useDepartureDraft(){
   const [month, setMonth] = useState(() => {
     const date = new Date();
     return new Date(date.getFullYear(), date.getMonth(), 1);
@@ -67,6 +68,15 @@ export default function SalidasManager({ salidas, onSalidasChange }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(PAGE_SIZE_OPTIONS[0]);
+  return {month,setMonth,rangeStart,setRangeStart,rangeEnd,setRangeEnd,draft,setDraft,editingId,setEditingId,page,setPage,pageSize,setPageSize};
+}
+export default function SalidasManager(props:Props){
+  const state=useDepartureDraft();
+  return <DeparturePanel {...props} state={state}/>;
+}
+export function DeparturePanel({salidas,onSalidasChange,readOnly,currency,state}:Props&{state:ReturnType<typeof useDepartureDraft>}){
+  const {month,setMonth,rangeStart,setRangeStart,rangeEnd,setRangeEnd,draft,setDraft,editingId,setEditingId,page,setPage,pageSize,setPageSize}=state;
+  const today = toIso(new Date());
 
   const datesByIso = useMemo(() => new Set(salidas.map((salida) => salida.fecha)), [salidas]);
   const sortedSalidas = useMemo(() => [...salidas].sort((a, b) => a.fecha.localeCompare(b.fecha)), [salidas]);
@@ -106,7 +116,7 @@ export default function SalidasManager({ salidas, onSalidasChange }: Props) {
   };
 
   const addRange = () => {
-    if (!rangeStart || !rangeEnd || rangeStart > rangeEnd) {
+    if (!rangeStart || (!rangeEnd&&!currency) || (rangeEnd&&rangeStart > rangeEnd)) {
       toast.error('Elegí un rango de fechas válido.');
       return;
     }
@@ -117,7 +127,7 @@ export default function SalidasManager({ salidas, onSalidasChange }: Props) {
 
     const next = [...salidas];
     const cursor = parseIso(rangeStart);
-    const end = parseIso(rangeEnd);
+    const end = parseIso(rangeEnd||rangeStart);
     let added = 0;
     while (cursor <= end) {
       const date = toIso(cursor);
@@ -176,13 +186,13 @@ export default function SalidasManager({ salidas, onSalidasChange }: Props) {
   };
 
   return (
-    <div className="space-y-5">
+    <div className={currency?'pk-dates':'space-y-5'}>
       {!editingId ? (
         <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
           <div className="rounded-xl border border-gray-200 bg-white p-4">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-sm font-semibold text-gray-900">Seleccioná las fechas</p>
+                <p className="text-sm font-semibold text-gray-900">{currency?'Calendario de salidas':'Seleccioná las fechas'}</p>
                 <p className="mt-1 text-xs text-gray-500">Un clic para una fecha, dos para completar un rango.</p>
               </div>
               <div className="flex items-center gap-1">
@@ -208,13 +218,13 @@ export default function SalidasManager({ salidas, onSalidasChange }: Props) {
 
           <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
             <div className="flex items-center justify-between"><div><p className="text-sm font-semibold text-gray-900">Agregar fechas</p><p className="mt-1 text-xs text-gray-500">Los datos se aplican al rango elegido.</p></div>{rangeStart ? <button type="button" onClick={() => { setRangeStart(''); setRangeEnd(''); }} className="text-gray-400 hover:text-gray-700" aria-label="Limpiar selección"><X className="h-4 w-4" /></button> : null}</div>
-            <div className="mt-4 space-y-3">
+            <fieldset disabled={readOnly} className="mt-4 space-y-3">
               <div className="grid grid-cols-2 gap-2"><div><Label htmlFor="salidas-desde" className="text-xs">Desde</Label><AdminDatePicker id="salidas-desde" min={today} value={rangeStart} onValueChange={setRangeStart} className="mt-1" /></div><div><Label htmlFor="salidas-hasta" className="text-xs">Hasta</Label><AdminDatePicker id="salidas-hasta" min={rangeStart || today} value={rangeEnd} onValueChange={setRangeEnd} className="mt-1" /></div></div>
               <div><Label htmlFor="salidas-precio" className="text-xs">Precio por persona</Label><FormattedAmountInput id="salidas-precio" value={draft.precio} onChange={(value) => setDraft((prev) => ({ ...prev, precio: value }))} className="mt-1 bg-white" /></div>
               <div><Label htmlFor="salidas-moneda" className="text-xs">Moneda</Label><Select value={draft.moneda} onValueChange={(value: Draft['moneda']) => setDraft((prev) => ({ ...prev, moneda: value }))}><SelectTrigger id="salidas-moneda" className="mt-1 bg-white"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ARS">ARS</SelectItem><SelectItem value="USD">USD</SelectItem><SelectItem value="EUR">EUR</SelectItem></SelectContent></Select></div>
               <div><Label htmlFor="salidas-ciudad" className="text-xs">Ciudad de salida</Label><Input id="salidas-ciudad" value={draft.ciudadSalida} onChange={(event) => setDraft((prev) => ({ ...prev, ciudadSalida: event.target.value }))} className="mt-1 bg-white" placeholder="Opcional" /></div>
-              <Button type="button" onClick={addRange} className="w-full"><Plus className="mr-2 h-4 w-4" />Agregar fechas</Button>
-            </div>
+              {readOnly?<p className="pk-note">Activá el modo edición para agregar fechas al borrador.</p>:<Button type="button" onClick={addRange} className="w-full"><Plus className="mr-2 h-4 w-4" />Agregar fechas</Button>}
+            </fieldset>
           </div>
         </div>
       ) : (
@@ -222,7 +232,7 @@ export default function SalidasManager({ salidas, onSalidasChange }: Props) {
           <div className="flex items-center justify-between"><p className="text-sm font-semibold text-gray-900">Editar salida · {formatDate(draft.fecha)}</p><Button type="button" variant="ghost" size="icon" onClick={resetEditor} aria-label="Cancelar edición"><X className="h-4 w-4" /></Button></div>
           <div className="mt-4 grid gap-3 md:grid-cols-3"><div><Label htmlFor="edit-fecha" className="text-xs">Ida</Label><AdminDatePicker id="edit-fecha" min={today} value={draft.fecha} onValueChange={(fecha) => setDraft((prev) => ({ ...prev, fecha }))} className="mt-1" /></div><div><Label htmlFor="edit-vuelta" className="text-xs">Vuelta</Label><AdminDatePicker id="edit-vuelta" min={draft.fecha || today} value={draft.fechaVuelta} onValueChange={(fechaVuelta) => setDraft((prev) => ({ ...prev, fechaVuelta }))} className="mt-1" /></div><div><Label htmlFor="edit-precio" className="text-xs">Precio</Label><FormattedAmountInput id="edit-precio" value={draft.precio} onChange={(value) => setDraft((prev) => ({ ...prev, precio: value }))} className="mt-1 bg-white" /></div></div>
           <div className="mt-3 grid gap-3 md:grid-cols-2"><div><Label htmlFor="edit-ciudad" className="text-xs">Ciudad de salida</Label><Input id="edit-ciudad" value={draft.ciudadSalida} onChange={(event) => setDraft((prev) => ({ ...prev, ciudadSalida: event.target.value }))} className="mt-1 bg-white" /></div><div><Label htmlFor="edit-observaciones" className="text-xs">Observaciones</Label><Textarea id="edit-observaciones" value={draft.observaciones} onChange={(event) => setDraft((prev) => ({ ...prev, observaciones: event.target.value }))} className="mt-1 bg-white" rows={1} /></div></div>
-          <div className="mt-3 flex justify-end"><Button type="button" onClick={saveEdit}>Guardar cambios</Button></div>
+          <div className="mt-3 flex justify-end"><Button type="button" onClick={saveEdit}>{currency?'Aplicar al borrador':'Guardar cambios'}</Button></div>
         </div>
       )}
 
@@ -278,14 +288,14 @@ export default function SalidasManager({ salidas, onSalidasChange }: Props) {
                       {salida.ciudadSalida ? <span className="truncate">{salida.ciudadSalida}</span> : null}
                     </div>
                   </div>
-                  <div className="flex shrink-0 gap-1">
+                  {!readOnly&&<div className="flex shrink-0 gap-1">
                     <Button type="button" variant="ghost" size="icon" onClick={() => editSalida(salida)} disabled={Boolean(editingId)} aria-label={`Editar salida ${formatDate(salida.fecha)}`}>
                       <Pencil className="h-4 w-4" />
                     </Button>
                     <Button type="button" variant="ghost" size="icon" onClick={() => removeSalida(salida.id)} disabled={Boolean(editingId)} aria-label={`Eliminar salida ${formatDate(salida.fecha)}`}>
                       <Trash2 className="h-4 w-4 text-red-500" />
                     </Button>
-                  </div>
+                  </div>}
                 </div>
               ))}
             </div>
@@ -307,6 +317,8 @@ export default function SalidasManager({ salidas, onSalidasChange }: Props) {
           </>
         )}
       </div>
+      {currency&&<section className="pk-box"><header><div><h2>Configuración de salidas</h2><p>Control de fechas y precios.</p></div></header>
+        <div className="pk-metrics"><div><b>{salidas.length}</b><small>Fechas cargadas</small></div><div><b>{currency}</b><small>Moneda base</small></div></div></section>}
     </div>
   );
 }

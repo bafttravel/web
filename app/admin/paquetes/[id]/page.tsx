@@ -1,11 +1,12 @@
 'use client';
 
-import { use, useState, useEffect, useMemo } from 'react';
+import { use, useRef, useState, useEffect, useMemo } from 'react';
+import { packageAddonsSchema } from '@/lib/packages/package-addons';
 import { useRouter } from 'next/navigation';
 import { operationsFetch } from '@/lib/operations/client';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDocFromServer } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { UploadError, uploadMultipleImages } from '@/lib/utils/upload';
+import { uploadImage } from '@/lib/utils/upload';
 import { deleteBlobByKey, getBlobKeyFromUrl } from '@/lib/utils/blob';
 import { useForm, type FieldErrors } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -18,7 +19,12 @@ import { revalidateFrontPaths } from '@/lib/revalidate';
 import type { Paquete, Categoria } from '@/types';
 import PackageForm from '@/components/admin/PackageForm';
 import { usePackageEditorState } from '@/components/admin/usePackageEditorState';
-import { countFeaturedPackages, createExcursionType, fetchActiveCategorias, subscribeExcursionTypes } from '@/lib/packages/admin-queries';
+import {
+  countFeaturedPackages,
+  createExcursionType,
+  fetchActiveCategorias,
+  subscribeExcursionTypes,
+} from '@/lib/packages/admin-queries';
 import { syncPackageCategoryData } from '@/lib/packages/category-utils';
 import { normalizePeopleCategories } from '@/lib/packages/people-categories';
 import { isManualBookingEnabled } from '@/lib/packages/resolve-departure';
@@ -27,10 +33,9 @@ import {
   countFormErrors,
   findFirstErrorPath,
   getFieldLabelFromPath,
-  scrollToFormTarget,
 } from '@/lib/packages/admin-submit-feedback';
 import {
-  DEFAULT_CONDICIONES,
+  getInvalidPackageSalidasSummary,
   buildPackageAdminPayload,
   dataURLtoFile,
   normalizePackageCategoryIds,
@@ -53,9 +58,15 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
   const [destacadosCount, setDestacadosCount] = useState(0);
   const [wasDestacado, setWasDestacado] = useState(false);
   const router = useRouter();
-  const defaultCondiciones = useMemo(() => DEFAULT_CONDICIONES.map((item) => ({ ...item })), []);
+  const defaultCondiciones = useMemo(() => [], []);
   const editor = usePackageEditorState({ defaultCondiciones });
   const hydrateFromPackage = editor.hydrateFromPackage;
+
+  const [revision, reload] = useState(0);
+  const [generation, remount] = useState(0);
+  const [problem, setProblem] = useState<{ path: string; index?: number }>();
+  const submitLock = useRef(false);
+  const uploads = useRef(new Map<string, { url: string; key: string }>());
 
   const {
     register,
@@ -75,22 +86,20 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
     const controller = new AbortController();
     const fetchData = async () => {
       try {
-        const [catData, destacadosOtros] = await Promise.all([
-          fetchActiveCategorias(),
-          countFeaturedPackages(id),
-        ]);
+        const [catData, destacadosOtros] = await Promise.all([fetchActiveCategorias(), countFeaturedPackages(id)]);
         if (controller.signal.aborted) return;
         setCategorias(catData);
         setDestacadosCount(destacadosOtros);
 
         // Cargar paquete
         const docRef = doc(db, 'paquetes', id);
-        const docSnap = await getDoc(docRef);
+        const docSnap = await getDocFromServer(docRef);
         if (controller.signal.aborted) return;
 
         if (docSnap.exists()) {
           const privateData = await operationsFetch<{ operations: NonNullable<PackageAdminFormData['operations']> }>(
-            `/api/admin/package-operations?id=${encodeURIComponent(id)}`, { signal: controller.signal },
+            `/api/admin/package-operations?id=${encodeURIComponent(id)}`,
+            { signal: controller.signal }
           );
           if (controller.signal.aborted) return;
           const data = syncPackageCategoryData(docSnap.data() as Paquete, catData);
@@ -103,8 +112,8 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
           setValue('mostrarItinerario', Boolean(data.mostrarItinerario));
           setValue(
             'itinerarioSteps',
-            Array.isArray((data as any).itinerarioSteps) && (data as any).itinerarioSteps.length > 0
-              ? (data as any).itinerarioSteps
+            Array.isArray(data.itinerarioSteps) && data.itinerarioSteps.length > 0
+              ? data.itinerarioSteps.map((step) => ({ ...step, titulo: step.titulo ?? '', descripcion: step.descripcion ?? '' }))
               : data.itinerario
                 ? [{ id: `step-${Date.now()}`, titulo: '', descripcion: data.itinerario }]
                 : []
@@ -113,9 +122,9 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
           setValue('categoriaIds', normalizePackageCategoryIds(data.categoriaIds ?? [], data.categoriaId ?? null));
           setValue('tipos', normalizePackageTypes(data.tipos ?? [data.tipo]));
           setValue('precio', data.precio);
-          setValue('tarifaEspecialHabilitada', Boolean((data as any).precioDescuentoPrimerosCupos));
-          setValue('tarifaEspecialPrecio', (data as any).precioDescuentoPrimerosCupos ?? 0);
-          setValue('tarifaEspecialFechaLimite', (data as any).tarifaEspecialFechaLimite || '');
+          setValue('tarifaEspecialHabilitada', Boolean(data.precioDescuentoPrimerosCupos));
+          setValue('tarifaEspecialPrecio', data.precioDescuentoPrimerosCupos ?? 0);
+          setValue('tarifaEspecialFechaLimite', data.tarifaEspecialFechaLimite || '');
           setValue('moneda', data.moneda || 'ARS');
           setValue('mostrarDesde', data.mostrarDesde ?? true); // Default true para retrocompatibilidad
           setValue('duracion', data.duracion);
@@ -125,16 +134,22 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
           setValue('maxPersonasPorReserva', maxPersonas);
           setValue(
             'minLeadHours',
-            typeof (data.bookingConfig as any)?.minLeadHours === 'number'
-              ? Math.max(0, Math.floor(Number((data.bookingConfig as any).minLeadHours)))
+            typeof data.bookingConfig?.minLeadHours === 'number'
+              ? Math.max(0, Math.floor(Number(data.bookingConfig.minLeadHours)))
               : 48
           );
-          setValue('peopleCategories', normalizePeopleCategories((data.bookingConfig as any)?.peopleCategories, maxPersonas));
+          setValue('peopleCategories', normalizePeopleCategories(data.bookingConfig?.peopleCategories, maxPersonas));
           setValue('visible', data.visible);
           setValue('destacado', data.destacado);
           setValue('ctaWhatsApp', data.ctaWhatsApp);
           reset(getValues());
           hydrateFromPackage(data, { getBlobKeyFromUrl });
+
+          setProblem(undefined);
+          setSubmitState('idle');
+          setSubmitMessage('');
+          uploads.current.clear();
+          remount((n) => n + 1);
         } else {
           setCurrentPackage(null);
           toast.error('Excursion no encontrada');
@@ -152,7 +167,7 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
 
     fetchData();
     return () => controller.abort();
-  }, [getValues, hydrateFromPackage, id, reset, router, setValue]);
+  }, [revision, getValues, hydrateFromPackage, id, reset, router, setValue]);
 
   useEffect(() => {
     const unsubscribe = subscribeExcursionTypes(
@@ -172,148 +187,57 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
   };
 
   const onSubmit = async (data: PackageAdminFormData) => {
-    if (!currentPackage || !data.operations) { toast.error('No se cargaron todas las condiciones comerciales. Recargá antes de guardar para no perder datos.'); return; }
-    setSubmitState('saving');
-    setSubmitMessage('Preparando los cambios para guardar...');
-    if (
-      editor.imagenTarjetaPreview.length === 0 ||
-      editor.imagenPortadaMobilePreview.length === 0 ||
-      editor.imagenPortadaDesktopPreview.length === 0
-    ) {
+    function reject(path: string, message: string, index?: number) {
+      setProblem({ path, index });
       setSubmitState('error');
-      setSubmitMessage('Faltan imagenes obligatorias. Carga tarjeta, portada mobile y portada PC para continuar.');
-      toast.error('Debes agregar imagen de tarjeta, portada mobile y portada PC');
-      scrollToFormTarget('#imagenes-section');
-      return;
+      setSubmitMessage(message);
+      toast.error(message);
     }
+    if (!currentPackage || !data.operations) return reject('operations', 'No se cargaron las condiciones comerciales.');
+    const invalid = getInvalidPackageSalidasSummary(editor.salidas);
+    if (invalid.invalidCount) return reject('salidas', invalid.reasons[0]);
+    const validated = packageAddonsSchema.safeParse(
+      editor.addons.map((item) => ({ ...item, title: item.title.trim(), image: item.image.startsWith('data:') ? '' : item.image }))
+    );
+    if (!validated.success) {
+      const issue = validated.error.issues[0];
+      return reject('addons', issue.message, Number(issue.path[0] ?? 0));
+    }
+    const badPrice = editor.addons.findIndex((item) => item.price <= 0);
+    if (badPrice >= 0) return reject('addons', 'El precio por reserva debe ser mayor a cero.', badPrice);
+    const incomplete = editor.condicionesItems.findIndex((c) => !!c.titulo.trim() !== !!c.texto.trim());
+    if (incomplete >= 0)
+      return reject('condiciones', 'Completá el título y el texto de la condición ' + (incomplete + 1) + '.', incomplete);
+    if (!editor.imagenTarjetaPreview[0] || !editor.imagenPortadaMobilePreview[0] || !editor.imagenPortadaDesktopPreview[0])
+      return reject('imagenes', 'Cargá la tarjeta, la portada móvil y la portada PC.');
     setSaving(true);
+    setSubmitState('saving');
+    setSubmitMessage('Preparando los cambios para guardar…');
+    async function asset(url: string, name: string, key?: string | null) {
+      if (!url.startsWith('data:')) return { url, key: key || getBlobKeyFromUrl(url) || '' };
+      const cached = uploads.current.get(url);
+      if (cached) return cached;
+      const result = await uploadImage(dataURLtoFile(url, 'paquete-' + name + '-' + Date.now() + '.jpg'));
+      uploads.current.set(url, result);
+      return result;
+    }
     try {
-      const isDataUrl = (value: string) => value.startsWith('data:');
-      const cardPreview = editor.imagenTarjetaPreview[0] ?? '';
-      const coverMobilePreview = editor.imagenPortadaMobilePreview[0] ?? '';
-      const coverDesktopPreview = editor.imagenPortadaDesktopPreview[0] ?? '';
-
-      const finalCard = {
-        url: cardPreview,
-        key: editor.imagenTarjetaKey || getBlobKeyFromUrl(cardPreview) || '',
-      };
-      if (isDataUrl(cardPreview)) {
-        toast.info('Subiendo imagen de tarjeta...', { id: 'upload-card' });
-        const [result] = await uploadMultipleImages([
-          dataURLtoFile(cardPreview, `paquete-card-${Date.now()}.jpg`),
-        ]);
-        finalCard.url = result.url;
-        finalCard.key = result.key;
-        const keyToDelete = editor.originalImagenTarjetaKey ?? getBlobKeyFromUrl(editor.imagenTarjetaOriginal);
-        if (keyToDelete) {
-          await deleteBlobByKey(keyToDelete).catch((error) => {
-            console.error('[paquetes] error borrando imagen de tarjeta:', error);
-          });
+      const finalCard = await asset(editor.imagenTarjetaPreview[0], 'card', editor.imagenTarjetaKey);
+      const finalCoverMobile = await asset(editor.imagenPortadaMobilePreview[0], 'mobile', editor.imagenPortadaMobileKey);
+      const finalCoverDesktop = await asset(editor.imagenPortadaDesktopPreview[0], 'desktop', editor.imagenPortadaDesktopKey);
+      const gallery = [];
+      for (const image of editor.galleryAssets) gallery.push(await asset(image.url, 'gallery', image.key));
+      const galeriaUrls = gallery.map((x) => x.url);
+      const galeriaKeys = gallery.map((x) => x.key);
+      const addons = [];
+      for (const item of editor.addons) {
+        if (!item.image.startsWith('data:')) {
+          addons.push(item);
+          continue;
         }
-        toast.success('Imagen de tarjeta actualizada', { id: 'upload-card' });
+        const image = await asset(item.image, 'addon');
+        addons.push({ ...item, image: image.url, imageKey: image.key });
       }
-
-      const finalCoverMobile = {
-        url: coverMobilePreview,
-        key: editor.imagenPortadaMobileKey || getBlobKeyFromUrl(coverMobilePreview) || '',
-      };
-      if (isDataUrl(coverMobilePreview)) {
-        toast.info('Subiendo imagen de portada mobile...', { id: 'upload-cover-mobile' });
-        const [result] = await uploadMultipleImages([
-          dataURLtoFile(coverMobilePreview, `paquete-cover-mobile-${Date.now()}.jpg`),
-        ]);
-        finalCoverMobile.url = result.url;
-        finalCoverMobile.key = result.key;
-        const keyToDelete = editor.originalImagenPortadaMobileKey ?? getBlobKeyFromUrl(editor.imagenPortadaMobileOriginal);
-        if (keyToDelete) {
-          await deleteBlobByKey(keyToDelete).catch((error) => {
-            console.error('[paquetes] error borrando imagen de portada mobile:', error);
-          });
-        }
-        toast.success('Imagen de portada mobile actualizada', { id: 'upload-cover-mobile' });
-      }
-
-      const finalCoverDesktop = {
-        url: coverDesktopPreview,
-        key: editor.imagenPortadaDesktopKey || getBlobKeyFromUrl(coverDesktopPreview) || '',
-      };
-      if (isDataUrl(coverDesktopPreview)) {
-        toast.info('Subiendo imagen de portada PC...', { id: 'upload-cover-desktop' });
-        const [result] = await uploadMultipleImages([
-          dataURLtoFile(coverDesktopPreview, `paquete-cover-desktop-${Date.now()}.jpg`),
-        ]);
-        finalCoverDesktop.url = result.url;
-        finalCoverDesktop.key = result.key;
-        const keyToDelete = editor.originalImagenPortadaDesktopKey ?? getBlobKeyFromUrl(editor.imagenPortadaDesktopOriginal);
-        if (keyToDelete) {
-          await deleteBlobByKey(keyToDelete).catch((error) => {
-            console.error('[paquetes] error borrando imagen de portada PC:', error);
-          });
-        }
-        toast.success('Imagen de portada PC actualizada', { id: 'upload-cover-desktop' });
-      }
-
-      let uploadedGalleryResults: { url: string; key: string }[] = [];
-      const dataUrlGaleria = editor.galleryAssets.filter((asset) => isDataUrl(asset.url));
-      if (dataUrlGaleria.length > 0) {
-        toast.info('Subiendo imágenes de galería...', { id: 'upload-gal' });
-        const files = dataUrlGaleria.map((asset, index) =>
-          dataURLtoFile(asset.url, `paquete-gallery-${Date.now()}-${index}.jpg`)
-        );
-        uploadedGalleryResults = await uploadMultipleImages(files);
-        toast.success('Galería actualizada', { id: 'upload-gal' });
-      }
-
-      const finalGalleryAssets = editor.galleryAssets.map((asset) => {
-        if (isDataUrl(asset.url)) {
-          const nextResult = uploadedGalleryResults.shift();
-          if (!nextResult) {
-            return { url: asset.url, key: asset.key ?? '' };
-          }
-          return { url: nextResult.url, key: nextResult.key };
-        }
-        const key = asset.key ?? getBlobKeyFromUrl(asset.url) ?? '';
-        return { url: asset.url, key };
-      });
-
-      const galeriaUrls = finalGalleryAssets.map((asset) => asset.url);
-      const galeriaKeys = finalGalleryAssets.map((asset) => asset.key);
-
-      const keysToDelete = new Set<string>();
-      if (editor.originalImagenTarjetaKey && finalCard.key && editor.originalImagenTarjetaKey !== finalCard.key) {
-        keysToDelete.add(editor.originalImagenTarjetaKey);
-      }
-      if (
-        editor.originalImagenPortadaMobileKey &&
-        finalCoverMobile.key &&
-        editor.originalImagenPortadaMobileKey !== finalCoverMobile.key
-      ) {
-        keysToDelete.add(editor.originalImagenPortadaMobileKey);
-      }
-      if (
-        editor.originalImagenPortadaDesktopKey &&
-        finalCoverDesktop.key &&
-        editor.originalImagenPortadaDesktopKey !== finalCoverDesktop.key
-      ) {
-        keysToDelete.add(editor.originalImagenPortadaDesktopKey);
-      }
-      const finalGalleryKeySet = new Set(galeriaKeys.filter((key): key is string => Boolean(key)));
-      editor.originalGaleriaKeys.forEach((key) => {
-        if (key && !finalGalleryKeySet.has(key)) {
-          keysToDelete.add(key);
-        }
-      });
-
-      if (keysToDelete.size > 0) {
-        const deletions = Array.from(keysToDelete);
-        const results = await Promise.allSettled(deletions.map((key) => deleteBlobByKey(key)));
-        results.forEach((result, idx) => {
-          if (result.status === 'rejected') {
-            console.error('[paquetes] error borrando blob:', deletions[idx], result.reason);
-          }
-        });
-      }
-
       const slug = slugify(data.titulo);
 
       const sanitizedData = {
@@ -326,7 +250,7 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
           tagItems: editor.tagItems,
           noIncludeItems: editor.noIncludeItems,
           condicionesItems: editor.condicionesItems,
-          addons: editor.addons,
+          addons,
           salidas: editor.salidas,
           fechaVencimiento: editor.fechaVencimiento,
           imageData: {
@@ -348,63 +272,72 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
         }),
       };
 
-      // Subir imágenes nuevas de adicionales (dataURL) y reinyectar URLs finales
-      const dataUrlAddons = editor.addons.filter((addon) => addon.image.startsWith('data:'));
-      if (dataUrlAddons.length > 0) {
-        toast.info('Subiendo imágenes de adicionales...', { id: 'upload-addons' });
-        const addonFiles = dataUrlAddons.map((addon, index) =>
-          dataURLtoFile(addon.image, `paquete-addon-${Date.now()}-${index}.jpg`)
+      const previousDates = currentPackage.bookingConfig?.dates;
+      if (previousDates) {
+        // A package price edit must not rewrite historical rates or reopen disabled dates.
+        const previousByDate = new Map(previousDates.map((row) => [row.date, row]));
+        const oldRates = new Map(currentPackage.salidas?.map((row) => [row.fecha, row.precio]));
+        const dates = sanitizedData.bookingConfig.dates.map((row) => {
+          const previous = previousByDate.get(row.date);
+          if (!previous) return row;
+          return oldRates.get(row.date) === row.price ? previous : { ...previous, price: row.price };
+        });
+        const unchanged = JSON.stringify(currentPackage.salidas ?? []) === JSON.stringify(editor.salidas);
+        Object.assign(
+          sanitizedData.bookingConfig,
+          unchanged ? { dates: previousDates, hasSpecificDates: currentPackage.bookingConfig?.hasSpecificDates } : { dates }
         );
-        const addonResults = await uploadMultipleImages(addonFiles);
-        const urlById = new Map<string, { url: string; key: string }>();
-        dataUrlAddons.forEach((addon, index) => {
-          const result = addonResults[index];
-          if (result) urlById.set(addon.id, result);
-        });
-        (sanitizedData as any).addons = ((sanitizedData as any).addons ?? []).map((addon: any) => {
-          const uploaded = urlById.get(String(addon?.id ?? ''));
-          return uploaded ? { ...addon, image: uploaded.url, imageKey: uploaded.key } : addon;
-        });
-        toast.success('Imágenes de adicionales actualizadas', { id: 'upload-addons' });
       }
-
-      // Borrar blobs de adicionales eliminados o reemplazados
-      const previousAddons = Array.isArray((currentPackage as any)?.addons) ? ((currentPackage as any).addons as any[]) : [];
-      const finalAddonKeySet = new Set(
-        (((sanitizedData as any).addons ?? []) as any[])
-          .map((addon: any) => String(addon?.imageKey ?? '').trim())
-          .filter(Boolean)
-      );
-      previousAddons.forEach((addon: any) => {
-        const prevKey = String(addon?.imageKey ?? getBlobKeyFromUrl(String(addon?.image ?? '')) ?? '').trim();
-        if (prevKey && !finalAddonKeySet.has(prevKey)) keysToDelete.add(prevKey);
+      const result = await operationsFetch<{ id: string }>('/api/admin/package-operations', {
+        method: 'POST',
+        body: JSON.stringify({
+          id,
+          package: sanitizedData,
+          operations: data.operations,
+          removeSpecialPrice: !data.tarifaEspecialHabilitada,
+        }),
       });
-
-      await operationsFetch('/api/admin/package-operations', { method: 'POST', body: JSON.stringify({ id, package: sanitizedData, operations: data.operations ?? { hotels: [], providers: [], costsComplete: false }, removeSpecialPrice: !data.tarifaEspecialHabilitada }) });
-      const slugNew = slugify(data.titulo);
-      await revalidateFrontPaths(['/excursiones', `/excursion/${slugNew}`]);
-
-      toast.success('Excursion actualizada correctamente');
-      router.push('/admin/paquetes');
+      if (result.id !== id) throw new Error('No se pudo verificar el identificador guardado.');
+      // Imported extras can share URLs with other excursions; they are not owned by this editor.
+      const retained = new Set([
+        finalCard.key,
+        finalCoverMobile.key,
+        finalCoverDesktop.key,
+        ...galeriaKeys,
+        ...addons.map((a) => a.imageKey || getBlobKeyFromUrl(a.image)),
+      ]);
+      const previous = new Set([
+        editor.originalImagenTarjetaKey,
+        editor.originalImagenPortadaMobileKey,
+        editor.originalImagenPortadaDesktopKey,
+        ...editor.originalGaleriaKeys,
+      ]);
+      const cleanup = Array.from(previous).filter((key): key is string => !!key && !retained.has(key));
+      const tasks = await Promise.allSettled([
+        revalidateFrontPaths(['/excursiones', '/excursion/' + slug]),
+        ...cleanup.map((key) => deleteBlobByKey(key)),
+      ]);
+      if (tasks.some((x) => x.status === 'rejected'))
+        toast.warning('Paquete guardado. Quedaron tareas de actualización o limpieza pendientes.');
+      else toast.success('Excursión guardada.');
+      setLoadedId(null);
+      reload((n) => n + 1);
     } catch (error) {
-      console.error('Error updating paquete:', error);
       setSubmitState('error');
-      const uploadMessage = error instanceof UploadError ? error.message : undefined;
-      setSubmitMessage(uploadMessage ?? 'No pudimos guardar los cambios. Revisa los datos e intenta nuevamente.');
-      toast.error(uploadMessage ?? 'Error al actualizar la excursion');
+      const message = error instanceof Error ? error.message : 'No se pudo confirmar el guardado. Revisá la conexión.';
+      if (/hotel|proveedor|condiciones comerciales/i.test(message)) setProblem({ path: 'operations' });
+      setSubmitMessage(message);
+      toast.error(message);
     } finally {
       setSaving(false);
     }
   };
-
   const onInvalid = (formErrors: FieldErrors<PackageAdminFormData>) => {
     const totalErrors = countFormErrors(formErrors as Record<string, unknown>);
     const firstPath = findFirstErrorPath(formErrors as Record<string, unknown>);
     const firstError = collectFormErrorMessages(formErrors as Record<string, unknown>)[0];
     const firstFieldLabel = getFieldLabelFromPath(firstError?.path ?? firstPath);
-    const detailedMessage = firstError?.message
-      ? `${firstFieldLabel ? `${firstFieldLabel}: ` : ''}${firstError.message}`
-      : '';
+    const detailedMessage = firstError?.message ? `${firstFieldLabel ? `${firstFieldLabel}: ` : ''}${firstError.message}` : '';
     setSubmitState('error');
     setSubmitMessage(
       detailedMessage ||
@@ -418,7 +351,7 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
           ? `Revisa ${totalErrors} campo${totalErrors === 1 ? '' : 's'} antes de guardar`
           : 'Hay datos pendientes para poder guardar')
     );
-    scrollToFormTarget(firstPath);
+    setProblem({ path: firstPath ?? 'titulo' });
   };
 
   if (loadedId !== id) {
@@ -433,18 +366,55 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
     );
   }
 
+  if (!currentPackage)
+    return (
+      <ProtectedRoute>
+        <AdminLayout>
+          <div role="alert">
+            No se pudo leer la excursión del servidor.{' '}
+            <button
+              onClick={() => {
+                setLoadedId(null);
+                reload((n) => n + 1);
+              }}
+            >
+              Reintentar
+            </button>
+          </div>
+        </AdminLayout>
+      </ProtectedRoute>
+    );
   return (
     <ProtectedRoute>
       <AdminLayout>
         <form
-          onSubmitCapture={() => {
+          noValidate
+          onSubmit={async (event) => {
+            event.preventDefault();
+            const button = (event.nativeEvent as SubmitEvent).submitter;
+            if (!button?.hasAttribute('data-package-save') || button.matches(':disabled') || submitLock.current) return;
+            submitLock.current = true;
+            setProblem(undefined);
             setSubmitState('validating');
-            setSubmitMessage('Validando cambios...');
+            setSubmitMessage('Validando cambios…');
+            try {
+              await handleSubmit(onSubmit, onInvalid)(event);
+            } finally {
+              submitLock.current = false;
+            }
           }}
-          onSubmit={handleSubmit(onSubmit, onInvalid)}
         >
           <PackageForm
-            key={id}
+            key={id + ':' + generation}
+            problem={problem}
+            onDiscard={() => {
+              reset();
+              hydrateFromPackage(currentPackage, { getBlobKeyFromUrl });
+              uploads.current.clear();
+              setSubmitState('idle');
+              setProblem(undefined);
+              remount((n) => n + 1);
+            }}
             mode="edit"
             categorias={categorias}
             excursionTypes={excursionTypes}

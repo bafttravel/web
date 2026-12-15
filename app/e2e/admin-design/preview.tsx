@@ -146,7 +146,7 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
   if (screen === 'excursion-create' || screen === 'excursion-edit') {
     const creating = screen === 'excursion-create';
     return <div className="admin-scope"><AdminWorkspace pathname={creating ? '/admin/excursiones/nuevo' : '/admin/excursiones/glaciar'} email="demo@example.test" preview>
-      <ExcursionEditorPreview key={screen} mode={creating ? 'create' : 'edit'} />
+      <ExcursionEditorPreview key={screen} mode={creating ? 'create' : 'edit'} directory={data.counterparties}/>
     </AdminWorkspace></div>;
   }
   if (screen === 'voucher') return <div className="admin-scope"><AdminWorkspace pathname="/admin/ventas/fixture-voucher" email="demo@example.test" preview><VoucherPreview /></AdminWorkspace></div>;

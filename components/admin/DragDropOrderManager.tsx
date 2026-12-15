@@ -33,7 +33,7 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import { motion, AnimatePresence } from 'framer-motion';
 
-interface OrderItem {
+export interface OrderItem {
   id: string;
   nombre?: string;
   titulo?: string;
@@ -45,6 +45,10 @@ interface OrderItem {
 }
 
 interface DragDropOrderManagerProps {
+  orderDraft?:OrderItem[];
+  onOrderDraft?:(value:OrderItem[]|undefined)=>void;
+  onSaving?:(value:boolean)=>void;
+  readOnly?: boolean;
   collectionName: 'categorias' | 'paquetes' | string;
   currentId?: string;
   onOrdersChange?: (items: { id: string; orden: number }[]) => void;
@@ -149,6 +153,8 @@ function SortableItem({
 }
 
 export default function DragDropOrderManager({
+  orderDraft,onOrderDraft,onSaving,
+  readOnly,
   collectionName,
   currentId,
   onOrdersChange,
@@ -158,11 +164,13 @@ export default function DragDropOrderManager({
   onlyDestacados = false,
   hideSaveButton = false
 }: DragDropOrderManagerProps) {
-  const [items, setItems] = useState<OrderItem[]>([]);
+  const [localItems, setItems] = useState<OrderItem[]>([]);
+  const items=orderDraft??localItems;
   const [originalItems, setOriginalItems] = useState<OrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [hasChanges, setHasChanges] = useState(false);
+  const [localChanges, setHasChanges] = useState(false);
+  const hasChanges=!!orderDraft||localChanges;
   
   // Determinar si es un elemento nuevo
   const isNewItem = !currentId && newItemName;
@@ -250,6 +258,12 @@ export default function DragDropOrderManager({
     const { active, over } = event;
 
     if (over && active.id !== over.id) {
+      if(saving)return;
+      if(onOrderDraft){
+        const next=arrayMove(items,items.findIndex(i=>i.id===active.id),items.findIndex(i=>i.id===over.id));
+        onOrderDraft(next.some((item,i)=>item.id!==originalItems[i]?.id)?next:undefined);
+        return;
+      }
       setItems((items) => {
         const oldIndex = items.findIndex(item => item.id === active.id);
         const newIndex = items.findIndex(item => item.id === over.id);
@@ -270,6 +284,7 @@ export default function DragDropOrderManager({
   };
 
   const handleSave = async () => {
+    if(saving)return;
     // Verificar si realmente hay cambios
     if (!hasChanges) {
       toast.info('No hay cambios para guardar', {
@@ -279,6 +294,7 @@ export default function DragDropOrderManager({
     }
 
     setSaving(true);
+    onSaving?.(true);
     try {
       const batch = writeBatch(db);
       
@@ -295,6 +311,8 @@ export default function DragDropOrderManager({
       });
       
       setOriginalItems(items);
+      setItems(items);
+      onOrderDraft?.(undefined);
       setHasChanges(false);
       
       // Notificar cambios al padre si existe callback
@@ -309,10 +327,12 @@ export default function DragDropOrderManager({
       toast.error('Error al guardar orden');
     } finally {
       setSaving(false);
+      onSaving?.(false);
     }
   };
 
   const handleReset = () => {
+    onOrderDraft?.(undefined);
     setItems(originalItems);
     setHasChanges(false);
     toast.info('Orden restaurado');
@@ -336,6 +356,10 @@ export default function DragDropOrderManager({
     );
   }
 
+  if (readOnly) return <>
+    <div className="pk-row"><small>{items.length} destacados registrados</small><small>Máximo indicado: {maxItems}</small></div>
+    <ol className="pk-order">{items.map((item,index)=><li key={item.id} aria-current={item.id===currentId}><b>{index+1}</b>{item.titulo || item.nombre}</li>)}</ol>
+  </>;
   return (
     <Card className="border-2">
       <CardHeader className="pb-4">

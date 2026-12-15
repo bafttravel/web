@@ -7,6 +7,7 @@ import AdminFilePicker from './AdminFilePicker';
 import { IMAGE_ACCEPT, IMAGE_MAX_SIZE } from '@/lib/admin/files';
 
 interface ImageUploaderProps {
+  onReading?:(reading:boolean)=>void;
   images: string[];
   onImagesChange: (images: string[]) => void;
   maxImages?: number;
@@ -15,6 +16,7 @@ interface ImageUploaderProps {
 }
 
 export default function ImageUploader({
+  onReading,
   images,
   onImagesChange,
   maxImages = 10,
@@ -41,10 +43,11 @@ export default function ImageUploader({
     });
 
     // Esperar a que todas las imágenes se carguen
-    const newImages = await Promise.all(imagePromises);
-    
-    // Actualizar el estado una sola vez con todas las imágenes
-    onImagesChange([...images, ...newImages]);
+    onReading?.(true);
+    try {
+      const newImages = await Promise.all(imagePromises);
+      onImagesChange([...images, ...newImages]);
+    } finally { onReading?.(false); }
   };
 
 
@@ -107,6 +110,7 @@ export default function ImageUploader({
               }`}
             >
               <Image
+                sizes="(max-width: 760px) 80vw, 30vw"
                 src={image}
                 alt={maxImages === 1 ? 'Imagen de portada' : `Imagen ${index + 1}`}
                 fill
@@ -114,8 +118,13 @@ export default function ImageUploader({
               />
 
               {/* Overlay con acciones */}
-              <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-2">
+              <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex flex-col items-center justify-center gap-2">
                 <div className="flex items-center gap-2">
+                  {onReading&&maxImages>1&&([-1,1] as const).map(direction=><button key={direction} type="button"
+                    className="rounded bg-white p-2" aria-label={`${direction<0?'Adelantar':'Retrasar'} imagen ${index+1}`}
+                    disabled={!images[index+direction]} onClick={()=>{
+                      const next=[...images];next.splice(index+direction,0,...next.splice(index,1));onImagesChange(next);
+                    }}>{direction<0?'←':'→'}</button>)}
                   <button
                     type="button"
                     onClick={(e) => {

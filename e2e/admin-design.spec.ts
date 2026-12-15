@@ -1618,10 +1618,111 @@ test('file selection works with a keyboard and independent image pickers on mobi
   await expect(page.locator('body')).not.toContainText(/Choose File|No file chosen/);
 });
 
+test('excursion package: deep links, seven panels, mobile inspector and draft cancellation',async({page},info)=>{
+  const errors:string[]=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('console',msg=>{if(msg.type()==='error')errors.push(msg.text())});
+  await page.setViewportSize({width:1672,height:941});
+  await page.goto('/e2e/admin-design?screen=excursion-edit#adicionales-section');
+  const nav=page.getByRole('navigation',{name:'Secciones de la excursión'});
+  const tab=(name:string)=>nav.getByRole('link',{name,exact:true});
+  const button=(name:string)=>page.getByRole('button',{name,exact:true});
+  await expect(tab('Adicionales')).toHaveAttribute('aria-current','location');
+  await tab('Contenido').click();
+  await page.goBack();
+  await expect(tab('Adicionales')).toHaveAttribute('aria-current','location');
+  await page.goForward();
+  await page.reload();
+  await expect(tab('Contenido')).toHaveAttribute('aria-current','location');
+  for(const [index,name] of ['Información','Contenido','Fechas y salidas','Adicionales','Operación y costos','Publicación','Imágenes'].entries()){
+    await tab(name).click();
+    await expect(page.locator('.pk-panel')).toHaveAttribute('aria-label',name);
+    await page.screenshot({path:info.outputPath(`${index+1}.png`),fullPage:true});
+    await expect(page.locator('.pk-panel')).toHaveCount(1);
+    for(const width of [1366,390,1672]){
+      await page.setViewportSize({width,height:width===390?844:941});
+      await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth),{message:name+' '+width}).toBeLessThanOrEqual(width);
+      if(width===390)await page.screenshot({path:info.outputPath(`mobile-${index+1}.png`),fullPage:true});
+    }
+  }
+  await tab('Adicionales').click();
+  await button('Editar paquete').click();
+  await page.getByLabel('Buscar adicional').fill('texto');
+  await expect(button('Guardar')).toHaveCount(0);
+  await button('Agregar adicional').click();
+  await page.locator('#addon-title').fill('Traslado de prueba');
+  await page.getByLabel('Precio por reserva',{exact:false}).fill('1000');
+  await page.screenshot({path:info.outputPath('8.png'),fullPage:true});
+  await tab('Información').click();
+  await page.locator('#titulo').fill('Otro nombre');
+  await page.setViewportSize({width:390,height:844});
+  await tab('Adicionales').click();
+  await page.getByRole('button',{name:/Traslado de prueba/}).click();
+  await expect(page.getByRole('dialog').locator('#addon-title')).toHaveValue('Traslado de prueba');
+  await page.keyboard.press('Escape');
+  page.once('dialog',d=>d.accept());
+  await button('Cancelar').click();
+  await expect(button('Editar paquete')).toBeVisible();
+  await expect(page.getByText('Traslado de prueba')).toHaveCount(0);
+  await expect(page.locator('.pk-banner h1')).toHaveText('Pasarelas del glaciar');
+  expect(errors).toEqual([]);
+});
+
+test('excursion package: draft keeps departures, content, costs, categories, files and addon limit',async({page})=>{
+  await page.goto('/e2e/admin-design?screen=excursion-edit#salidas-section');
+  const tab=(name:string)=>page.locator('.pk-tabs').getByRole('link',{name,exact:true}).click();
+  const button=(name:string)=>page.getByRole('button',{name,exact:true});
+  await button('Editar paquete').click();
+  await button('Mes siguiente').click();
+  await page.locator('.grid-cols-7 button').first().click();
+  await page.locator('#salidas-precio').fill('55000');
+  await tab('Contenido');
+  await button('Agregar paso').click();
+  await page.getByLabel('Título del paso 1').fill('Punto de encuentro');
+  await button('Condiciones').click();
+  await page.getByLabel('Texto de la condición 1',{exact:true}).fill('Condición revisada');
+  await tab('Fechas y salidas');
+  await button('Agregar fechas').click();
+  await expect(page.getByText('ARS 55.000')).toBeVisible();
+  await tab('Información');
+  await page.locator('#precio').fill('95000');
+  await tab('Fechas y salidas');
+  await expect(page.getByText('ARS 55.000')).toBeVisible();
+  await tab('Operación y costos');
+  await button('Agregar proveedor').click();
+  await chooseCatalog(page.getByRole('combobox',{name:'Proveedor',exact:true}),'Navegaciones','Navegaciones del Sur');
+  await page.getByLabel('Costo del servicio: valor').fill('1200');
+  await tab('Publicación');
+  await button('Agregar categoría').click();
+  await page.getByLabel('Nombre de categoría 3').fill('Jóvenes');
+  await tab('Contenido');
+  await expect(page.getByLabel('Texto de la condición 1',{exact:true})).toHaveValue('Condición revisada');
+  await expect(page.getByRole('button',{name:/Punto de encuentro/})).toBeVisible();
+  await tab('Publicación');
+  await expect(page.getByLabel('Nombre de categoría 3')).toHaveValue('Jóvenes');
+  await tab('Operación y costos');
+  await expect(page.getByLabel('Costo del servicio: valor')).toHaveValue('1200');
+  await tab('Imágenes');
+  const file={name:'foto.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlPAAAAAASUVORK5CYII=','base64')};
+  await page.locator('.pk-panel input[type=file]').last().setInputFiles([file,{...file,name:'otra.png'}]);
+  await button('Retrasar imagen 1').click();
+  await tab('Adicionales');
+  await button('Agregar adicional').click();
+  await page.locator('#addon-title').fill('Servicio');
+  await page.locator('.pk-panel input[type=file]').setInputFiles(file);
+  await expect(button('Quitar imagen')).toBeVisible();
+  for(let i=1;i<20;i++)await button('Agregar adicional').click();
+  await expect(button('Agregar adicional')).toBeDisabled();
+  await page.getByLabel('Buscar adicional').fill('Servicio');
+  await expect(button('Quitar imagen')).toBeVisible();
+  await tab('Imágenes');
+  await expect(button('Retrasar imagen 1')).toBeVisible();
+});
+
 test('excursion edit header follows the draft title, visibility and unsaved changes', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/e2e/admin-design?screen=excursion-edit');
-  const header = page.locator('.admin-excursion-header');
+  const header = page.locator('.pk-banner,.pk-action-anchor');
   const title = page.locator('#titulo');
   const nav = page.getByRole('navigation', { name: 'Secciones de la excursión' });
   await expect(header.getByRole('heading', { name: 'Pasarelas del glaciar' })).toBeVisible();
@@ -1630,6 +1731,8 @@ test('excursion edit header follows the draft title, visibility and unsaved chan
   await expect(header.getByText('Cambios sin guardar')).toHaveCount(0);
   await expect(header.getByRole('link', { name: 'Volver a Excursiones' })).toHaveAttribute('href', '/admin/paquetes');
 
+  await header.getByRole('button',{name:'Editar paquete'}).click();
+  await expect(header.getByRole('button',{name:'Guardar',exact:true})).toHaveCount(0);
   await title.fill('Pasarelas del glaciar al amanecer');
   await expect(header.getByRole('heading', { name: 'Pasarelas del glaciar al amanecer' })).toBeVisible();
   await expect(header.getByText('Cambios sin guardar')).toBeVisible();
@@ -1646,11 +1749,13 @@ test('excursion edit header follows the draft title, visibility and unsaved chan
   await expect(header.getByText('Visible en la web', { exact: true })).toBeVisible();
   await expect(header.getByText('Cambios sin guardar')).toHaveCount(0);
 
+  await nav.getByRole('link',{name:'Contenido'}).click();
+  await page.getByRole('button',{name:'Incluye / No incluye'}).click();
   const inclusion = page.getByPlaceholder('Ej: Vuelos ida y vuelta');
   await inclusion.fill('Guía bilingüe');
   await inclusion.press('Enter');
   await expect(header.getByText('Cambios sin guardar')).toBeVisible();
-  await header.getByRole('button', { name: 'Guardar cambios', exact: true }).click();
+  await header.getByRole('button', { name: 'Guardar', exact: true }).click();
   await expect(page.getByLabel('Resultado del formulario de prueba')).toHaveText('Formulario enviado: Pasarelas del glaciar');
 });
 

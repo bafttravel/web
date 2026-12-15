@@ -309,7 +309,7 @@ export default function AddonsManager({ items, onItemsChange, disabled, currentI
 
 /* ------------------------- importar desde otra excursión ------------------------- */
 
-function AddonImporter({
+export function AddonImporter({
   currentId,
   disabled,
   onImport,
@@ -319,13 +319,12 @@ function AddonImporter({
   onImport: (items: AddonFormItem[]) => void;
 }) {
   const [packages, setPackages] = useState<Array<{ id: string; titulo: string; count: number; addons: AddonFormItem[] }>>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [sourceId, setSourceId] = useState('');
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
     getAllPaquetesAdmin()
       .then((all) => {
         if (cancelled) return;
@@ -361,10 +360,6 @@ function AddonImporter({
     };
   }, [currentId]);
 
-  useEffect(() => {
-    setCheckedIds([]);
-  }, [sourceId]);
-
   const source = packages.find((p) => p.id === sourceId) ?? null;
 
   const toggle = (addonId: string) =>
@@ -383,7 +378,7 @@ function AddonImporter({
         <div className="space-y-3">
           <div>
             <Label className="text-sm">Excursión de origen</Label>
-            <AdminCatalogSelect label="Excursión de origen" className="mt-1.5" value={sourceId} onValueChange={setSourceId} disabled={disabled}
+            <AdminCatalogSelect label="Excursión de origen" className="mt-1.5" value={sourceId} onValueChange={id=>{setSourceId(id);setCheckedIds([])}} disabled={disabled}
               options={packages.map((p) => ({ value: p.id, label: p.titulo, detail: `${p.count} ${p.count === 1 ? 'adicional' : 'adicionales'}` }))} />
           </div>
           {source ? (

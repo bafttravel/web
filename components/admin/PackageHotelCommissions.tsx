@@ -129,7 +129,8 @@ function CommissionDialog({ hotels, overrides, onApply, onClose, restoreFocus }:
   </DialogContent>;
 }
 
-function HotelRow({ hotel, terms, confirmed, selected, onSelect, onConfirm, onEdit, onRemoveTerms }: {
+function HotelRow({ hotel, terms, confirmed, selected, onSelect, onConfirm, onEdit, onRemoveTerms,readOnly }: {
+  readOnly?:boolean;
   hotel: DirectoryHotel;
   terms?: HotelTerms;
   confirmed: boolean;
@@ -146,8 +147,8 @@ function HotelRow({ hotel, terms, confirmed, selected, onSelect, onConfirm, onEd
 
   return <tr role="row" className="admin-hotel-row" data-selected={selected} data-expanded={expanded}>
     <td role="cell" className="admin-hotel-identity">
-      <Checkbox className="admin-hotel-checkbox" aria-label={`Seleccionar ${hotel.name}`}
-        checked={selected} disabled={!hotel.active} onCheckedChange={(checked) => onSelect(checked === true)} />
+      {!readOnly&&<Checkbox className="admin-hotel-checkbox" aria-label={`Seleccionar ${hotel.name}`}
+        checked={selected} disabled={!hotel.active} onCheckedChange={(checked) => onSelect(checked === true)} />}
       <span className="admin-hotel-row-icon" aria-hidden="true"><Building2 size={18} /></span>
       <div className="admin-hotel-name">
         <strong>{hotel.name}</strong>
@@ -175,7 +176,7 @@ function HotelRow({ hotel, terms, confirmed, selected, onSelect, onConfirm, onEd
       </dl>
     </td>
     <td role="cell" className="admin-hotel-row-actions">
-      {(confirmed || hotel.active) && <Button type="button" variant={confirmed ? 'ghost' : 'default'} size="sm"
+      {!readOnly&&(confirmed || hotel.active) && <Button type="button" variant={confirmed ? 'ghost' : 'default'} size="sm"
         aria-label={confirmed ? `Quitar ${hotel.name} de la excursión` : `Confirmar hotel ${hotel.name}`}
         onClick={onConfirm}>{confirmed ? 'Quitar hotel' : 'Confirmar hotel'}</Button>}
       <Button type="button" variant="ghost" size="sm" className="admin-hotel-expand"
@@ -183,10 +184,10 @@ function HotelRow({ hotel, terms, confirmed, selected, onSelect, onConfirm, onEd
         aria-expanded={expanded} aria-controls={detailsId} onClick={() => setExpanded((open) => !open)}>
         Comisiones <ChevronDown aria-hidden="true" />
       </Button>
-      {!hotel.unavailable && (hotel.active || terms) && <Button type="button" variant="outline" size="sm" aria-label={`Editar comisión de ${hotel.name}`} onClick={onEdit}>
+      {!readOnly&&!hotel.unavailable && (hotel.active || terms) && <Button type="button" variant="outline" size="sm" aria-label={`Editar comisión de ${hotel.name}`} onClick={onEdit}>
         <Pencil aria-hidden="true" /> Editar
       </Button>}
-      {terms && <Button type="button" variant="ghost" size="sm" aria-label={`Quitar condiciones de ${hotel.name}`}
+      {!readOnly&&terms && <Button type="button" variant="ghost" size="sm" aria-label={`Quitar condiciones de ${hotel.name}`}
         title="Quitar condiciones de esta excursión" onClick={onRemoveTerms}>
         <Trash2 aria-hidden="true" />{hotel.unavailable && 'Quitar condiciones'}
       </Button>}
@@ -194,7 +195,8 @@ function HotelRow({ hotel, terms, confirmed, selected, onSelect, onConfirm, onEd
   </tr>;
 }
 
-export default function PackageHotelCommissions({ hotels, value, sellerHotelIds, onChange, onSellersChange }: {
+export default function PackageHotelCommissions({ hotels, value, sellerHotelIds, onChange, onSellersChange,readOnly }: {
+  readOnly?:boolean;
   hotels: Counterparty[];
   value: HotelTerms[];
   sellerHotelIds?: string[];
@@ -317,7 +319,7 @@ export default function PackageHotelCommissions({ hotels, value, sellerHotelIds,
         </label>
         <p className="admin-hotel-result-count" role="status">{visibleHotels.length} de {directory.length} hoteles</p>
       </div>
-      <div className="admin-hotel-selection">
+      {!readOnly&&<div className="admin-hotel-selection">
         <div role="status">
           <strong>{selectedHotels.length} {selectedHotels.length === 1 ? 'hotel seleccionado' : 'hoteles seleccionados'}</strong>
           <p>{hiddenSelection > 0 ? `${hiddenSelection} fuera de los filtros actuales.` : '«Todos» selecciona los hoteles activos del directorio.'}</p>
@@ -328,14 +330,14 @@ export default function PackageHotelCommissions({ hotels, value, sellerHotelIds,
           <Button type="button" variant="outline" disabled={!selectedHotels.length} onClick={(event) => openEditor(event, selectedHotels)}>Editar comisiones</Button>
           <Button type="button" disabled={!pendingConfirmation.length} onClick={() => confirmHotels(pendingConfirmation)}>Confirmar seleccionados</Button>
         </div>
-      </div>
+      </div>}
       <table role="table" className="admin-hotel-table" aria-label="Hoteles del directorio">
         <thead role="rowgroup">
           <tr role="row" className="admin-hotel-column-headings">
             <th role="columnheader" scope="col" className="admin-hotel-identity">
-              <Checkbox className="admin-hotel-checkbox" aria-label="Seleccionar todos los hoteles activos"
+              {!readOnly&&<Checkbox className="admin-hotel-checkbox" aria-label="Seleccionar todos los hoteles activos"
                 checked={allSelected || (selectedHotels.length > 0 && 'indeterminate')}
-                disabled={!activeHotels.length} onCheckedChange={(checked) => selectAll(checked === true)} />
+                disabled={!activeHotels.length} onCheckedChange={(checked) => selectAll(checked === true)} />}
               Hotel
             </th>
             <th role="columnheader" scope="col" className="admin-hotel-rate-headings">
@@ -345,7 +347,7 @@ export default function PackageHotelCommissions({ hotels, value, sellerHotelIds,
           </tr>
         </thead>
         <tbody role="rowgroup" className="admin-hotel-rows">
-          {visibleHotels.map((hotel) => <HotelRow key={hotel.id} hotel={hotel} terms={overrides.get(hotel.id)}
+          {visibleHotels.map((hotel) => <HotelRow key={hotel.id} hotel={hotel} terms={overrides.get(hotel.id)} readOnly={readOnly}
             confirmed={confirmedIds.has(hotel.id)} selected={hotel.active && selectedIds.has(hotel.id)}
             onSelect={(checked) => toggleHotel(hotel.id, checked)}
             onConfirm={() => confirmedIds.has(hotel.id) ? removeHotel(hotel.id) : confirmHotels([hotel])}

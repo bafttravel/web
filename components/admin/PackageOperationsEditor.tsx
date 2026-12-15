@@ -13,11 +13,12 @@ import AdminTimePicker from './AdminTimePicker';
 import { MAX_SERVICE_COMPLETION_DELAY_HOURS } from '@/lib/reservas/service-completion';
 import { useCatalogRefresh } from './useCatalogRefresh';
 
-export default function PackageOperationsEditor({ value, onChange }: { value: PackageOperationsFormValue; onChange: (value: PackageOperationsFormValue) => void }) {
-  const [parties, setParties] = useState<Counterparty[] | null>(null);
+export default function PackageOperationsEditor({ value, onChange, readOnly, directory }: { directory?:Counterparty[]; readOnly?:boolean; value: PackageOperationsFormValue; onChange: (value: PackageOperationsFormValue) => void }) {
+  const [parties, setParties] = useState<Counterparty[] | null>(directory??null);
   const [error, setError] = useState('');
   const { attempt, retry } = useCatalogRefresh();
   useEffect(() => {
+    if(directory)return;
     const controller = new AbortController();
     operationsFetch<{ counterparties: Counterparty[] }>('/api/admin/counterparties', { signal: controller.signal })
       .then(({ counterparties }) => {
@@ -27,7 +28,7 @@ export default function PackageOperationsEditor({ value, onChange }: { value: Pa
       })
       .catch(() => { if (!controller.signal.aborted) setError('No se pudo cargar el directorio de hoteles y proveedores.'); });
     return () => controller.abort();
-  }, [attempt]);
+  }, [attempt,directory]);
   const updateProviders = (providers: PackageOperationsFormValue['providers']) => onChange({ ...value, providers, costsComplete: false });
   return <section className="admin-excursion-operations" aria-label="Operación y costos">
     <header className="admin-excursion-operations-heading">
@@ -42,7 +43,7 @@ export default function PackageOperationsEditor({ value, onChange }: { value: Pa
       <p role="alert">No se pudo actualizar el directorio. Podés reintentar sin perder la edición.</p>
       <Button type="button" variant="outline" onClick={retry}>Reintentar</Button>
     </div>}
-    {parties ? <PackageHotelCommissions hotels={parties.filter(({ kind }) => kind === 'hotel')} value={value.hotels}
+    {parties ? <PackageHotelCommissions readOnly={readOnly} hotels={parties.filter(({ kind }) => kind === 'hotel')} value={value.hotels}
       sellerHotelIds={value.sellerHotelIds} onSellersChange={(sellerHotelIds) => onChange({ ...value, sellerHotelIds })}
       onChange={(hotels) => onChange({ ...value, hotels })} />
       : <section className="admin-operation-module" aria-label="Comisiones de hoteles">
@@ -65,7 +66,11 @@ export default function PackageOperationsEditor({ value, onChange }: { value: Pa
         </div>
       </header>
       {!value.providers.length && <p className="admin-operation-module-empty">Todavía no hay costos de proveedor cargados.</p>}
-      {value.providers.map((row, index) => <div key={row.providerId || index} className="admin-operation-provider">
+      {value.providers.map((row, index) => readOnly ? <div key={row.providerId} className="pk-facts">
+        <div className="pk-fact pk-wide"><small>Proveedor</small>{parties?.find(p=>p.id===row.providerId)?.name ?? row.providerId}</div>
+        <div className="pk-fact"><small>Tipo de costo</small>{row.rule.type === 'percent'?'Porcentaje':row.rule.type==='per_person'?'Por persona':'Por reserva'}</div>
+        <div className="pk-fact"><small>Valor</small>{row.rule.value.toLocaleString('es-AR')}{row.rule.type==='percent'?'%':''} {row.rule.currency}</div>
+      </div> : <div key={row.providerId || index} className="admin-operation-provider">
         <div className="admin-operation-provider-heading">
           <AdminCatalogSelect label="Proveedor" className="flex-1" value={row.providerId}
             onValueChange={(providerId) => updateProviders(value.providers.map((r, i) => i === index ? { ...r, providerId } : r))}
@@ -76,15 +81,15 @@ export default function PackageOperationsEditor({ value, onChange }: { value: Pa
         <CommissionRuleEditor label="Costo del servicio" value={row.rule}
           onChange={(rule) => updateProviders(value.providers.map((r, i) => i === index ? { ...r, rule } : r))} />
       </div>)}
-      {value.providers.some(({ rule }) => rule.value === 0) && <label className="flex items-center gap-2">
+      {!readOnly && value.providers.some(({ rule }) => rule.value === 0) && <label className="flex items-center gap-2">
         <input type="checkbox" checked={value.costsComplete} onChange={(event) => onChange({ ...value, costsComplete: event.target.checked })} />
         Confirmo que los costos en cero están acordados con los proveedores
       </label>}
-      <div>
+      {!readOnly && <div>
         <Button type="button" variant="outline" onClick={() => updateProviders([...value.providers, { providerId: '', rule: { ...EMPTY_RULE, type: 'per_person' } }])}>
           <Plus aria-hidden="true" /> Agregar proveedor
         </Button>
-      </div>
+      </div>}
     </section>
 
     <section className="admin-operation-module" aria-label="Servicio realizado automáticamente">
@@ -95,7 +100,10 @@ export default function PackageOperationsEditor({ value, onChange }: { value: Pa
           <p className="admin-operation-description">Por defecto, el servicio se marca 3 horas después de su inicio.</p>
         </div>
       </header>
-      <div className="grid gap-3 sm:grid-cols-2">
+      {readOnly ? <div className="pk-stack">
+        <div className="pk-fact"><small>Hora de inicio de la excursión</small>{value.serviceStartTime || 'Sin configurar'}</div>
+        <div className="pk-fact"><small>Horas después del inicio</small>{value.serviceCompletionDelayHours} horas</div>
+      </div> : <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1">
           <label htmlFor="package-service-start-time" className="block">Hora de inicio de la excursión</label>
           <AdminTimePicker id="package-service-start-time" label="Hora de inicio de la excursión" appearance="field"
@@ -107,7 +115,7 @@ export default function PackageOperationsEditor({ value, onChange }: { value: Pa
             value={Number.isNaN(value.serviceCompletionDelayHours) ? '' : value.serviceCompletionDelayHours}
             onChange={(event) => onChange({ ...value, serviceCompletionDelayHours: event.currentTarget.valueAsNumber })} />
         </label>
-      </div>
+      </div>}
       <p className="admin-operation-description">La hora de inicio puede ser distinta del horario de retiro.</p>
     </section>
   </section>;
