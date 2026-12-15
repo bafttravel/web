@@ -1,14 +1,15 @@
-import { FieldPath, type DocumentData, type DocumentSnapshot, type Firestore, type Query } from 'firebase-admin/firestore';
+import { FieldPath, Timestamp, type DocumentData, type DocumentSnapshot, type Firestore, type Query } from 'firebase-admin/firestore';
 import { NextResponse } from 'next/server';
 import { auditActor } from '@/lib/admin/audit-server';
 import { z } from 'zod';
-import { adminCreationTime } from '@/lib/admin/dates';
+import { adminCreationTime, dateOnly } from '@/lib/admin/dates';
+import { contactRevision } from '@/lib/sales/email-review';
+import { salesChannelLabel } from '@/lib/admin/sales-channels';
 import { emailQueueTabs, type EmailQueueJob, type EmailQueueList, type EmailQueueView } from '@/lib/admin/email-queue';
 import { requireAdminToken } from '@/lib/adminAuth';
 import { adminDb } from '@/lib/firebaseAdmin';
 import { isResendConfigured } from '@/lib/resend';
 import { canCancelEmailJob } from '@/lib/sales/email-jobs';
-import { EMAIL_DISPATCH_ALERT_MS, emailDispatchHealthJob } from '@/lib/sales/email-batch';
 import { cancelQueuedEmails, retryFailedEmail } from '@/lib/sales/email-queue-server';
 import { sendEmailJobNow } from '@/lib/sales/send-email-job';
 import { reservationEmailKinds, selectReservationEmail, type ReservationCommunication } from '@/lib/admin/reservation-communication';
@@ -26,7 +27,7 @@ const actionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('retry'), jobId: docId }),
   z.object({ action: z.literal('sendNow'), jobId: docId }),
 ]);
-const pageSize = 30;
+const pageSize = 100;
 const jobFields = [
   'status', 'type', 'subject', 'to', 'reservationId', 'nextAttemptAt', 'sentAt', 'cancelledAt',
   'updatedAt', 'createdAt', 'cancelledBy', 'attempts', 'lastError', 'lastAttemptFrom', 'providerMessageId', 'sentMoneyLines',
@@ -74,6 +75,7 @@ function readJob(doc: DocumentSnapshot, reservationCodes: ReadonlyMap<string, st
   const reservationId = text(data.reservationId);
   return {
     id: doc.id, status: text(data.status) ?? '', type: text(data.type) ?? '',
+    revision: doc.updateTime && contactRevision(doc.updateTime),
     subject: text(data.subject) ?? '', to: text(data.to) ?? '',
     reservationId, reservationCode: reservationId ? reservationCodes.get(reservationId) ?? null : null,
     updatedAt: isoDate(data.updatedAt), createdAt: isoDate(data.createdAt), sentAt: isoDate(data.sentAt),
@@ -158,15 +160,33 @@ async function readReservationCommunication(db: Firestore, reservation: Document
   };
 }
 
-async function reservationCodes(db: Firestore, docs: DocumentSnapshot[], reservation: DocumentSnapshot | null) {
+async function reservationSummaries(db: Firestore, docs: DocumentSnapshot[], reservation: DocumentSnapshot | null) {
   const ids = [...new Set(docs.map((doc) => doc.get('reservationId')).filter((id): id is string => docId.safeParse(id).success))];
   const refs = ids.filter((id) => id !== reservation?.id).map((id) => db.collection('reservas').doc(id));
-  const snapshots = refs.length ? await db.getAll(...refs) : [];
+  const snapshots = refs.length ? await db.getAll(...refs, { fieldMask: ['reservationCode', 'customerName', 'customerEmail',
+    'customerPhone', 'packageTitle', 'experienceTitle', 'date', 'createdAt', 'createdByVendorId', 'createdByAdmin',
+    'operations.channel', 'referredBy.vendorId', 'vendorId', 'paymentMethod'] }) : [];
   if (reservation) snapshots.push(reservation);
-  return new Map(snapshots.flatMap((snap) => {
-    const code = snap.get('reservationCode');
-    return typeof code === 'string' && code ? [[snap.id, code] as const] : [];
+  return new Map(snapshots.filter(s => s.exists).map(s => {
+    const r = s.data()!;
+    const passenger: EmailQueueJob['passenger'] = {
+      name: String(r.customerName || ''), email: String(r.customerEmail || ''), phone: String(r.customerPhone || ''),
+      departure: String(r.date || ''), excursion: String(r.packageTitle || r.experienceTitle || ''),
+      purchased: isoDate(r.createdAt), channel: salesChannelLabel(r.operations?.channel ?? ''),
+      origin: r.createdByVendorId || r.referredBy?.vendorId || r.vendorId ? 'Vendedor' : r.createdByAdmin || r.paymentMethod === 'admin' ? 'Manual' : 'Web',
+    };
+    return [s.id, { code: String(r.reservationCode || ''), passenger }] as const;
   }));
+}
+
+// The calendar includes scheduled retries. A range is half-open in Argentine time.
+async function rangePage(scope: Query, cursor: DocumentSnapshot | null, field: string, from: string, until: string) {
+  const base = field === 'nextAttemptAt' ? scope.where('status', 'in', ['pending', 'failed']) : scope;
+  const sorted = base.where(field, '>=', Timestamp.fromMillis(adminCreationTime(from)!))
+    .where(field, '<', Timestamp.fromMillis(adminCreationTime(until)!)).orderBy(field, field === 'sentAt' ? 'desc' : 'asc');
+  const page = await (cursor ? sorted.startAfter(cursor) : sorted).limit(pageSize + 1).select(...jobFields).get();
+  const docs = page.docs.slice(0, pageSize);
+  return { docs, nextCursor: page.size > pageSize ? `date:${docs.at(-1)!.id}` : null };
 }
 
 function privateJson(payload: EmailQueueList) {
@@ -186,6 +206,12 @@ export async function GET(request: Request) {
   const communication = params.get('summary') === '1';
   const cursorParam = params.get('cursor');
   const cursorMatch = cursorParam?.match(/^(date|id):(.+)$/);
+  const field = params.get('range');
+  const from = params.get('from') ?? '', until = params.get('until') ?? '';
+  if (field && (reservationId || search || !['nextAttemptAt', 'sentAt'].includes(field) || !dateOnly(from) ||
+    !dateOnly(until) || until <= from || Date.parse(until) - Date.parse(from) > 42 * 86_400_000)) {
+    return NextResponse.json({ error: 'El intervalo no es válido.' }, { status: 400 });
+  }
   if (search.length > 254 || reservationId && !docId.safeParse(reservationId).success ||
       cursorParam && (!cursorMatch || !docId.safeParse(cursorMatch[2]).success) || communication && !reservationId) {
     return NextResponse.json({ error: 'La búsqueda o la página no son válidas.' }, { status: 400 });
@@ -217,24 +243,20 @@ export async function GET(request: Request) {
     }
     const cursor = cursorMatch ? await jobs.doc(cursorMatch[2]).get() : null;
     if (cursor && !cursor.exists) return NextResponse.json({ error: 'La lista cambió. Actualizala para continuar.' }, { status: 409 });
-    const [{ docs, nextCursor }, reservationJobs, health] = await Promise.all([
-      emailPage(scope, view, cursor, cursorMatch?.[1] === 'id', !!(reservation || emailAddress)),
+    const [{ docs, nextCursor }, reservationJobs] = await Promise.all([
+      field ? rangePage(scope, cursor, field, from, until) : emailPage(scope, view, cursor, cursorMatch?.[1] === 'id', !!(reservation || emailAddress)),
       reservation ? scope.select('status').get() : null,
-      !reservationId && !search ? db.collection('systemJobs').doc(emailDispatchHealthJob).get() : null,
     ]);
-    const codes = await reservationCodes(db, docs, reservation);
-    const pageJobs = docs.map((doc) => readJob(doc, codes));
+    const summaries = await reservationSummaries(db, docs, reservation);
+    const codes = new Map([...summaries].map(([id, data]) => [id, data.code]));
+    const pageJobs = docs.map(doc => {
+      const job = readJob(doc, codes);
+      return { ...job, passenger: summaries.get(job.reservationId || '')?.passenger };
+    });
     await readEmailReceipts(db, pageJobs);
     const info: DocumentData | undefined = reservation?.data();
     return privateJson({
       jobs: pageJobs, nextCursor, sendingAvailable,
-      ...(health && { dispatch: {
-        checkedAt: isoDate(health.get('checkedAt')),
-        delayed: Date.now() - (adminCreationTime(health.get('checkedAt')) ?? 0) >= EMAIL_DISPATCH_ALERT_MS || health.get('overdue') === true,
-        failed: health.get('success') === false,
-        indexFallback: health.get('indexFallback') === true,
-        stuckSendingSeen: Number(health.get('stuckSendingSeen')) || 0,
-      } }),
       reservation: reservation ? {
         id: reservation.id, code: codes.get(reservation.id) || search,
         excursion: String(info?.packageTitle ?? info?.experienceTitle ?? 'Reserva'),

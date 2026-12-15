@@ -1,4 +1,6 @@
 export type EmailOverview = {
+  dispatch: { checkedAt: string | null; delayed: boolean; failed: boolean; indexFallback: boolean; stuckSendingSeen: number };
+  sendingAvailable: boolean;
   sender: string;
   webhook: boolean;
   aligned: boolean;
@@ -17,6 +19,9 @@ export type EmailOverview = {
   deferred: number;
   unconfirmed: number;
   partial: boolean;
+  yesterday?: number;
+  attention?: number;
+  moreAttention?: boolean;
 };
 
 export type ReviewContact = {
@@ -29,6 +34,9 @@ export type ReviewContact = {
 };
 
 export type EmailReviewRow = {
+  name?: string;
+  excursion?: string;
+  handover?: { at: string; by: string } | null;
   id: string;
   code: string;
   date: string;
@@ -37,6 +45,17 @@ export type EmailReviewRow = {
   contact: ReviewContact | null;
 };
 
+// A manual delivery resolves the documentation alert, not failures in the queue.
+const contactIssues = new Set([
+  'Falta el email del titular', 'Email corporativo de BAFT como titular', 'Revisar teléfono de WhatsApp',
+  'Sin confirmación', 'Sin voucher programado',
+]);
+
+export function needsAttention(row: Pick<EmailReviewRow, 'daysUntil' | 'issues' | 'handover'>) {
+  return row.daysUntil != null && row.daysUntil <= 1 &&
+    row.issues.some(issue => !row.handover || !contactIssues.has(issue));
+}
+
 export type EmailReviewPage = {
   scanned: number;
   rows: EmailReviewRow[];
@@ -44,6 +63,10 @@ export type EmailReviewPage = {
 };
 
 export type EmailPreview = {
+  schedule?: { first: string; last: string } | null;
+  html?: string;
+  contact?: ReviewContact | null;
+  handover?: EmailReviewRow['handover'];
   text: string;
   history: Array<{ at: string; status: string; reason: string }>;
 };

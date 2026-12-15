@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test';
+import { argentinaDateKey } from '../lib/admin/dates';
+import { shiftDay } from '../lib/admin/mailbox';
 
 test('new administrative reads never disclose business data without authentication', async ({ request }) => {
   for (const path of ['/api/admin/reportes', '/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/detalle?reserva=test', '/api/admin/finanzas/recalculo', '/api/admin/counterparties', '/api/admin/package-operations?id=test', '/api/admin/emails?view=queue', '/api/admin/emails/monitor', '/api/admin/auditoria', '/api/admin/auditoria?archive=test']) {
@@ -116,7 +118,7 @@ test('el ingreso con DNI queda retirado y sus enlaces viejos llevan al login com
   }
 });
 
-test('la cuenta superadministradora entra a Administración después de verificar su correo', async ({ page }) => {
+test('la cuenta superadministradora entra a Administración después de verificar su correo', async ({ page }, testInfo) => {
   const uid = 'superadministrador-de-prueba';
   const email = 'tucsdigital@gmail.com';
   const now = Math.floor(Date.now() / 1000);
@@ -178,15 +180,52 @@ test('la cuenta superadministradora entra a Administración después de verifica
       saved.push(reservationId);
       return route.fulfill({ json: { success: true } });
     });
-    await page.route('**/api/admin/emails?*', route => route.fulfill({ json: { jobs: [], sendingAvailable: true } }));
+    const today = argentinaDateKey();
+    const scheduled = shiftDay(today, 1);
+    const passenger = { name: 'María López', excursion: 'Glaciar Perito Moreno', phone: '+54 9 11 5555 5500',
+      email: 'reservas@baftravel.com', channel: 'WhatsApp', origin: 'Manual', departure: shiftDay(today, 2) };
+    const job = { id: 'test-voucher', reservationId: 'r3', reservationCode: '000151', type: 'cliente_voucher_48hs',
+      subject: 'Voucher de tu excursión', to: passenger.email, revision: '101:5', attempts: 0, passenger,
+      nextAttemptAt: `${scheduled}T11:00:00.000Z`, status: 'pending' };
+    let handover: { at: string; by: string } | null = null;
+    let rescheduled = false;
+    const history = Array.from({ length: 30 }, (_, i) => ({ day: shiftDay(today, i - 29), count: (i * 7) % 10 + 1 }));
+    const sent = { ...job, status: 'sent', sentAt: `${today}T12:00:00Z`, nextAttemptAt: null, receipt: { status: 'delivered', occurredAt: `${today}T12:00:01Z` } };
+    await page.route('**/api/admin/emails?*', route => {
+      const params = new URL(route.request().url()).searchParams;
+      const range = params.get('range');
+      if (range === 'sentAt') expect(params.get('from')).toBe(today);
+      const jobs = range === 'sentAt' ? [sent] : range ? [job] : [job, ...['Carlos Ríos','Andrea Martín','Bruno Ramos','Sofía Rodríguez','Lucía González','Daniel García','Valeria Flores','Joaquín Vega'].map((name, i) => ({
+        ...job, id: `sample-${i}`, reservationCode: `000${152 + i}`, passenger: { ...passenger, name, excursion: i % 2 ? 'Lago Argentino' : 'Todo Glaciares' },
+        nextAttemptAt: `${shiftDay(scheduled, Math.floor(i / 3))}T11:00:00.000Z`, to: `pasajero${i}@example.test`,
+      }))];
+      return route.fulfill({ json: { jobs, sendingAvailable: true, nextCursor: null } });
+    });
+    await page.route('**/api/admin/reservas/r3/voucher', route => route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF' }));
     await page.route('**/api/admin/emails/monitor*', route => {
       const request = route.request();
       if (request.method() === 'POST') {
+        const body = request.postDataJSON();
+        if (body.action === 'schedule') {
+          expect(body).toEqual({ action: 'schedule', jobId: job.id, day: scheduled, time: '09:30', revision: '101:5' });
+          rescheduled = true;
+          job.nextAttemptAt = `${scheduled}T12:30:00.000Z`;
+          return route.fulfill({ json: { ok: true } });
+        }
+        if (body.action === 'handover') {
+          expect(body).toEqual({ action: 'handover', reservationId: 'r3', revision: '100:2' });
+          handover = { by: 'Operador de prueba', at: new Date().toISOString() };
+          return route.fulfill({ json: handover });
+        }
         expect(request.postDataJSON()).toEqual({ action: 'dispatch' });
         sends++;
         return route.fulfill({ json: { sent: 1, skipped: 0, failed: 0 } });
       }
       const query = new URL(request.url()).searchParams;
+      if (query.has('activity')) return route.fulfill({ json: history });
+      if (query.has('job')) return route.fulfill({ json: { html: '<h1>Voucher de prueba</h1>',
+        schedule: { first: `${scheduled}T11:00:00.000Z`, last: `${scheduled}T23:59:00.000Z` },
+        contact: { ...contact, customerEmail: passenger.email, customerPhone: passenger.phone }, handover, history: [] } });
       if (query.has('reservation')) {
         expect(query.get('reservation')).toBe(saved.at(-1));
         return route.fulfill({ json: { scanned: 1, rows: [], cursor: null } });
@@ -197,18 +236,75 @@ test('la cuenta superadministradora entra a Administración después de verifica
         : { scanned: 30, rows: saved.includes('r2') ? [] : [{ id: 'r2', code: 'BAFT-456', date: '2027-01-20', daysUntil: 11,
           issues: ['Email corporativo de BAFT como titular'], contact: { ...contact, customerEmail: 'reservas@baftravel.com',
             customerPhone: '+54 9 11 5555 5500' } }], cursor: 'previous' } });
-      return route.fulfill({ json: { sender: 'reservas@avisos.baftravel.com', aligned: true, webhook: false, pending: 1,
-        due: sends ? 0 : 1, delayed: 0, urgent: 1, failed: 0, sent: 4, delivered: 1, unconfirmed: 3, bounced: 0,
+      return route.fulfill({ json: { sender: 'reservas@baftravel.com', aligned: true, webhook: false, pending: 9,
+        dispatch: { delayed: true, checkedAt: new Date(Date.now() - 3600000).toISOString() }, sendingAvailable: true,
+        yesterday: 3, attention: saved.includes('r1') ? 0 : 1, next: job.nextAttemptAt,
+        due: sends ? 0 : 1, delayed: 0, urgent: sends ? 0 : 1, failed: 0, sent: 4, delivered: 1, unconfirmed: 3, bounced: 0,
         complained: 0, suppressed: 0, deferred: 0, deliveryFailed: 0 } });
     });
     await page.getByRole('link', { name: 'Correos', exact: true }).click();
     const monitor = page.getByRole('region', { name: 'Control de comunicaciones' });
-    await expect(monitor.getByText(/Sin webhook de Resend/)).toBeVisible({ timeout: 15_000 });
+    await monitor.getByRole('button', { name: 'Revisar sistema' }).click({ timeout: 15_000 });
+    await expect(monitor.getByText(/Sin webhook de Resend/)).toBeVisible();
+    await expect(monitor.getByText(/Hace más de 15 minutos que no se registra actividad/)).toBeVisible();
+    await expect(monitor.getByText(/0 correos con más de 15 minutos/)).toBeVisible();
+    await monitor.getByRole('button', { name: 'Revisar sistema' }).click();
+    await page.setViewportSize({ width: 1440, height: 1030 });
+    const openVoucher = page.getByRole('button', { name: 'Ver detalle · Voucher · 000151' });
+    await expect(openVoucher).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('bandeja.png') });
+    await monitor.getByRole('button', { name: 'Vista compacta' }).click();
+    await expect(monitor.getByRole('button', { name: /Aceptados hoy/ })).toBeHidden();
+    await expect(monitor.getByRole('button', { name: /reserva para revisar/ })).toBeVisible();
+    await monitor.getByRole('button', { name: 'Vista compacta' }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(() => monitor.evaluate(node => node.getBoundingClientRect().width)).toBeGreaterThan(340);
+    await page.screenshot({ path: testInfo.outputPath('bandeja-movil.png') });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await page.setViewportSize({ width: 1440, height: 1030 });
+    await page.getByRole('button', { name: 'Calendario', exact: true }).click();
+    await page.getByRole('button', { name: 'Ver semana' }).click();
+    if (new Date(`${today}T12:00Z`).getUTCDay() === 0) {
+      await page.getByRole('region', { name: 'Calendario de envíos' }).getByRole('button', { name: 'Siguiente' }).click();
+    }
+    await page.getByRole('button', { name: /· 1 envío$/ }).click();
+    await openVoucher.click();
+    const drawer = page.getByRole('dialog', { name: /Voucher · 000151/ });
+    await expect(drawer.frameLocator('iframe').getByText('Voucher de prueba')).toBeVisible();
+    await drawer.getByRole('button', { name: 'PDF actual' }).click();
+    await expect(drawer.getByRole('link', { name: 'Descargar voucher actual' })).toHaveAttribute('href', /^blob:/);
+    await drawer.getByRole('button', { name: 'Reprogramar' }).click();
+    await drawer.getByRole('combobox', { name: 'Hora argentina: hora' }).selectOption('07');
+    await expect(drawer.getByRole('button', { name: 'Revisar horario' })).toBeDisabled();
+    await drawer.getByRole('combobox', { name: 'Hora argentina: hora' }).selectOption('09');
+    await drawer.getByRole('combobox', { name: 'Hora argentina: minutos' }).selectOption('30');
+    await page.screenshot({ path: testInfo.outputPath('programacion.png') });
+    await drawer.getByRole('button', { name: 'Revisar horario' }).click();
+    expect(rescheduled).toBe(false);
+    await page.getByRole('button', { name: 'Confirmar reprogramación' }).click();
+    await expect(openVoucher).toContainText('09:30');
+    await openVoucher.click();
+    await drawer.getByRole('button', { name: 'Entregada por WhatsApp' }).click();
+    expect(handover).toBeNull();
+    await page.getByRole('button', { name: 'Confirmar entrega por WhatsApp' }).click();
+    await expect(drawer).toHaveCount(0);
+    await openVoucher.click();
+    await expect(drawer.getByText(/Operador de prueba/)).toBeVisible();
+    await drawer.getByRole('button', { name: 'Cerrar', exact: true }).click();
+    await page.getByRole('button', { name: 'Resumen', exact: true }).click();
+    await page.getByRole('button', { name: '30 días' }).click();
+    const bars = page.getByRole('button', { name: /· \d+ aceptados/ });
+    await expect(bars).toHaveCount(30);
+    await bars.last().click();
+    await expect(openVoucher).toContainText('Entregado');
+    await monitor.getByRole('button', { name: /Entregados hoy/ }).click();
+    await expect(page.getByText('Entregado', { exact: true })).toHaveCount(2);
+    await monitor.getByRole('button', { name: 'Revisar sistema' }).click();
     await monitor.getByRole('button', { name: 'Revisar reservas' }).click();
     const review = page.getByRole('dialog');
     await expect(review.getByText(/31 reservas revisadas/)).toBeVisible();
     await expect(review.getByRole('link', { name: 'Reserva BAFT-123' })).toHaveAttribute('href', '/admin/ventas/r1');
-    await expect(review.getByRole('listitem').first()).toContainText('Urgente · Mañana');
+    await expect(review.getByRole('listitem').first()).toContainText('Alta · Mañana');
     await review.getByRole('button', { name: 'Hoy o mañana (1)' }).click();
     await expect(review.getByRole('link', { name: 'Pedir email por WhatsApp' })).toHaveCount(0);
     await review.getByRole('button', { name: 'Corregir contacto' }).click();

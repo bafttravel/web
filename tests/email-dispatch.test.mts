@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as Module from 'node:module';
-import { Timestamp } from 'firebase-admin/firestore';
+import { Timestamp, type Firestore } from 'firebase-admin/firestore';
+import { recordHandover, rescheduleMail } from '../lib/sales/mail-controls.ts';
+import { contactRevision } from '../lib/sales/email-review.ts';
 
 // Exercise the real Next server flow without Firebase credentials or outbound requests.
 test('el primer intento de Admin y de la pasarela envía una sola vez la confirmación y el PDF que corresponda', async t => {
@@ -12,6 +14,7 @@ test('el primer intento de Admin y de la pasarela envía una sola vez la confirm
   process.env.RESERVATION_STATUS_LINK_SECRET = Buffer.alloc(32, 5).toString('base64url');
   type Data = Record<string, unknown>;
   const records = new Map<string, Data>();
+  const audits: Data[] = [];
   const get = (data: Data | undefined, key: string) => key.split('.').reduce<unknown>((v, k) => (v as Data)?.[k], data);
   const snapshot = (ref: { path: string }) => {
     const data = records.get(ref.path);
@@ -28,7 +31,7 @@ test('el primer intento de Admin y de la pasarela envía una sola vez la confirm
     },
     runTransaction: (fn: (tx: unknown) => Promise<unknown>) => fn({
       get: (ref: { get: () => unknown }) => ref.get(),
-      create: () => undefined,
+      create: (_ref: unknown, data: Data) => audits.push(data),
       set: ({ path }: { path: string }, data: Data) => records.set(path, data),
       update: ({ path }: { path: string }, data: Data) => {
         const record = records.get(path)!;
@@ -82,6 +85,34 @@ test('el primer intento de Admin y de la pasarela envía una sola vez la confirm
   assert.equal(sent.length, 4);
   assert.equal(sent[3].key, 'baft-email-wt_confirm');
   assert.equal(records.get('emailJobs/wt_voucher')?.status, 'pending');
+  const { currentReservationEmail } = await import('../lib/operations/email-content.ts');
+  const preview = await currentReservationEmail('web', 'cliente_voucher_48hs', reservation.customerEmail, Date.now(), undefined, 'wt_voucher', true);
+  assert.equal(preview.voucherDecision?.action, 'defer');
+  assert.match(preview.html!, /Voucher de tu excursión/);
+  assert.equal(preview.attachments, undefined);
+  assert.equal(sent.length, 4);
+  const actor = { uid: 'op1', email: 'op@example.test', role: 'admin' as const, browser: null, ip: null };
+  const revision = contactRevision(Timestamp.now());
+  const firestore = db as unknown as Firestore;
+  const time = Date.parse('2027-01-29T13:15Z');
+  const auditStart = audits.length;
+  assert.ok(await rescheduleMail(firestore, actor, 'wt_voucher', 'old', time));
+  const web = records.get('reservas/web')!;
+  web.amountTotal = 20000;
+  assert.match((await rescheduleMail(firestore, actor, 'wt_voucher', revision, time))!, /pago completo/);
+  assert.equal((records.get('emailJobs/wt_voucher')?.nextAttemptAt as Timestamp).toMillis(), Date.now());
+  web.amountTotal = reservation.amountTotal;
+  assert.equal(await rescheduleMail(firestore, actor, 'wt_voucher', revision, time), null);
+  assert.equal((records.get('emailJobs/wt_voucher')?.nextAttemptAt as Timestamp).toMillis(), time);
+  assert.equal((records.get('reservas/web')?.voucherScheduledAt as Timestamp).toMillis(), time);
+  await prepareReservationOperations('web');
+  assert.equal((records.get('emailJobs/wt_voucher')?.nextAttemptAt as Timestamp).toMillis(), time);
+  assert.equal(await recordHandover(firestore, actor, 'web', 'old'), null);
+  assert.equal((await recordHandover(firestore, actor, 'web', revision))?.by, actor.email);
+  assert.equal(await recordHandover(firestore, actor, 'web', revision), null);
+  assert.deepEqual(audits.slice(auditStart).map(e => [e.module, e.recordId]), [['emails', 'wt_voucher'], ['reservations', 'web']]);
+  assert.equal(records.get('emailJobs/wt_voucher')?.status, 'pending');
+  assert.equal(sent.length, 4);
   Object.assign(records.get('reservas/web')!, { date: '2027-01-16', financeVersion: 2 });
   await prepareReservationOperations('web', true, 'itinerary');
   assert.equal(sent.filter(s => s.pdf).length, 2);

@@ -11,7 +11,10 @@ import { buildReservationVoucher } from '../lib/vouchers/server.ts';
 import { buildVoucherReminder } from '../lib/vouchers/delivery.ts';
 import { buildVoucherEmail } from '../lib/emails/voucher-reminder.ts';
 import { emailFailureKind, immediateEmailIds, nextEmailRetryAt, pickReadyEmails } from '../lib/sales/email-batch.ts';
-import { inspectEmails, reviewDaysUntil } from '../lib/sales/email-review.ts';
+import { currentHandover, documentIssue, handoverKey, inspectEmails, reviewDaysUntil } from '../lib/sales/email-review.ts';
+import { scheduleConflict } from '../lib/sales/mail-controls.ts';
+import { needsAttention } from '../lib/admin/email-monitor.ts';
+import { calendarRange, clearFilters, mailDay, matchesMail } from '../lib/admin/mailbox.ts';
 import { recoverSending, retireRecipientJobs } from '../lib/sales/email-queue-server.ts';
 import { obsoleteVoucherIds } from '../lib/sales/obsolete-vouchers.ts';
 import { emailRequestUrl, whatsappOnlyError } from '../lib/reservas/customer-contact.ts';
@@ -208,6 +211,61 @@ test('la revisión prioriza por fecha local y distingue contacto pendiente, casi
   for (const customerPhone of ['+1', '+54', '+1 202 555 01234']) {
     assert.equal(emailRequestUrl({ customerPhone }), null);
     assert.ok(inspectEmails({ ...manual, customerPhone }, [], true, now).issues.includes('Revisar teléfono de WhatsApp'));
+  }
+});
+
+test('la agenda cruza el año, incluye meses de seis semanas y filtra fechas en hora argentina', () => {
+  const week = calendarRange('2027-01-01', true);
+  assert.equal(week.from, '2026-12-28');
+  assert.equal(week.until, '2027-01-04');
+  assert.equal(calendarRange('2026-08-31', false).days.length, 42);
+  assert.equal(mailDay('2027-01-01T02:59:00Z'), '2026-12-31');
+  const job = { type: 'cliente_voucher_48hs', to: 'reservas@baftravel.com', status: 'sent', sentAt: '2027-01-01T02:59:00Z',
+    passenger: { name: 'Ana María', excursion: 'Excursión al lago', phone: '+54 (11) 5555-5555', departure: '2027-01-01',
+      purchased: '2026-12-28T12:00:00Z', channel: 'WhatsApp', origin: 'Vendedor', email: 'reservas@baftravel.com' } } as EmailQueueJob;
+  const filters = { ...clearFilters, type: 'Voucher', day: '2026-12-31', contact: 'baft', receipt: 'none' };
+  for (const query of ['maria', 'excursion', '1155555555']) assert.ok(matchesMail(job, filters, query));
+  assert.equal(matchesMail(job, { ...filters, receipt: 'delivered' }, ''), false);
+  assert.ok(matchesMail(job, { ...filters, channel: 'WhatsApp', origin: 'Vendedor' }, ''));
+  assert.equal(matchesMail(job, { ...filters, channel: 'Web', origin: 'Vendedor' }, ''), false);
+  assert.equal(matchesMail(job, { ...filters, field: 'Salida' }, ''), false);
+  assert.ok(matchesMail(job, { ...filters, field: 'Compra', day: '2026-12-28' }, ''));
+  assert.equal(matchesMail({ ...job, type: 'admin_aviso' }, { ...clearFilters, contact: 'baft' }, ''), false);
+});
+
+test('la entrega se vincula al titular, la versión y la salida; un acuse interno no acredita entrega al cliente', () => {
+  const r = { ...source, customerEmail: 'ana@example.test', emailDelivery: { customerVoucher: { jobId: 'v1' } } };
+  const sent = { id: 'v1', status: 'sent', type: 'cliente_voucher_48hs', to: r.customerEmail, providerMessageId: 'resend' };
+  const delivered = new Map([['resend', 'delivered']]);
+  assert.equal(documentIssue(r, [sent], delivered), null);
+  assert.ok(documentIssue(r, [sent], new Map()));
+  assert.ok(documentIssue({ ...r, statusLinkVersion: 'changed' }, [sent], delivered));
+  const to = 'reservas@baftravel.com';
+  assert.ok(documentIssue({ ...r, customerEmail: to }, [{ ...sent, to }], delivered));
+  const mark = { at: '2027-01-16T10:00Z', by: 'Operador', key: handoverKey(r) };
+  assert.equal(currentHandover(r, mark)?.by, 'Operador');
+  const row = { daysUntil: 1, handover: mark, issues: ['Email corporativo de BAFT como titular'] };
+  assert.equal(needsAttention(row), false);
+  assert.equal(needsAttention({ ...row, issues: [...row.issues, 'Envío fallido'] }), true);
+  assert.equal(needsAttention({ ...row, handover: null }), true);
+  for (const change of [{ date: '2027-01-18' }, { customerPhone: '+54' }, { customerEmail: to }, { operations: { pickupAddress: 'Otro hotel' } }]) {
+    assert.equal(currentHandover({ ...r, ...change }, mark), null);
+  }
+});
+
+test('reprogramar respeta el recordatorio, la salida, el destinatario y el primer intento', () => {
+  const now = Date.parse('2027-01-14T12:00Z');
+  const after = Date.parse('2027-01-16T11:01Z');
+  const r = { ...source, status: 'reserved', customerEmail: 'ana@example.test',
+    emailDelivery: { customerVoucher: { jobId: 'v1', status: 'queued' } } };
+  const job = { type: 'cliente_voucher_48hs', to: r.customerEmail, status: 'pending', attempts: 0 };
+  assert.equal(scheduleConflict(job, 'v1', r, after, now), null);
+  assert.ok(scheduleConflict(job, 'v1', r, Date.parse('2027-01-16T10:59Z'), now));
+  assert.ok(scheduleConflict(job, 'v1', r, Date.parse('2027-01-17T10:30Z'), now));
+  assert.ok(scheduleConflict(job, 'v1', { ...r, status: 'cancelled' }, after, now));
+  assert.ok(scheduleConflict(job, 'older', r, after, now));
+  for (const change of [{ attempts: 1 }, { status: 'sending' }, { to: 'old@example.test' }, { firstProviderAttemptAt: Timestamp.now() }]) {
+    assert.ok(scheduleConflict({ ...job, ...change }, 'v1', r, after, now));
   }
 });
 

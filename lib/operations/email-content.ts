@@ -1,6 +1,6 @@
 import { adminDb } from '@/lib/firebaseAdmin';
 import { buildClienteCompraConfirmadaHtml, buildClienteCompraConfirmadaText } from '@/lib/emails/reserva-confirmada';
-import { buildVoucherReminder } from '@/lib/vouchers/delivery';
+import { buildVoucherReminder, voucherReminderContent } from '@/lib/vouchers/delivery';
 import { voucherData } from '@/lib/vouchers/model';
 import { CONTACT_INFO, RESERVATIONS_EMAIL, SITE_NAME } from '@/lib/constants';
 import { decideVoucherDelivery } from '@/lib/vouchers/schedule';
@@ -15,7 +15,7 @@ import { reservationMessageHtml, reservationMessageText } from '@/lib/emails/res
 import type { Timestamp } from 'firebase-admin/firestore';
 
 /** Voucher contents are rebuilt at delivery, not frozen weeks before pickup is assigned. */
-export async function currentReservationEmail(reservationId: string, type: VentaEmailJobType, queuedTo: unknown, issueAtMs: number, queuedVersion?: string | null, jobId?: string): Promise<{
+export async function currentReservationEmail(reservationId: string, type: VentaEmailJobType, queuedTo: unknown, issueAtMs: number, queuedVersion?: string | null, jobId?: string, preview = false): Promise<{
   suppressed: boolean;
   version?: Timestamp;
   recipientChanged?: boolean;
@@ -63,7 +63,7 @@ export async function currentReservationEmail(reservationId: string, type: Venta
       departureTime: op?.pickupTime || r.pickupPointTime || r.serviceStartTime || r.departureTime,
       timeZone: r.timeZone ?? r.timezone,
     });
-    if (voucherDecision.action !== 'send') return { suppressed: false, voucherDecision };
+    if (voucherDecision.action === 'cancel' || voucherDecision.action === 'defer' && !preview) return { suppressed: false, voucherDecision };
   }
   const code = String(r.reservationCode ?? '');
   const display = voucherData(r);
@@ -71,18 +71,20 @@ export async function currentReservationEmail(reservationId: string, type: Venta
   const finance = computeVentaFinance(r as Parameters<typeof computeVentaFinance>[0], payments.docs.map((doc) => doc.data()) as Parameters<typeof computeVentaFinance>[1]);
   const status = reservationBusinessStatus({ status: r.status, complimentary: r.complimentary }, finance);
   if (voucher && status !== 'completed') return { suppressed: true };
-  const lookupUrl = reservationStatusUrl(reservationId, customerEmail, r.statusLinkVersion, issueAtMs);
+  const lookupUrl = preview ? 'https://preview.invalid/' : reservationStatusUrl(reservationId, customerEmail, r.statusLinkVersion, issueAtMs);
   const paid = Math.max(0, finance.totalPaid);
   const amountFormatted = `${(paid / 100).toLocaleString('es-AR', fractionDigitsForCents(paid))} ${String(r.currency ?? '').toUpperCase()}`.trim();
   const moneyDetails = reservationMoneyDetails(reservationBreakdown({ ...r, legacyBaseUnitAmount }, finance));
   const paymentLabel = r.complimentary && finance.billedTotal === 0 ? 'Cortesía' : moneyDetails ? financeStatusLabel(finance) : 'Importe a confirmar';
   if (voucher) {
+    const brand = { name: SITE_NAME, email: RESERVATIONS_EMAIL, whatsapp: CONTACT_INFO.whatsapp };
     return {
       suppressed: false, version: snap.updateTime,
       voucherDecision,
       replyTo: RESERVATIONS_EMAIL,
       moneyDetails,
-      ...await buildVoucherReminder(r, { name: SITE_NAME, email: RESERVATIONS_EMAIL, whatsapp: CONTACT_INFO.whatsapp }, lookupUrl, paymentLabel, moneyDetails),
+      ...(preview ? voucherReminderContent(r, brand, lookupUrl, paymentLabel, moneyDetails)
+        : await buildVoucherReminder(r, brand, lookupUrl, paymentLabel, moneyDetails)),
     };
   }
   const data = {

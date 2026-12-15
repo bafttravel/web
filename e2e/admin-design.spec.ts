@@ -814,24 +814,30 @@ test('email queue simplifies details and cancels individual, selected and reserv
   const states = page.getByRole('navigation', { name: 'Estados de correo' });
   const list = page.getByRole('region', { name: 'Listado de correos' });
   const rows = list.getByRole('listitem');
-  const search = page.getByRole('searchbox', { name: 'Buscar por código de reserva o email' });
+  const search = page.getByRole('searchbox', { name: /Buscar por reserva, pasajero/ });
   const modal = page.getByRole('dialog');
   await expect(rows).toHaveCount(4);
   await expect(page.getByText('fixture-voucher', { exact: false })).toHaveCount(0);
   await expect(list.getByText('Programado', { exact: true })).toBeVisible();
   const sending = rows.filter({ hasText: 'Enviando' });
-  await expect(sending.getByRole('button', { name: 'Cancelar envío' })).toHaveCount(0);
+  await sending.getByRole('button', { name: /Acciones de/ }).click();
+  await expect(page.getByRole('menuitem', { name: 'Cancelar envío' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
 
-  const voucher = rows.filter({ hasText: 'Voucher y recordatorio de salida' });
-  await voucher.getByRole('button', { name: 'Enviar ahora' }).click();
+  const voucher = rows.filter({ hasText: 'Voucher' });
+  const action = async (name: string) => {
+    await voucher.getByRole('button', { name: /Acciones de/ }).click();
+    await page.getByRole('menuitem', { name }).click();
+  };
+  await action('Enviar ahora');
   await modal.getByRole('button', { name: 'Confirmar envío' }).click();
   await expect(modal).toBeHidden();
   await expect(voucher.getByText('Programado', { exact: true })).toBeVisible();
 
-  await voucher.getByRole('button', { name: 'Cancelar envío' }).click();
+  await action('Cancelar envío');
   await modal.getByRole('button', { name: 'Volver' }).click();
   await expect(voucher).toBeVisible();
-  await voucher.getByRole('button', { name: 'Cancelar envío' }).click();
+  await action('Cancelar envío');
   await modal.getByRole('button', { name: 'Confirmar cancelación' }).click();
   await expect(voucher).toHaveCount(0);
 
@@ -844,10 +850,9 @@ test('email queue simplifies details and cancels individual, selected and reserv
 
   await states.getByRole('button', { name: 'Con problema' }).click();
   await search.fill('000087');
-  await page.getByRole('button', { name: 'Buscar', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Reserva 000087' })).toBeVisible();
-  await expect(rows.getByRole('button', { name: 'Reintentar' })).toBeVisible();
   await rows.getByRole('button', { name: 'Ver detalle' }).click();
+  await expect(modal.getByRole('button', { name: 'Reintentar' })).toBeVisible();
   await expect(modal.getByText('Detalle técnico simulado')).toBeHidden();
   await modal.getByText('Información técnica').click();
   await expect(modal.getByText('Detalle técnico simulado')).toBeVisible();
@@ -861,10 +866,48 @@ test('email queue simplifies details and cancels individual, selected and reserv
   await expect(rows.getByRole('button', { name: /Cancelar envío|Enviar ahora|Reintentar/ })).toHaveCount(0);
   await states.getByRole('button', { name: 'Enviados' }).click();
   await search.fill('OTRA@EXAMPLE.TEST');
-  await page.getByRole('button', { name: 'Buscar', exact: true }).click();
   await expect(rows).toHaveCount(1);
+  await rows.getByRole('button', { name: /Acciones de/ }).click();
+  await expect(page.getByRole('menuitem', { name: /Cancelar envío|Enviar ahora|Reintentar/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await expect(rows.getByRole('button', { name: /Cancelar envío|Enviar ahora|Reintentar/ })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('email workspace filters by passenger, excursion and channel and keeps the selected grouping', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 930 });
+  await page.goto('/e2e/admin-design?screen=emails');
+  const rows = page.getByRole('region', { name: 'Listado de correos' }).getByRole('listitem');
+  await expect(rows).toHaveCount(4);
+  const search = page.getByRole('searchbox', { name: /Buscar por reserva, pasajero/ });
+  await search.fill('maria lopez');
+  await expect(rows).toHaveCount(3);
+  await page.getByRole('button', { name: 'Filtros', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Comunicación', exact: true }).selectOption('Voucher');
+  await expect(rows).toHaveCount(1);
+  await page.getByRole('combobox', { name: 'Canal de venta' }).selectOption('Web');
+  await expect(rows).toHaveCount(0);
+  await page.getByRole('button', { name: 'Limpiar filtros', exact: true }).click();
+  await search.fill('glaciar');
+  await page.getByRole('button', { name: 'Agrupar por reserva' }).click();
+  await page.getByRole('button', { name: /Reserva 000088/ }).click();
+  await expect(rows).toHaveCount(0);
+  await page.getByRole('button', { name: /Reserva 000088/ }).click();
+  await expect(rows).toHaveCount(3);
+  await search.fill('');
+  await page.getByRole('button', { name: 'Filtros', exact: true }).click();
+  await page.screenshot({ path: testInfo.outputPath('correos.png') });
+  await page.getByRole('button', { name: /Ver detalle · Voucher/ }).click();
+  const panel = page.getByRole('dialog');
+  await expect(panel).toBeVisible();
+  await expect.poll(async () => (await panel.boundingBox())!.x).toBeGreaterThan(800);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Calendario' }).click();
+  await page.getByRole('button', { name: 'Ver semana' }).click();
+  await expect(page.getByRole('button', { name: /· \d+ envíos/ })).toHaveCount(7);
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.getByRole('button', { name: 'Ver mes' }).click();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
 });
 
 test('hotel directory uses search and a focused editor rather than displacing the table', async ({ page }, testInfo) => {

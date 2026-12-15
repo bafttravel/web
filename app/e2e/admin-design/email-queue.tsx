@@ -12,8 +12,11 @@ function fixtureJobs(): EmailQueueJob[] {
     nextAttemptAt: '2020-10-17T12:00:00Z', sentAt: null, cancelledAt: null,
     updatedAt: '2020-10-17T12:00:00Z', createdAt: '2020-10-17T12:00:00Z',
     cancelledBy: null, attempts: 0, lastError: null, providerMessageId: null,
+    passenger: { name: 'María López', email: 'pasajero@example.test', phone: '+54 9 11 5555 5500', excursion: 'Glaciar Perito Moreno',
+      channel: 'WhatsApp', origin: 'Manual', departure: '2099-10-21', purchased: '2020-10-17T12:00:00Z' },
   };
-  const nextReservation = { reservationId: 'fixture-r2', reservationCode: '000087', to: 'otra@example.test' };
+  const nextReservation = { reservationId: 'fixture-r2', reservationCode: '000087', to: 'otra@example.test',
+    passenger: { ...base.passenger!, email: 'otra@example.test', name: 'Santiago Ruiz', excursion: 'Lago Argentino', channel: 'Web', origin: 'Web' as const } };
   return [
     { ...base, id: 'fixture-confirmation' },
     { ...base, id: 'fixture-voucher', type: 'cliente_voucher_48hs', nextAttemptAt: '2099-10-20T14:00:00Z' },
@@ -26,13 +29,14 @@ function fixtureJobs(): EmailQueueJob[] {
 
 export default function EmailQueuePreview() {
   const jobs = useRef(fixtureJobs());
-  const load: EmailQueueLoader = async ({ view, search }) => {
+  const load: EmailQueueLoader = async ({ view, search, range }) => {
     const query = search.replace(/^#/, '').toLowerCase();
     const matching = jobs.current.filter((job) => !query || job.reservationCode === query || job.to === query);
     const statuses: readonly string[] = emailQueueTabs.find((tab) => tab.id === view)!.statuses;
     const reservation = matching.find((job) => job.reservationCode === query)?.reservationId;
     return {
-      jobs: matching.filter((job) => statuses.includes(job.status)), sendingAvailable: true, nextCursor: null,
+      jobs: matching.filter(job => range ? !!job.nextAttemptAt && canCancelEmailJob(job.status) &&
+        job.nextAttemptAt >= range.from && job.nextAttemptAt < range.until : statuses.includes(job.status)), sendingAvailable: true, nextCursor: null,
       reservation: reservation ? {
         id: reservation, code: query, excursion: 'Excursión de prueba',
         cancellableJobIds: matching.filter((job) => canCancelEmailJob(job.status)).map(({ id }) => id),

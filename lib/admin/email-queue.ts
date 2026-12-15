@@ -5,6 +5,7 @@ export const emailQueueTabs = [
   { id: 'problems', label: 'Con problema', statuses: ['failed'] },
   { id: 'sent', label: 'Enviados', statuses: ['sent'] },
   { id: 'cancelled', label: 'Cancelados', statuses: ['cancelled'] },
+  { id: 'all', label: 'Todos', statuses: ['pending', 'sending', 'sent', 'failed', 'cancelled'] },
 ] as const;
 
 export type EmailQueueView = typeof emailQueueTabs[number]['id'];
@@ -29,16 +30,21 @@ export type EmailQueueJob = {
   providerMessageId: string | null;
   sentMoneyLines?: string[];
   receipt?: EmailReceipt;
+  revision?: string;
+  passenger?: {
+    name: string; excursion: string; departure: string; phone: string; email: string;
+    purchased: string | null; channel: string; origin: 'Vendedor' | 'Manual' | 'Web';
+  };
 };
 
 export type EmailQueueList = {
   jobs: EmailQueueJob[];
   nextCursor: string | null;
   sendingAvailable: boolean;
-  dispatch?: { checkedAt: string | null; delayed: boolean; failed: boolean; indexFallback: boolean; stuckSendingSeen: number };
   reservation: { id: string; code: string; excursion: string; cancellableJobIds: string[] } | null;
 };
 
-export type EmailQueueQuery = { view: EmailQueueView; search: string; cursor?: string; reservationId?: string };
+export type EmailQueueQuery = { view: EmailQueueView; search: string; cursor?: string; reservationId?: string;
+  range?: { from: string; until: string; field: 'nextAttemptAt' | 'sentAt' } };
 export type EmailQueueAction = { action: 'retry' | 'sendNow'; jobId: string } | { action: 'cancel'; jobIds: string[] };
 export type EmailQueueActionResult = { deferred?: boolean; cancelled?: number; skipped?: number; failed?: number };
