@@ -11,8 +11,10 @@ import { buildReservationVoucher } from '../lib/vouchers/server.ts';
 import { buildVoucherReminder } from '../lib/vouchers/delivery.ts';
 import { buildVoucherEmail } from '../lib/emails/voucher-reminder.ts';
 import { emailFailureKind, immediateEmailIds, nextEmailRetryAt, pickReadyEmails } from '../lib/sales/email-batch.ts';
-import { inspectEmails } from '../lib/sales/email-review.ts';
-import { recoverSending } from '../lib/sales/email-queue-server.ts';
+import { inspectEmails, reviewDaysUntil } from '../lib/sales/email-review.ts';
+import { recoverSending, retireRecipientJobs } from '../lib/sales/email-queue-server.ts';
+import { obsoleteVoucherIds } from '../lib/sales/obsolete-vouchers.ts';
+import { emailRequestUrl, whatsappOnlyError } from '../lib/reservas/customer-contact.ts';
 import { computeVentaFinance } from '../lib/sales/finance.ts';
 import { reservationBreakdown, reservationMoneyDetails, reservationMoneyTextLines } from '../lib/sales/reservation-breakdown.ts';
 import { reservationWhatsAppUrl } from '../lib/reservas/whatsapp-message.ts';
@@ -186,6 +188,60 @@ test('la revisión no recrea avisos históricos, cancelados, sin pago o ya emiti
   const issues = inspectEmails(r, [confirmation, pending, pending], true, now).issues;
   assert.ok(issues.includes('Destinatario desactualizado'));
   assert.ok(issues.includes('Posible duplicado'));
+});
+
+test('la revisión prioriza por fecha local y distingue contacto pendiente, casilla interna y WhatsApp acordado', () => {
+  const now = Date.parse('2027-01-01T02:00Z');
+  const r = { status: 'reserved', date: '2027-01-01', createdAt: Timestamp.fromMillis(now - 300_000) };
+  assert.equal(reviewDaysUntil(r, now), 1);
+  assert.equal(reviewDaysUntil({ ...r, timeZone: 'Europe/Madrid' }, now), 0);
+  assert.equal(reviewDaysUntil({ ...r, status: 'cancelled' }, now), null);
+  const corporate = inspectEmails({ ...r, customerEmail: ' Reservas@Avisos.BAFTRAVEL.COM ' }, [], true, now);
+  assert.ok(corporate.issues.includes('Email corporativo de BAFT como titular'));
+  assert.equal(corporate.repair, false);
+  const manual = { ...r, whatsappOnly: true, customerPhone: '+54 9 11 5555 5500' };
+  assert.deepEqual(inspectEmails(manual, [], true, now), { issues: [], repair: false });
+  assert.ok(whatsappOnlyError({ ...manual, customerEmail: 'demo@example.test' }));
+  const url = new URL(emailRequestUrl(manual)!);
+  assert.equal(url.pathname, '/5491155555500');
+  assert.match(url.searchParams.get('text')!, /correo electrónico/);
+  for (const customerPhone of ['+1', '+54', '+1 202 555 01234']) {
+    assert.equal(emailRequestUrl({ customerPhone }), null);
+    assert.ok(inspectEmails({ ...manual, customerPhone }, [], true, now).issues.includes('Revisar teléfono de WhatsApp'));
+  }
+});
+
+test('la limpieza requiere reemplazo vigente, misma versión y ningún intento previo', () => {
+  const now = Date.parse('2026-12-15T16:00Z');
+  const r = { status: 'reserved', date: '2027-01-05', customerEmail: 'test@example.test',
+    emailDelivery: { customerVoucher: { jobId: 'active', status: 'queued' } } };
+  const previous = { type: 'cliente_voucher_48hs', status: 'pending', id: 'old', to: r.customerEmail, attempts: 0 };
+  const scheduledReminderAtMs = Date.parse('2027-01-04T11:00:00Z');
+  const active = { ...previous, id: 'active', scheduledReminderAtMs, nextAttemptAt: Timestamp.fromMillis(scheduledReminderAtMs) };
+  const uncertain = [{ status: 'sending' }, { status: 'sent' }, { status: 'failed' }, { attempts: 1 },
+    { providerMessageId: 'accepted' }, { firstProviderAttemptAt: Timestamp.now() }, { statusLinkVersion: 'other' },
+    { to: 'other@example.test' }, { type: 'admin_aviso' }].map((change, i) => ({ ...previous, ...change, id: `skip-${i}` }));
+  const jobs = [previous, active, ...uncertain, { ...previous, id: 'legacy', type: 'cliente_confirmacion' }];
+  assert.deepEqual(obsoleteVoucherIds(r, jobs, now), ['old', 'legacy']);
+  assert.deepEqual(obsoleteVoucherIds(r, [previous], now), []);
+  for (const changes of [{ date: '2027-01-06' }, { voucherSent: true }, { cancelledByOperator: true }, { emailDelivery: {} }]) {
+    assert.deepEqual(obsoleteVoucherIds({ ...r, ...changes }, jobs, now), []);
+  }
+});
+
+test('una corrección de email respeta avisos internos, mensajes enviados y despachos inciertos', async () => {
+  const writes: string[] = [];
+  const docs = [
+    { type: 'admin_aviso', status: 'pending' }, { type: 'cliente_confirmacion_compra', status: 'sent' },
+    { type: 'cliente_voucher_48hs', status: 'pending' }, { type: 'cliente_confirmacion_compra', status: 'sending' },
+  ].map(data => ({ ref: data.type, get: (field: keyof typeof data) => data[field] }));
+  const db = { collection: () => ({ where: () => ({ select: () => ({ docs }) }) }) } as unknown as Firestore;
+  const tx = { get: (q: unknown) => q, update: (ref: string) => writes.push(ref) } as unknown as Parameters<typeof retireRecipientJobs>[1];
+  await assert.rejects(retireRecipientJobs(db, tx, 'r1'), /en curso/);
+  assert.deepEqual(writes, []);
+  docs.pop();
+  await retireRecipientJobs(db, tx, 'r1');
+  assert.deepEqual(writes, ['cliente_voucher_48hs']);
 });
 
 test('los bloqueados con acuse se cierran sin reenvío y los inciertos antiguos quedan para revisión', async () => {

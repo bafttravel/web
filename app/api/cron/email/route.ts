@@ -6,6 +6,7 @@ import { isResendConfigured } from '@/lib/resend';
 import { sendEmailJobNow } from '@/lib/sales/send-email-job';
 import { migrateVoucherSchedule } from '@/lib/sales/migrate-voucher-schedule';
 import { reconcileRecentEmails } from '@/lib/operations/email-maintenance';
+import { reconcileObsoleteVouchers } from '@/lib/sales/obsolete-vouchers';
 import { recoverSending } from '@/lib/sales/email-queue-server';
 import { reconcileReceipts } from '@/lib/sales/email-delivery';
 import { EMAIL_DISPATCH_ALERT_MS, emailDispatchHealthJob, pickReadyEmails, type ReadyEmail } from '@/lib/sales/email-batch';
@@ -118,6 +119,9 @@ export async function GET(request: Request) {
     }
     if (Date.now() - started < 40_000) {
       await reconcileRecentEmails(adminDb).catch(error => console.error('[emails] Revisión de salidas', error));
+    }
+    if (Date.now() - started < 45_000) {
+      await reconcileObsoleteVouchers(adminDb).catch(error => console.error('[emails] Revisión de duplicados', error));
     }
     // Alert on the backlog left after processing, not the one we just cleared.
     const remaining = await fetchEmailBatch(adminDb, Timestamp.now());

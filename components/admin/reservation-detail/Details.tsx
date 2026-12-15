@@ -100,7 +100,7 @@ export function CustomerSummary({ r }: { r: Reservation }) {
             </dt>
             <dd>
               <Mail size={16} />
-              {r.customerEmail || 'Sin email'}
+              {r.whatsappOnly ? 'Solo WhatsApp' : r.customerEmail || 'Sin email'}
             </dd>
           </div>
         </div>

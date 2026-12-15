@@ -8,6 +8,8 @@ import { createReservaCore, patchReservaCore, type ReservaActorContext } from '@
 import { normalizeDigits, normalizeEmail } from '@/lib/reservas/code';
 import { manualPassengerSchema, optionalBirthDate, optionalReservationEmail } from '@/lib/reservas/passengers';
 import { prepareReservationOperations } from '@/lib/operations/lifecycle';
+import { retireRecipientJobs } from '@/lib/sales/email-queue-server';
+import { whatsappOnlyError } from '@/lib/reservas/customer-contact';
 import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 
 export const runtime = 'nodejs';
@@ -164,6 +166,12 @@ export async function PATCH(request: Request) {
 
       const now = Timestamp.now();
       const updates: Record<string, unknown> = { updatedAt: now };
+      if (data.whatsappOnly && !body.customerEmail) {
+        const error = whatsappOnlyError({ whatsappOnly: true,
+          customerPhone: body.customerPhone === undefined ? data.customerPhone : body.customerPhone,
+          customerCountry: body.customerCountry === undefined ? data.customerCountry : body.customerCountry });
+        if (error) return { error, status: 400 };
+      }
       if (body.customerName !== undefined) {
         updates.customerName = body.customerName;
         updates.customerNameLower = body.customerName.toLowerCase();
@@ -172,6 +180,8 @@ export async function PATCH(request: Request) {
         updates.customerEmail = body.customerEmail;
         updates.customerEmailLower = normalizeEmail(body.customerEmail);
         if (normalizeEmail(body.customerEmail) !== normalizeEmail(data.customerEmail)) {
+          await retireRecipientJobs(ctx.db, tx, ref.id, auditActor(request, ctx, 'vendor'));
+          updates.whatsappOnly = false;
           updates.statusLinkVersion = randomUUID();
           updates['emailDelivery.customerConfirmation'] = { status: 'not_sent', jobId: null };
           updates['emailDelivery.customerVoucher'] = { status: 'not_sent', jobId: null };

@@ -87,4 +87,13 @@ test('el primer intento de Admin y de la pasarela envía una sola vez la confirm
   assert.equal(sent.filter(s => s.pdf).length, 2);
   assert.equal(records.get('emailJobs/wt_voucher')?.status, 'sent');
   assert.equal(new Set(sent.map(s => s.key)).size, sent.length);
+  const before = sent.length;
+  records.set('reservas/phone', { ...reservation, whatsappOnly: true, customerEmail: '', createdByAdmin: true });
+  await prepareReservationOperations('phone', true);
+  assert.deepEqual(sent.slice(before).map(s => s.to), ['team@example.test']);
+  Object.assign(records.get('reservas/phone')!, { customerEmail: 'updated@example.test', whatsappOnly: false,
+    statusLinkVersion: 'changed', emailDelivery: {} });
+  await prepareReservationOperations('phone', true, 'contact');
+  await prepareReservationOperations('phone', true, 'contact');
+  assert.deepEqual(sent.slice(before + 1).map(s => [s.to, s.pdf]), [['updated@example.test', false], ['updated@example.test', true]]);
 });

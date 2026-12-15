@@ -39,7 +39,7 @@ export async function currentReservationEmail(reservationId: string, type: Venta
   if (cancelled !== (type === 'cliente_cancelacion')) return { suppressed: true };
   if (!type.startsWith('cliente_')) return { suppressed: false };
   const customerEmail = String(r.customerEmail ?? '').trim();
-  if (!customerEmail || customerEmail.toLowerCase() !== String(queuedTo ?? '').trim().toLowerCase() ||
+  if (r.whatsappOnly || !customerEmail || customerEmail.toLowerCase() !== String(queuedTo ?? '').trim().toLowerCase() ||
       (r.statusLinkVersion ?? null) !== (queuedVersion ?? null)) {
     return { suppressed: true, recipientChanged: true };
   }

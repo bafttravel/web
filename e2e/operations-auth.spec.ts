@@ -168,6 +168,16 @@ test('la cuenta superadministradora entra a Administración después de verifica
 
   await test.step('Correos verifica las reservas sin enviar y permite procesar urgentes con confirmación', async () => {
     let sends = 0;
+    const saved: string[] = [];
+    const contact = { customerEmail: '', customerPhone: '+54', manual: true, whatsappOnly: false, customerCountry: '', revision: '100:2' };
+    await page.route('**/api/admin/reservas', route => {
+      const { reservationId, updateContact } = route.request().postDataJSON();
+      expect(route.request().method()).toBe('PATCH');
+      expect(updateContact).toEqual({ revision: '100:2', customerPhone: '+54 9 11 5555 5500',
+        whatsappOnly: reservationId === 'r1', customerEmail: reservationId === 'r1' ? '' : 'ana@example.test' });
+      saved.push(reservationId);
+      return route.fulfill({ json: { success: true } });
+    });
     await page.route('**/api/admin/emails?*', route => route.fulfill({ json: { jobs: [], sendingAvailable: true } }));
     await page.route('**/api/admin/emails/monitor*', route => {
       const request = route.request();
@@ -177,9 +187,16 @@ test('la cuenta superadministradora entra a Administración después de verifica
         return route.fulfill({ json: { sent: 1, skipped: 0, failed: 0 } });
       }
       const query = new URL(request.url()).searchParams;
+      if (query.has('reservation')) {
+        expect(query.get('reservation')).toBe(saved.at(-1));
+        return route.fulfill({ json: { scanned: 1, rows: [], cursor: null } });
+      }
       if (query.has('review')) return route.fulfill({ json: query.has('cursor')
-        ? { scanned: 1, rows: [{ id: 'r1', code: 'BAFT-123', issues: ['Sin confirmación'] }], cursor: null }
-        : { scanned: 30, rows: [], cursor: 'previous' } });
+        ? { scanned: 1, rows: saved.includes('r1') ? [] : [{ id: 'r1', code: 'BAFT-123', issues: ['Sin confirmación'],
+          contact, daysUntil: 1, date: '2027-01-10' }], cursor: null }
+        : { scanned: 30, rows: saved.includes('r2') ? [] : [{ id: 'r2', code: 'BAFT-456', date: '2027-01-20', daysUntil: 11,
+          issues: ['Email corporativo de BAFT como titular'], contact: { ...contact, customerEmail: 'reservas@baftravel.com',
+            customerPhone: '+54 9 11 5555 5500' } }], cursor: 'previous' } });
       return route.fulfill({ json: { sender: 'reservas@avisos.baftravel.com', aligned: true, webhook: false, pending: 1,
         due: sends ? 0 : 1, delayed: 0, urgent: 1, failed: 0, sent: 4, delivered: 1, unconfirmed: 3, bounced: 0,
         complained: 0, suppressed: 0, deferred: 0, deliveryFailed: 0 } });
@@ -191,6 +208,23 @@ test('la cuenta superadministradora entra a Administración después de verifica
     const review = page.getByRole('dialog');
     await expect(review.getByText(/31 reservas revisadas/)).toBeVisible();
     await expect(review.getByRole('link', { name: 'Reserva BAFT-123' })).toHaveAttribute('href', '/admin/ventas/r1');
+    await expect(review.getByRole('listitem').first()).toContainText('Urgente · Mañana');
+    await review.getByRole('button', { name: 'Hoy o mañana (1)' }).click();
+    await expect(review.getByRole('link', { name: 'Pedir email por WhatsApp' })).toHaveCount(0);
+    await review.getByRole('button', { name: 'Corregir contacto' }).click();
+    await review.getByRole('checkbox', { name: /Cliente sin email/ }).check();
+    await expect(review.getByRole('button', { name: 'Guardar contacto' })).toBeDisabled();
+    await review.getByLabel('WhatsApp con código de país').fill('+54 9 11 5555 5500');
+    await review.getByRole('button', { name: 'Guardar contacto' }).click();
+    await expect(review.getByText(/31 reservas revisadas · 1 con observaciones/)).toBeVisible();
+    await review.getByRole('button', { name: 'Email de BAFT (1)' }).click();
+    await expect(review.getByRole('link', { name: 'Pedir email por WhatsApp' })).toHaveAttribute('href', /^https:\/\/wa.me\/5491155555500\?text=/);
+    await review.getByRole('button', { name: 'Corregir contacto' }).click();
+    await review.getByLabel('Correo del titular').fill('ana@example.test');
+    await review.getByRole('button', { name: 'Guardar y preparar envíos' }).click();
+    await expect(review.getByText(/31 reservas revisadas · 0 con observaciones/)).toBeVisible();
+    expect(saved).toEqual(['r1', 'r2']);
+    await page.unroute('**/api/admin/reservas');
     await page.keyboard.press('Escape');
     const process = monitor.getByRole('button', { name: 'Procesar urgentes y pendientes' });
     await process.click();

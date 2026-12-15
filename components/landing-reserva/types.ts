@@ -204,6 +204,7 @@ export type Reservation = {
   externalReference?: string | null;
   
   customerEmail: string;
+  whatsappOnly?: boolean;
   customerName: string;
   customerPhone?: string;
   /** Nacionalidad del pasajero principal (nombre de país, ej: "Argentina"). */

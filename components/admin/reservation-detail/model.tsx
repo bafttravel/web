@@ -18,6 +18,7 @@ export type PaymentFormState = {
 };
 export type CustomerEditDraft = {
   customerName: string;
+  whatsappOnly: boolean;
   customerEmail: string;
   customerPhone: string;
   customerCountry: string;
@@ -28,6 +29,7 @@ export type CustomerEditDraft = {
 
 export const customerDraftFrom = (reservation: Reservation): CustomerEditDraft => ({
   customerName: reservation.customerName ?? '',
+  whatsappOnly: reservation.whatsappOnly === true,
   customerEmail: reservation.customerEmail ?? '',
   customerPhone: reservation.customerPhone ?? '',
   customerCountry: reservation.customerCountry ?? '',

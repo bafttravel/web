@@ -91,6 +91,7 @@ export function useReservationDetail(id: string, user: { getIdToken: () => Promi
   const [showCustomerEditor, setShowCustomerEditor] = useState(false);
   const [customerDraft, setCustomerDraft] = useState<CustomerEditDraft>({
     customerName: '',
+    whatsappOnly: false,
     customerEmail: '',
     customerPhone: '',
     customerCountry: '',

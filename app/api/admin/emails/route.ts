@@ -137,6 +137,7 @@ async function readReservationCommunication(db: Firestore, reservation: Document
       ? { sentAt: isoDate(delivery?.sentAt ?? (kind === 'voucher' ? data.voucherSentAt : null)) }
       : null;
     const blocked = cancelled ? 'La reserva está cancelada.'
+      : kind !== 'internal' && data.whatsappOnly ? 'Solo WhatsApp. Compartí la documentación manualmente.'
       : !expectedRecipient ? (kind === 'internal' ? 'No hay destinatario para el aviso interno.' : 'Falta el email del titular.')
       : kind === 'voucher' ? voucherBlock : null;
 

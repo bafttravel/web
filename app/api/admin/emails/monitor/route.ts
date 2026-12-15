@@ -81,11 +81,12 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const cursor = params.get('cursor');
   const job = params.get('job');
-  if ([cursor, job].some(s => s !== null && !id.safeParse(s).success)) return response({ error: 'Identificador inválido.' }, 400);
+  const reservation = params.get('reservation');
+  if (cursor && reservation || [cursor, job, reservation].some(s => s !== null && !id.safeParse(s).success)) return response({ error: 'Identificador inválido.' }, 400);
   try {
     if (job) return await preview(guard.db, job);
     if (!params.has('review')) return response(await overview(guard.db));
-    const page = await reviewEmails(guard.db, cursor ? { id: cursor } : null, false);
+    const page = await reviewEmails(guard.db, cursor ? { id: cursor } : null, false, Date.now(), reservation ?? undefined);
     return response({ ...page, cursor: page.cursor?.id ?? null });
   } catch (error) {
     console.error('[emails] Monitor', error);

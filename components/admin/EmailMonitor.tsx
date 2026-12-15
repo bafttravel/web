@@ -2,19 +2,94 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Activity, CalendarClock, Send } from 'lucide-react';
+import { Activity, CalendarClock, MessageCircle, Send } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import CustomerEmailPreference from './CustomerEmailPreference';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { adminDateTimeLabel } from '@/lib/admin/dates';
-import type { EmailOverview, EmailPreview, EmailReviewPage } from '@/lib/admin/email-monitor';
+import { adminDateLabel, adminDateTimeLabel } from '@/lib/admin/dates';
+import { emailRequestUrl, isCorporateEmail, whatsappOnlyError } from '@/lib/reservas/customer-contact';
+import type { EmailOverview, EmailPreview, EmailReviewPage, ReviewContact } from '@/lib/admin/email-monitor';
 import { operationsFetch } from '@/lib/operations/client';
 
 const path = '/api/admin/emails/monitor';
 
-function EmailReview({ close }: { close: () => void }) {
+function ContactEditor({ contact, save, cancel, busy }: {
+  contact: ReviewContact; save: (draft: ReviewContact) => Promise<void>; cancel: () => void; busy: boolean;
+}) {
+  const [draft, setDraft] = useState(contact);
+  const changedEmail = draft.customerEmail.trim().toLowerCase() !== contact.customerEmail.trim().toLowerCase();
+  const notify = changedEmail && !!draft.customerEmail.trim();
+  const invalid = whatsappOnlyError(draft) || (!draft.manual && !draft.customerEmail.trim()) ||
+    (changedEmail && isCorporateEmail(draft.customerEmail));
+  const unchanged = !changedEmail && draft.customerPhone.trim() === contact.customerPhone && draft.whatsappOnly === contact.whatsappOnly;
+  return <form className="mt-3 space-y-3 rounded-xl bg-slate-50 p-3" onSubmit={event => {
+    event.preventDefault();
+    if (!busy && !invalid && !unchanged) void save(draft);
+  }}>
+    <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2">
+      <label>Correo del titular
+        <Input type="email" autoComplete="off" required={!draft.manual} maxLength={200} value={draft.customerEmail}
+          onChange={e => setDraft({ ...draft, customerEmail: e.target.value, whatsappOnly: false })}/>
+      </label>
+      <label>WhatsApp con código de país
+        <Input type="tel" autoComplete="off" maxLength={40} value={draft.customerPhone} placeholder="+54 9 …"
+          onChange={e => setDraft({ ...draft, customerPhone: e.target.value })}/>
+      </label>
+    </fieldset>
+    <CustomerEmailPreference {...draft} disabled={busy} onChange={whatsappOnly => setDraft({ ...draft, whatsappOnly })}/>
+    {changedEmail && <p className="text-xs text-slate-700">
+      {contact.customerEmail && 'Se invalidan los enlaces y envíos pendientes del correo anterior. '}
+      {notify && 'Se preparará la confirmación y, si corresponde, el voucher para el nuevo correo.'}
+    </p>}
+    <div className="flex flex-wrap gap-2">
+      <Button type="submit" size="sm" disabled={busy || !!invalid || unchanged}>
+        {busy ? 'Guardando…' : notify ? 'Guardar y preparar envíos' : 'Guardar contacto'}
+      </Button>
+      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={cancel}>Cancelar</Button>
+    </div>
+  </form>;
+}
+
+function EmailReview({ close, refresh }: { close: () => void; refresh: () => void }) {
   const [page, setPage] = useState<EmailReviewPage>({ scanned: 0, rows: [], cursor: null });
   const [state, setState] = useState<'running' | 'done' | 'failed'>('running');
+  const [editing, setEditing] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [filter, setFilter] = useState('all');
+  const [search, setSearch] = useState('');
+  const groups = [
+    { key: 'all', label: 'Todas', rows: page.rows },
+    { key: 'urgent', label: 'Hoy o mañana', rows: page.rows.filter(r => r.daysUntil != null && r.daysUntil <= 1) },
+    { key: 'missing', label: 'Sin email', rows: page.rows.filter(r => r.contact && !r.contact.customerEmail.trim()) },
+    { key: 'corporate', label: 'Email de BAFT', rows: page.rows.filter(r => r.contact && isCorporateEmail(r.contact.customerEmail)) },
+  ];
+  const visible = groups.find(group => group.key === filter)!.rows.filter(row =>
+    row.code.toLowerCase().includes(search.trim().toLowerCase()));
+  async function save(draft: ReviewContact) {
+    setSaving(true);
+    setError('');
+    try {
+      const { customerEmail, customerPhone, whatsappOnly, revision } = draft;
+      const result = await operationsFetch<{ warning?: string }>('/api/admin/reservas', {
+        method: 'PATCH', body: JSON.stringify({ reservationId: editing, updateContact: { customerEmail, customerPhone, whatsappOnly, revision } }),
+      });
+      if (result.warning) toast.warning(result.warning);
+      else toast.success('Contacto actualizado.');
+      refresh();
+      try {
+        const fresh = await operationsFetch<EmailReviewPage>(`${path}?review=1&reservation=${encodeURIComponent(editing)}`);
+        setPage(prev => ({ ...prev, rows: prev.rows.flatMap(row => row.id === editing ? fresh.rows : [row]) }));
+      } catch {
+        setState('failed');
+      }
+      setEditing('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo actualizar el contacto.');
+    } finally { setSaving(false); }
+  }
   useEffect(() => {
     const controller = new AbortController();
     async function scan() {
@@ -22,7 +97,8 @@ function EmailReview({ close }: { close: () => void }) {
       do {
         const result: EmailReviewPage = await operationsFetch(`${path}?review=1${cursor}`, { signal: controller.signal });
         if (controller.signal.aborted) return;
-        setPage(prev => ({ ...result, scanned: prev.scanned + result.scanned, rows: [...prev.rows, ...result.rows] }));
+        setPage(prev => ({ ...result, scanned: prev.scanned + result.scanned, rows: [...prev.rows, ...result.rows]
+          .sort((a, b) => (a.daysUntil ?? Infinity) - (b.daysUntil ?? Infinity) || a.code.localeCompare(b.code)) }));
         cursor = result.cursor ? `&cursor=${encodeURIComponent(result.cursor)}` : '';
       } while (cursor);
       setState('done');
@@ -30,19 +106,50 @@ function EmailReview({ close }: { close: () => void }) {
     void scan().catch(() => { if (!controller.signal.aborted) setState('failed'); });
     return () => controller.abort();
   }, []);
-  return <Dialog open onOpenChange={open => { if (!open) close(); }}>
-    <DialogContent className="max-h-[85dvh] overflow-auto sm:max-w-xl">
+  return <Dialog open onOpenChange={open => { if (!open && !saving) close(); }}>
+    <DialogContent showCloseButton={!saving} className="flex max-h-[90dvh] flex-col gap-3 sm:max-w-2xl">
       <DialogHeader>
         <DialogTitle>Revisión de comunicaciones</DialogTitle>
-        <DialogDescription>Revisa todo el historial. Abrí una reserva para corregir los datos o decidir un reenvío.</DialogDescription>
+        <DialogDescription>Las salidas más próximas aparecen primero. La revisión no envía mensajes.</DialogDescription>
       </DialogHeader>
       <p role="status" className="text-sm font-medium">{state === 'running' && 'Revisando… '}{page.scanned} reservas revisadas · {page.rows.length} con observaciones</p>
       {state === 'failed' && <p role="alert">Revisión incompleta. Cerrá y volvé a iniciar la consulta.</p>}
-      <ul className="divide-y">{page.rows.map(row => <li key={row.id} className="py-3 text-sm">
-        <Link className="font-semibold text-indigo-700 underline" href={`/admin/ventas/${encodeURIComponent(row.id)}`}>Reserva {row.code}</Link>
-        <span className="ml-2 text-slate-500">{row.date}</span>
-        <p>{row.issues.join(' · ')}</p>
-      </li>)}</ul>
+      <div className="flex flex-wrap gap-2">
+        {groups.map(group => <Button key={group.key} type="button" size="sm" variant={filter === group.key ? 'default' : 'outline'}
+          disabled={!!editing} aria-pressed={filter === group.key} onClick={() => setFilter(group.key)}>
+          {group.label} ({group.rows.length})
+        </Button>)}
+      </div>
+      <Input type="search" aria-label="Buscar por reserva" placeholder="Buscar por código de reserva" value={search}
+        disabled={!!editing} onChange={e => setSearch(e.target.value)}/>
+      {!visible.length && state === 'done' && <p className="text-sm text-slate-600">No hay observaciones para esta selección.</p>}
+      <ul key={filter + search} className="min-h-0 divide-y overflow-y-auto px-1">{visible.map(row => {
+        const days = row.daysUntil;
+        const contact = row.contact;
+        const request = contact && !contact.whatsappOnly && (!contact.customerEmail || isCorporateEmail(contact.customerEmail))
+          ? emailRequestUrl(contact) : null;
+        return <li key={row.id} className="space-y-2 py-4 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link className="font-semibold text-indigo-700 underline" href={`/admin/ventas/${encodeURIComponent(row.id)}`}>Reserva {row.code}</Link>
+            <span className="text-slate-600">{row.date && adminDateLabel(row.date)}</span>
+            {days != null && <span className={`rounded-full px-2 py-1 text-xs font-semibold ${days <= 1 ? 'bg-red-100 text-red-900' : days <= 7 ? 'bg-amber-100 text-amber-900' : 'bg-slate-100 text-slate-700'}`}>
+              {days === 0 ? 'Urgente · Hoy' : days === 1 ? 'Urgente · Mañana' : `En ${days} días`}
+            </span>}
+          </div>
+          <p>{row.issues.join(' · ')}</p>
+          {contact && (editing === row.id ? <>
+            <ContactEditor contact={contact} busy={saving} cancel={() => setEditing('')} save={save}/>
+            {error && <p role="alert" className="text-red-700">{error}</p>}
+          </> : <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" disabled={!!editing || state !== 'done'} onClick={() => {
+              setEditing(row.id); setError('');
+            }}>Corregir contacto</Button>
+            {request && <Button asChild variant="outline" size="sm">
+              <a href={request} target="_blank" rel="noopener noreferrer"><MessageCircle size={15}/>Pedir email por WhatsApp</a>
+            </Button>}
+          </div>)}
+        </li>;
+      })}</ul>
     </DialogContent>
   </Dialog>;
 }
@@ -128,7 +235,7 @@ export function EmailMonitor({ refresh, revision, disabled }: { refresh: () => v
       <Button size="sm" disabled={disabled || busy || data?.due === 0} onClick={() => setConfirm(true)}><Send size={15}/> Procesar urgentes y pendientes</Button>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => void perform('recover')}>Recuperar bloqueados</Button>
     </div>
-    {review && <EmailReview close={() => setReview(false)}/>}
+    {review && <EmailReview close={() => setReview(false)} refresh={refresh}/>}
     <Dialog open={confirm} onOpenChange={value => { if (!busy) setConfirm(value); }}>
       <DialogContent><DialogHeader><DialogTitle>Procesar correos listos</DialogTitle>
         <DialogDescription>Se intentará enviar hasta 8 correos de todas las reservas, priorizando salidas próximas. Se vuelven a validar el pago, la fecha y el destinatario.</DialogDescription>

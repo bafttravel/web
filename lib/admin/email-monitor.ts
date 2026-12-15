@@ -19,9 +19,27 @@ export type EmailOverview = {
   partial: boolean;
 };
 
+export type ReviewContact = {
+  revision: string;
+  customerEmail: string;
+  customerPhone: string;
+  customerCountry: string;
+  whatsappOnly: boolean;
+  manual: boolean;
+};
+
+export type EmailReviewRow = {
+  id: string;
+  code: string;
+  date: string;
+  issues: string[];
+  daysUntil: number | null;
+  contact: ReviewContact | null;
+};
+
 export type EmailReviewPage = {
   scanned: number;
-  rows: Array<{ id: string; code: string; date: string; issues: string[] }>;
+  rows: EmailReviewRow[];
   cursor: string | null;
 };
 

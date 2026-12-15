@@ -51,6 +51,9 @@ import { buildReservationPricingSnapshot } from '@/lib/sales/orchestrator';
 import { buildReservationAttachment } from '@/lib/reservas/attachments';
 import { linkReservaAttachments, removeReservaAttachmentsById } from '@/lib/admin/reservation-attachments';
 import { manualPassengerSchema, optionalBirthDate, optionalReservationEmail } from '@/lib/reservas/passengers';
+import { isCorporateEmail, whatsappOnlyError } from '@/lib/reservas/customer-contact';
+import { contactRevision, reviewDaysUntil } from '@/lib/sales/email-review';
+import { retireRecipientJobs } from '@/lib/sales/email-queue-server';
 import { changeReservationItinerary, itinerarySchema } from '@/lib/admin/reservation-itinerary';
 import { reservationExtraLineAmount } from '@/lib/reservas/extra-pricing';
 import { computeVentaFinance } from '@/lib/sales/finance';
@@ -139,6 +142,7 @@ const adminReservaSchema = z.object({
   depositPercentAdults: z.number().min(0).max(100).optional(),
   depositPercentMinors: z.number().min(0).max(100).optional(),
   customerEmail: optionalReservationEmail.default(''),
+  whatsappOnly: z.boolean().optional(),
   customerName: z.string().trim().max(120).default(''),
   customerPhone: z.string().max(40).optional(),
   customerCountry: z.string().max(40).optional(),
@@ -162,6 +166,8 @@ const adminReservaSchema = z.object({
   if (total > 0) return total >= 1 && total <= 50;
   return typeof data.people === 'number' && data.people >= 1 && data.people <= 50;
 }).superRefine((data, ctx) => {
+  const invalidContact = whatsappOnlyError(data);
+  if (invalidContact) ctx.addIssue({ code: 'custom', path: ['customerPhone'], message: invalidContact });
   const a = typeof data.peopleAdults === 'number' ? data.peopleAdults : 0;
   const m = typeof data.peopleMinors === 'number' ? data.peopleMinors : 0;
   const total = a + m;
@@ -195,9 +201,16 @@ const adminUpdateSchema = z.object({
   enqueueAdminNotificationEmail: z.boolean().optional(),
   addPaymentEvent: paymentMovementSchema.optional(),
   correctPaymentEvent: correctionMovementSchema.optional(),
+  updateContact: z.object({
+    revision: z.string().regex(/^\d+:\d+$/),
+    customerEmail: optionalReservationEmail,
+    customerPhone: z.string().trim().max(40),
+    whatsappOnly: z.boolean(),
+  }).strict().optional(),
   updateCustomer: z.object({
     customerName: z.string().trim().max(120),
     customerEmail: optionalReservationEmail,
+    whatsappOnly: z.boolean().optional(),
     customerPhone: z.string().trim().max(40).optional(),
     customerCountry: z.string().trim().max(80).optional(),
     customerDocument: z.string().trim().max(40).optional(),
@@ -768,6 +781,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
           currency,
           paymentMethod: 'admin',
           customerEmail: payload.customerEmail,
+          whatsappOnly: payload.whatsappOnly === true,
           customerEmailLower,
           customerName: payload.customerName,
           customerNameLower,
@@ -832,7 +846,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
           module: 'reservations', action: 'create', recordId: reservaRef.id,
           label: `${reservationCode} · ${payload.customerName}`,
           after: { reservationCode, packageId: paquete.id, excursion: paquete.titulo, date: payload.date, people,
-            status, amountTotal: created.amountTotal, currency, customerName: created.customerName,
+            status, amountTotal: created.amountTotal, currency, customerName: created.customerName, whatsappOnly: created.whatsappOnly,
             selectedExtras: created.selectedExtras, referredBy, note: created.statusHistory[0].note },
         });
 
@@ -893,6 +907,9 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
     return NextResponse.json({ error: 'Datos inválidos' }, { status: 400 });
   }
 
+  if (payload.updateContact && (ctx.role !== 'admin' || Object.keys(payload).length !== 2)) {
+    return NextResponse.json({ error: 'Corregí el contacto por separado desde Administración.' }, { status: 400 });
+  }
   const reservation = await getReservaById(payload.reservationId);
   if (!reservation) {
     return NextResponse.json({ error: 'Reserva no encontrada' }, { status: 404 });
@@ -972,33 +989,49 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
       if (cancellationId) await sendEmailJobNow(cancellationId, { scheduled: true, actor: ctx.audit, reservationId: ref.id })
         .catch(error => console.error('[reservas] Aviso de cancelación', error));
     }
-    if (payload.updateCustomer) {
-      const customer = payload.updateCustomer;
+    const customer = payload.updateCustomer ?? payload.updateContact;
+    if (customer) {
       const customerEmail = normalizeEmail(customer.customerEmail) ?? '';
-      const customerName = customer.customerName.trim();
+      const full = payload.updateCustomer;
+      const quick = payload.updateContact;
       const firestore = adminDb;
       if (!firestore) throw new Error('Firestore Admin no disponible.');
       const ref = firestore.collection(COLLECTION).doc(reservation.id);
       try {
-        await firestore.runTransaction(async (tx) => {
-          const current = (await tx.get(ref)).data();
-          if (!current || current.createdByAdmin === false && (!customerEmail || !customerName) ||
-              (customer.passengerDetails?.length ?? 0) > current.people - 1) {
+        const changed = await firestore.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          const current = snap.data();
+          if (!current || full && (current.createdByAdmin === false && (!customerEmail || !full.customerName) ||
+              (full.passengerDetails?.length ?? 0) > current.people - 1)) {
             throw new Error('Revisá los datos del cliente y la cantidad de acompañantes.');
+          }
+          if (quick && (!snap.updateTime || contactRevision(snap.updateTime) !== quick.revision || reviewDaysUntil(current, Date.now()) === null)) {
+            throw new Error('La reserva cambió. Volvé a revisar las comunicaciones antes de guardar.');
           }
           const now = AdminTimestamp.now();
           const emailChanged = customerEmail !== (normalizeEmail(current.customerEmail) ?? '');
+          const manual = current.createdByAdmin === true || current.paymentMethod === 'admin';
+          const whatsappOnly = customer.whatsappOnly ?? (!customerEmail && current.whatsappOnly === true);
+          if (!manual && (whatsappOnly || quick && !customerEmail)) throw new Error('La reserva web requiere un email.');
+          if (quick && emailChanged && isCorporateEmail(customerEmail)) throw new Error('Ingresá el email del titular, no el de BAFT.');
+          const invalidContact = whatsappOnlyError({ whatsappOnly, customerEmail, customerPhone: customer.customerPhone,
+            customerCountry: full ? full.customerCountry : current.customerCountry });
+          if (invalidContact) throw new Error(invalidContact);
+          if (emailChanged) await retireRecipientJobs(firestore, tx, ref.id, ctx.audit);
           const emailDelivery = buildDefaultEmailDelivery();
           const changes = {
-            customerName, customerNameLower: customerName.toLowerCase(), customerEmail, customerEmailLower: customerEmail,
+            customerEmail, customerEmailLower: customerEmail, whatsappOnly,
             customerPhone: customer.customerPhone?.trim() ?? '',
             customerPhoneNormalized: normalizeDigits(customer.customerPhone),
-            customerCountry: customer.customerCountry?.trim() ?? '',
-            customerDocument: customer.customerDocument?.trim() ?? '',
-            customerDocumentNormalized: normalizeDigits(customer.customerDocument),
-            customerBirthDate: customer.customerBirthDate?.trim() ?? '',
-            customerComments: customer.customerComments?.trim() ?? '',
-            ...(customer.passengerDetails ? { passengerDetails: customer.passengerDetails } : {}),
+            ...(full ? {
+              customerName: full.customerName, customerNameLower: full.customerName.toLowerCase(),
+              customerCountry: full.customerCountry?.trim() ?? '',
+              customerDocument: full.customerDocument?.trim() ?? '',
+              customerDocumentNormalized: normalizeDigits(full.customerDocument),
+              customerBirthDate: full.customerBirthDate?.trim() ?? '',
+              customerComments: full.customerComments?.trim() ?? '',
+              ...(full.passengerDetails ? { passengerDetails: full.passengerDetails } : {}),
+            } : {}),
           };
           tx.update(ref, {
             ...changes,
@@ -1013,7 +1046,18 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
             module: 'customers', action: 'update', recordId: ref.id, label: current.reservationCode || ref.id,
             before: Object.fromEntries(Object.keys(changes).map((field) => [field, current[field]])), after: changes,
           });
+          return emailChanged;
         });
+        if (quick) {
+          let warning = '';
+          if (changed && customerEmail) {
+            await prepareReservationOperations(ref.id, true, 'contact').catch(error => {
+              console.error('[reservas] Avisos después de corregir contacto', error);
+              warning = 'Contacto guardado. No se pudieron preparar los avisos. Revisá Comunicación.';
+            });
+          }
+          return NextResponse.json({ success: true, warning });
+        }
       } catch (error) {
         return NextResponse.json({ error: getErrorMessage(error, 'No se pudieron actualizar los datos del cliente') }, { status: 409 });
       }

@@ -1,6 +1,7 @@
 'use client';
 
 import AdminDatePicker from '@/components/admin/AdminDatePicker';
+import CustomerEmailPreference from '@/components/admin/CustomerEmailPreference';
 
 import { adminDateLabel } from '@/lib/admin/dates';
 
@@ -66,7 +67,7 @@ export function PassengerDetails({
                 <Input
                   type="email"
                   value={customerDraft.customerEmail}
-                  onChange={(e) => setCustomerDraft((draft) => ({ ...draft, customerEmail: e.target.value }))}
+                  onChange={(e) => setCustomerDraft((draft) => ({ ...draft, customerEmail: e.target.value, whatsappOnly: false }))}
                   maxLength={200}
                   required={!manual}
                   disabled={savingChanges}
@@ -88,6 +89,10 @@ export function PassengerDetails({
                   Incluí el código de país para abrir el chat directo de WhatsApp.
                 </span>
               </label>
+              <div className="sm:col-span-2">
+                <CustomerEmailPreference {...customerDraft} manual={manual} disabled={savingChanges}
+                  onChange={whatsappOnly => setCustomerDraft(draft => ({ ...draft, whatsappOnly }))}/>
+              </div>
               <label className="space-y-1 text-sm">
                 País / nacionalidad
                 <Input

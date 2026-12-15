@@ -71,6 +71,15 @@ Los envíos se registran en Firestore antes de contactar a Resend. Cada intento 
 
 GitHub Actions solicita el cron cada cinco minutos, con hasta cinco llamadas si queda trabajo. Vercel añade un respaldo a las 11:00 UTC; la hora efectiva puede variar. Se priorizan salidas dentro de 48 horas. **Procesar urgentes y pendientes** toma hasta ocho envíos listos. **Recuperar bloqueados** revisa intentos de más de 15 minutos: si hay acuse se reconcilia, si es seguro reintentar se reprograma y los inciertos quedan para revisión. **Revisar reservas** recorre el historial sin enviar. El cron también revisa salidas próximas y recupera avisos inequívocamente ausentes de reservas pagadas de menos de 48 horas, sin recrear envíos cancelados por un administrador.
 
+### Revisión de contactos
+
+En **Correos → Revisar reservas** buscá por código o filtrá por **Hoy o mañana**, **Sin email** o **Email de BAFT**. La prioridad usa la fecha local de la excursión. Una entrega a una casilla corporativa no confirma que el pasajero recibió el voucher.
+
+- **Pedir email por WhatsApp** abre un borrador sin datos de la reserva. Verificá el destinatario antes de enviarlo. Si el número está incompleto, usá **Corregir contacto**, guardá el teléfono con código de país y volvé a abrir el chat.
+- **Guardar y preparar envíos** cambia el destinatario solo para esa reserva, invalida los enlaces anteriores, cancela pendientes del contacto anterior y prepara la confirmación y el voucher según pago y fecha. Si la ficha cambió durante la edición, recargá la revisión. Guardar solo el teléfono desde la revisión no reenvía el correo.
+- En ventas manuales, dejá el email vacío y marcá **Cliente sin email · Solo WhatsApp** si acordaste ese canal y tenés un teléfono válido. Compartí la documentación manualmente. Podés volver a habilitar los correos ingresando el email del titular desde Ventas.
+- El cron cancela duplicados pendientes sin intentar cuando existe un voucher vigente programado para la fecha correcta con el mismo correo y versión. Conserva el historial y registra la cancelación en Auditoría. Los casos ambiguos requieren revisión.
+
 ## Ventas y conciliación
 
 Ventas pagina en el servidor. Código de reserva usa búsqueda exacta; nombres, emails y demás coincidencias parciales se revisan en tramos acotados. **Siguiente** sigue buscando si un tramo no tiene coincidencias. El resumen diario considera reservas activas con salida hoy en horario argentino, toma el total vigente de cada reserva y lo muestra por moneda.

@@ -18,7 +18,7 @@ import type { AuditActor } from '@/lib/admin/audit';
 const escape = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const actor: AuditActor = { uid: 'reservation-workflow', role: 'system', email: null, ip: null, browser: null };
 /** Stable job IDs + transaction: retries never enqueue another sale notification. */
-export async function prepareReservationOperations(reservationId: string, queueCustomer = false, event?: 'itinerary' | 'manual' | 'repair') {
+export async function prepareReservationOperations(reservationId: string, queueCustomer = false, event?: 'itinerary' | 'manual' | 'repair' | 'contact') {
   if (!adminDb) throw new Error('Firebase Admin no está configurado');
   const db = adminDb;
   const ref = db.collection('reservas').doc(reservationId);
@@ -26,16 +26,17 @@ export async function prepareReservationOperations(reservationId: string, queueC
   if (!initial.exists) return;
   const data = initial.data()!;
   const packageId = String(data.packageId ?? data.experienceId ?? '');
-  const packageOps = packageId && !data.operations && event !== 'repair' ? await db.collection('packageOperations').doc(packageId).get() : null;
+  const customerOnly = event === 'repair' || event === 'contact';
+  const packageOps = packageId && !data.operations && !customerOnly ? await db.collection('packageOperations').doc(packageId).get() : null;
   // An inactive provider in the commercial catalog must not block the passenger's email.
-  const snapshot = !data.operations && event !== 'repair' ? await snapshotOperations({
+  const snapshot = !data.operations && !customerOnly ? await snapshotOperations({
     ...EMPTY_RESERVATION_OPERATIONS, channel: data.createdByAdmin ? 'front' : 'web',
   }, packageOps?.data() as PackageOperations | undefined).catch(error => {
     console.error('[operaciones] No se pudo preparar la ficha', reservationId, error);
     return null;
   }) : null;
   const operations = data.operations ?? snapshot ?? EMPTY_RESERVATION_OPERATIONS;
-  const vendor = data.referredBy?.vendorId ? await db.collection('vendors').doc(data.referredBy.vendorId).get() : null;
+  const vendor = !customerOnly && data.referredBy?.vendorId ? await db.collection('vendors').doc(data.referredBy.vendorId).get() : null;
   const now = Timestamp.now();
   const confirmed = !data.cancelledByOperator && ['reserved', 'completed'].includes(data.status);
   const paymentDocs = (queueCustomer && data.customerEmail || vendor?.exists) ? await ref.collection('payments').get() : null;
@@ -46,13 +47,13 @@ export async function prepareReservationOperations(reservationId: string, queueC
   const title = String(data.packageTitle ?? data.experienceTitle ?? SITE_NAME);
   const code = String(data.reservationCode ?? reservationId);
   const siteUrl = String(process.env.NEXT_PUBLIC_SITE_URL ?? '').replace(/\/+$/, '');
-  if (event !== 'repair' && businessStatus === 'completed' && vendor?.exists && vendor.data()?.active && vendor.data()?.email) {
+  if (businessStatus === 'completed' && vendor?.exists && vendor.data()?.active && vendor.data()?.email) {
     const text = `Venta confirmada\nReserva: ${code}\nExcursión: ${title}\nFecha: ${data.date}\nPasajeros: ${data.people}\nCliente: ${data.customerName ?? ''}\nImporte: ${(Number(data.amountTotal) / 100).toFixed(2)} ${String(data.currency).toUpperCase()}`;
     jobs.push({ id: `${reservationId}_vendedor_aviso`, type: 'vendedor_aviso', to: vendor.data()!.email, subject: `Venta confirmada: ${title}`, html: `<div style="font-family:Arial,sans-serif;line-height:1.6"><h2>Una venta referida por vos fue confirmada</h2><p>${escape(text).replace(/\n/g, '<br/>')}</p></div>`, text, nextAttemptAt: now, path: 'vendorNotification' });
   }
   const emailData = { customerName: String(data.customerName ?? ''), experienceTitle: title, dateFormatted: String(data.date), peopleLabel: `${data.people} pasajeros`, amountFormatted: `${(Number(data.amountTotal) / 100).toFixed(2)} ${String(data.currency).toUpperCase()}`, reservationCode: code, lookupUrl: siteUrl ? `${siteUrl}/consultar-reserva?code=${encodeURIComponent(code)}` : undefined, sessionId: reservationId, customerEmail: String(data.customerEmail ?? ''), pickupAddress: operations.pickupAddress, pickupTime: operations.pickupTime, pickupHotel: operations.pickupHotelName };
-  if (event !== 'repair' && confirmed && queueCustomer && INTERNAL_NOTIFICATIONS_EMAIL && !data.emailDelivery?.adminNotification?.jobId) jobs.push({ id: `${reservationId}_admin_aviso`, type: 'admin_aviso', to: INTERNAL_NOTIFICATIONS_EMAIL, subject: `Nueva reserva: ${title}`, html: buildAdminNuevaReservaHtml(emailData), text: buildAdminNuevaReservaText(emailData), nextAttemptAt: now, path: 'adminNotification' });
-  if (confirmed && queueCustomer && data.customerEmail) {
+  if (!customerOnly && confirmed && queueCustomer && INTERNAL_NOTIFICATIONS_EMAIL && !data.emailDelivery?.adminNotification?.jobId) jobs.push({ id: `${reservationId}_admin_aviso`, type: 'admin_aviso', to: INTERNAL_NOTIFICATIONS_EMAIL, subject: `Nueva reserva: ${title}`, html: buildAdminNuevaReservaHtml(emailData), text: buildAdminNuevaReservaText(emailData), nextAttemptAt: now, path: 'adminNotification' });
+  if (confirmed && queueCustomer && data.customerEmail && !data.whatsappOnly) {
     const nowConfirmed = businessStatus === 'completed' &&
       data.confirmationBusinessStatus && data.confirmationBusinessStatus !== 'completed' &&
       data.emailDelivery?.customerConfirmation?.status === 'sent';
@@ -156,7 +157,9 @@ export async function prepareReservationOperations(reservationId: string, queueC
         after: { status: 'pending', nextAttemptAt, type: j.type, recipient: j.to, reservationId },
       });
     });
-    return immediateEmailIds(delivery, now.toMillis(), voucherAt);
+    return immediateEmailIds(customerOnly ? {
+      customerConfirmation: delivery.customerConfirmation, customerVoucher: delivery.customerVoucher,
+    } : delivery, now.toMillis(), voucherAt);
   });
   if (!immediate?.length || event === 'manual') return;
   // Start immediately, outside the retryable transaction. Next keeps the work alive

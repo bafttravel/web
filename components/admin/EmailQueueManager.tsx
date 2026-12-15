@@ -13,6 +13,7 @@ import { emailQueueTabs, type EmailQueueAction, type EmailQueueActionResult, typ
 import { operationsFetch } from '@/lib/operations/client';
 import { canCancelEmailJob } from '@/lib/sales/email-jobs';
 import { EmailInspection, EmailMonitor } from './EmailMonitor';
+import { isCorporateEmail } from '@/lib/reservas/customer-contact';
 
 export type EmailQueueLoader = (query: EmailQueueQuery) => Promise<EmailQueueList>;
 export type EmailQueuePerformer = (action: EmailQueueAction) => Promise<EmailQueueActionResult>;
@@ -279,6 +280,7 @@ export default function EmailQueueManager({ loader = loadEmailQueue, performer =
             <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="font-semibold text-slate-900">{emailType(job)}</h3>
+                {job.type.startsWith('cliente_') && isCorporateEmail(job.to) && <Badge variant="outline">Destino interno BAFT</Badge>}
                 <Badge variant={job.status === 'failed' || job.receipt && job.receipt.status !== 'delivered' ? 'destructive' : job.status === 'sent' ? 'default' : 'outline'}>{emailStatus(job)}</Badge>
               </div>
               <p className="text-sm">{job.to || 'Sin destinatario'}{job.reservationCode ? ` · Reserva ${job.reservationCode}` : ''}</p>

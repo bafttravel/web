@@ -21,6 +21,7 @@ export function reservationWhatsAppRecipient({ customerPhone, customerCountry }:
     country === '+54' || (!customerCountry?.trim() && number.length >= 12));
 
   if (internationalPrefix && !argentineNumber) {
+    if (number.startsWith('1') && number.length !== 11) return '';
     return /^[1-9]\d{7,14}$/.test(number) ? number : '';
   }
   // A nationality alone is not enough to infer an international phone number.

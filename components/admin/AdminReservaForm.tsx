@@ -1,5 +1,7 @@
 'use client';
 import ManualReservationFlow from './ManualReservationFlow';
+import CustomerEmailPreference from './CustomerEmailPreference';
+import { whatsappOnlyError } from '@/lib/reservas/customer-contact';
 import { loadReservationHotels } from './useReservationHotels';
 import ReservationProviderField, { useReservationCatalog } from './ReservationProviderField';
 import { isHotelSellerAllowed } from '@/lib/operations/hotel-commissions';
@@ -169,6 +171,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
   const peopleTotal = useMemo(() => Math.max(0, (Number(adults) || 0) + (Number(minors) || 0)), [adults, minors]);
   const [depositPercentAdults, setDepositPercentAdults] = useState<string>('');
   const [depositPercentMinors, setDepositPercentMinors] = useState<string>('');
+  const [whatsappOnly, setWhatsappOnly] = useState(false);
   const [form, setForm] = useState<FormState>(() => {
     if (initialData) {
       const parts = String(initialData.customerName ?? '').trim().split(/\s+/);
@@ -309,6 +312,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
   }, [dateOptions]);
 
   const handleFormChange = (field: keyof FormState, value: string) => {
+    if (field === 'customerEmail' && value.trim()) setWhatsappOnly(false);
     setForm((prev) => ({ ...prev, [field]: value }));
   };
 
@@ -554,6 +558,8 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (submitting || savedReservation) return;
+    const invalidContact = whatsappOnlyError({ ...form, whatsappOnly });
+    if (invalidContact) { toast.error(invalidContact); return; }
     if (!selectedPaquete) {
       toast.error('Seleccioná un paquete antes de continuar');
       return;
@@ -614,6 +620,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
           peopleAdults: Math.max(0, Number(adults) || 0),
           peopleMinors: Math.max(0, Number(minors) || 0),
           customerEmail: form.customerEmail,
+          ...(whatsappOnly && { whatsappOnly }),
           customerName: `${form.customerFirstName.trim()} ${form.customerLastName.trim()}`.trim(),
           customerPhone: form.customerPhone || undefined,
           customerCountry: form.customerCountry || undefined,
@@ -1067,6 +1074,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                       onChange={(event) => handleFormChange('customerEmail', event.target.value)}
                       placeholder="tu@email.com"
                     />
+                    <CustomerEmailPreference {...form} manual whatsappOnly={whatsappOnly} onChange={setWhatsappOnly} disabled={submitting}/>
                   </div>
                 </div>
 
@@ -1441,7 +1449,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                 <p className="mt-0.5 text-sm font-semibold text-gray-900">
                   {`${form.customerFirstName} ${form.customerLastName}`.trim() || '—'}
                 </p>
-                <p className="text-xs text-gray-500">{form.customerEmail || '—'}</p>
+                <p className="text-xs text-gray-500">{whatsappOnly ? 'Solo WhatsApp' : form.customerEmail || '—'}</p>
                 {hideVendorSelect && <p className="text-xs text-gray-500">
                   {form.customerPhone ? `WhatsApp ${form.customerPhone}` : 'Sin teléfono'}
                   {' · '}

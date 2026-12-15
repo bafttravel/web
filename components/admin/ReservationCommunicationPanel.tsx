@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { adminDateTimeLabel } from '@/lib/admin/dates';
 import { reservationEmailKinds, reservationEmailStatus, type ReservationCommunication, type ReservationEmailKind } from '@/lib/admin/reservation-communication';
 import { operationsFetch } from '@/lib/operations/client';
+import { isCorporateEmail } from '@/lib/reservas/customer-contact';
 
 type Row = ReservationCommunication['rows'][number];
 type Action = { action: 'create' } |
@@ -195,6 +196,8 @@ export default function ReservationCommunicationPanel({ reservationId, sourceUpd
                     </span>
                   </div>
                   {recipient && <p className="mt-1 break-all text-sm text-slate-600">{job ? 'Para' : 'Destinatario previsto'}: {recipient}</p>}
+                  {kind !== 'internal' && recipient && isCorporateEmail(recipient) &&
+                    <p className="mt-1 text-sm text-amber-900">Casilla de BAFT. Verificá si el titular recibió la documentación por otro canal.</p>}
                   {(job || status === 'legacy') && !recipient && <p className="mt-1 text-sm text-slate-600">Destinatario no registrado.</p>}
                   {timing && <p className="mt-1 text-sm text-slate-600">{timing}</p>}
                   {status === 'failed' && job?.updatedAt && <p className="mt-1 text-sm text-slate-600">Último intento: {adminDateTimeLabel(job.updatedAt)}</p>}

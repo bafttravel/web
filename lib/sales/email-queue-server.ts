@@ -33,6 +33,28 @@ export type QueuedEmailJob = {
 
 export const administratorCancellationReason = 'Envío cancelado desde el panel de administración.';
 
+/** Retire the old recipient's queue atomically with the contact change. */
+export async function retireRecipientJobs(db: Firestore, tx: Transaction, reservationId: string, actor?: AuditActor) {
+  const jobs = await tx.get(db.collection('emailJobs').where('reservationId', '==', reservationId)
+    .select('type', 'status', 'failureKind'));
+  const customer = jobs.docs.filter(doc => ['cliente_confirmacion_compra', 'cliente_voucher_48hs', 'cliente_confirmacion'].includes(doc.get('type')));
+  if (customer.some(job => job.get('status') === 'sending' ||
+    canCancelEmailJob(job.get('status')) && job.get('failureKind') === 'ambiguous')) {
+    throw new Error('Hay un envío en curso o sin confirmar. Verificá su estado antes de cambiar el email.');
+  }
+  const now = Timestamp.now();
+  const reason = 'Cambió el email del titular.';
+  for (const job of customer) {
+    if (!canCancelEmailJob(job.get('status'))) continue;
+    tx.update(job.ref, { status: 'cancelled', cancelledAt: now, updatedAt: now, nextAttemptAt: null,
+      cancelledBy: actor?.uid || 'contact-update', lastError: reason });
+    if (actor) appendAuditEvent(db, tx, actor, {
+      module: 'emails', action: 'cancel', recordId: job.id, label: reservationId,
+      before: { status: job.get('status') }, after: { status: 'cancelled', reason, reservationId },
+    });
+  }
+}
+
 // A retry is safe only with a known claim and inside Resend's 24 h idempotency window.
 export async function recoverSending(db: Firestore, actor: AuditActor) {
   const page = await db.collection('emailJobs').where('status', '==', 'sending').limit(50).get();
