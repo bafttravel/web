@@ -2,11 +2,213 @@ import { test, expect, type Locator } from '@playwright/test';
 import { jsPDF } from 'jspdf';
 import type { EmailQueueJob } from '../lib/admin/email-queue';
 import type { ReservationCommunication } from '../lib/admin/reservation-communication';
+import { voucherFixture } from '../app/e2e/admin-design/voucher-fixture';
+
+test('detalle de venta: navegación, cambios persistentes y conciliación sin duplicados', async ({page}, info) => {
+  let reads = 0;
+  let writes = 0;
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  const date = '2026-12-14T23:52:00Z';
+  const reservation = {...voucherFixture, createdAt:date, customerCountry:'Argentina', customerComments:'Traslado coordinado.',
+    operations:{...voucherFixture.operations!,pickupAddress:'',pickupTime:'08:00',providers:[{name:'Guía local'}]}};
+  const payments = [{id:'test',source:'manual',status:'paid',method:'cash',amount:reservation.amountTotal,currency:'ARS',createdAt:date,recordedBy:'Administrador'}];
+  await page.route('**/api/admin/**', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/fixture-voucher')) {
+      reads++;
+      return route.fulfill({json:{reservation,payments,serviceDueAt:null,statusLink:'/r#fixture'}});
+    }
+    if (url.pathname.endsWith('/history')) return route.fulfill({json:{reservations:[{...reservation,id:'other'}]}});
+    if (url.pathname.endsWith('/emails')) return route.fulfill({json:{checkedAt:date,sendingAvailable:true,rows:['confirmation','voucher','internal'].map(kind => ({
+      kind,job:{id:kind,status:'pending',to:'demo@example.test',createdAt:date,nextAttemptAt:kind === 'voucher' ? '2027-01-14T11:00:00Z' : date},
+    }))}});
+    if (url.pathname.endsWith('/reservation-operations') && route.request().method() === 'PATCH') {
+      writes++;
+      const body = route.request().postDataJSON();
+      expect(body.operations.pickupTime).toBe('08:30');
+      reservation.operations.pickupTime = body.operations.pickupTime;
+      return route.fulfill({json:{operations:reservation.operations}});
+    }
+    return route.fulfill({json:{}});
+  });
+  await page.setViewportSize({width:1672,height:941});
+  await page.goto('/e2e/admin-design?screen=detail');
+  await expect(page.locator('.rd-timeline')).toContainText('En cola');
+  const shot = async (name:string) => {
+    await page.mouse.move(0,0);
+    await page.evaluate(() => window.scrollTo(0,0));
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({path:info.outputPath(name+'.png'),animations:'disabled',fullPage:true});
+  };
+  const tab = (name:string) => page.getByRole('tab',{name}).click();
+  await shot('01-resumen');
+  for (const [index, name] of ['Pasajeros','Operación','Pagos','Comunicaciones','Historial'].entries()) {
+    await tab(name);
+    await shot(`${index+2}-${name}`);
+    if (name === 'Pagos') {
+      await page.getByRole('button',{name:'Gestionar'}).click();
+      await expect(page.getByText('Comprobantes de la reserva')).toBeVisible();
+      await shot('05-documentos');
+    }
+  }
+  expect(reads).toBe(1);
+  await tab('Resumen');
+  await page.getByRole('button',{name:'Editar reserva'}).click();
+  await page.getByLabel('Horario: minutos').selectOption('30');
+  await tab('Pasajeros');
+  await tab('Resumen');
+  await expect(page.getByText('08:00 → 08:30')).toBeVisible();
+  await shot('08-edicion');
+  await page.getByRole('button',{name:'Guardar',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Editar reserva'})).toBeVisible();
+  expect(writes).toBe(1);
+  expect(reads).toBe(2);
+  await expect(page.locator('.rd-facts').first()).toContainText('08:30');
+  for (const [width,height] of [[1920,1080],[1440,900],[1366,768],[1024,768],[390,844]]) {
+    await page.setViewportSize({width,height});
+    for (const name of ['Resumen','Pasajeros','Operación','Pagos','Comunicaciones','Historial']) {
+      await tab(name);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth),name).toBeLessThanOrEqual(width);
+      if(name === 'Resumen') await shot(`resumen-${width}`);
+    }
+  }
+  expect(errors).toEqual([]);
+});
+
+test('detalle de venta: corrección manual y pago conservan borradores y esperan al servidor', async ({page}) => {
+  let payments = [{id:'manual',source:'manual',status:'paid',method:'cash',amount:500000,currency:'ARS',createdAt:'2026-05-01T12:00:00Z'}];
+  let received = 0;
+  await page.route('**/api/admin/**', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/fixture-voucher')) return route.fulfill({json:{reservation:voucherFixture,payments,statusLink:null,serviceDueAt:null}});
+    if (url.pathname.endsWith('/reservas') && route.request().method() === 'PATCH') {
+      received++;
+      const body = route.request().postDataJSON();
+      expect(body.reservationId).toBe(voucherFixture.id);
+      if (received === 1) {
+        expect(body.correctPaymentEvent).toMatchObject({paymentId:'manual',amount:600000,reason:'Importe rectificado'});
+        payments=[{...payments[0],status:'voided'},{...payments[0],id:'revised',amount:600000}];
+      } else {
+        expect(body.addPaymentEvent).toMatchObject({amount:120050,method:'transfer',currency:'ARS'});
+        payments.push({...payments[0],id:'new',method:'transfer',status:'paid',amount:120050});
+      }
+      return route.fulfill({json:{ok:true}});
+    }
+    return route.fulfill({json:{rows:[],reservations:[],sendingAvailable:false}});
+  });
+  await page.goto('/e2e/admin-design?screen=detail');
+  await page.getByRole('tab',{name:'Resumen'}).focus();
+  await page.keyboard.press('End');
+  await expect(page.getByRole('tab',{name:'Historial'})).toHaveAttribute('aria-selected','true');
+  const tab = (name:string) => page.getByRole('tab',{name}).click();
+  await tab('Pagos');
+  await page.getByRole('button',{name:'Acciones de movimiento Pago'}).click();
+  await page.getByRole('menuitem',{name:'Corregir movimiento'}).click();
+  const amount = page.getByRole('dialog').getByLabel('Monto');
+  await amount.fill('6000');
+  await page.getByLabel('Motivo de la corrección').fill('Importe rectificado');
+  await page.keyboard.press('Escape');
+  await tab('Resumen');
+  await tab('Pagos');
+  await page.getByRole('button',{name:'Continuar movimiento'}).click();
+  await expect(amount).toHaveValue('6000');
+  await page.getByRole('button',{name:'Revisar cambios'}).click();
+  expect(received).toBe(0);
+  const save = page.getByRole('button',{name:'Guardar',exact:true});
+  await save.click();
+  await expect(page.locator('.rd-ledger')).toContainText('Anulado');
+  await page.getByRole('button',{name:'Agregar movimiento'}).click();
+  await amount.fill('1200,50');
+  await page.getByRole('button',{name:'Revisar cambios'}).click();
+  await save.click();
+  await expect(page.locator('.rd-ledger')).toContainText('1.200,50');
+  await expect(page.locator('.rd-hero .rd-money')).toContainText('7.200,50');
+  expect(received).toBe(2);
+  await page.setViewportSize({width:390,height:844});
+  await page.getByRole('button',{name:'Detalles y acciones'}).click();
+  await page.getByRole('button',{name:'Gestionar'}).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'Comprobantes de la reserva'})).toBeVisible();
+});
 
 async function chooseCatalog(input: Locator, query: string, option = query) {
   await input.fill(query);
   await input.page().getByRole('listbox').getByRole('option', { name: option }).click();
 }
+
+test('detalle de venta: viaje con revisión, comprobantes, descarte y cancelación confirmada', async ({page}) => {
+  const reservation = {...voucherFixture, attachments:[] as {id:string;name:string;url:string;type:string}[]};
+  const changes:string[] = [];
+  await page.route('**/api/admin/**', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/fixture-voucher')) return route.fulfill({json:{reservation,payments:[],statusLink:null,serviceDueAt:null}});
+    if (url.pathname.endsWith('/adjuntos')) {
+      changes.push('adjunto');
+      reservation.attachments.push({id:'doc',name:'comprobante.png',url:'',type:'image/png'});
+      return route.fulfill({json:{ok:true}});
+    }
+    if (url.pathname.endsWith('/reservas') && route.request().method() === 'PATCH') {
+      const body = route.request().postDataJSON();
+      expect(body.reservationId).toBe(reservation.id);
+      if (body.itinerary) {
+        expect(body.itinerary.adults).toBe(3);
+        if (body.itinerary.preview) {
+          changes.push('revisión');
+          return route.fulfill({json:{itinerary:{revision:'original',currency:'ARS',defaultSeats:[],beforeTotal:20000000,total:30000000,beforeBalance:20000000,balance:30000000}}});
+        }
+        expect(body.itinerary.revision).toBe('original');
+        reservation.people = 3;
+        reservation.peopleAdults = 3;
+        reservation.amountTotal = 30000000;
+        changes.push('viaje');
+      } else if (body.removeAttachments) {
+        expect(body.removeAttachments).toEqual([{id:'doc'}]);
+        reservation.attachments=[];
+        changes.push('eliminar');
+      } else {
+        expect(body.status).toBe('cancelled');
+        reservation.status='cancelled';
+        changes.push('cancelación');
+      }
+      return route.fulfill({json:{ok:true}});
+    }
+    return route.fulfill({json:{rows:[],reservations:[],sendingAvailable:false}});
+  });
+  await page.goto('/e2e/admin-design?screen=detail');
+  const tab = (name:string) => page.getByRole('tab',{name}).click();
+  const button = (name:string) => page.getByRole('button',{name,exact:true});
+  await button('Editar reserva').click();
+  await page.locator('.rd-editor').getByText('2 personas').click();
+  await page.getByLabel('Adultos').fill('3');
+  await button('Revisar cambios').click();
+  await expect(button('Guardar cambios del viaje')).toBeVisible();
+  expect(changes).toEqual(['revisión']);
+  await button('Guardar cambios del viaje').click();
+  await expect(page.locator('.rd-meta')).toContainText('3 pasajeros');
+  await tab('Pasajeros');
+  await button('Editar reserva').click();
+  await page.getByLabel('Nombre y apellido').fill('Otro titular');
+  await button('Cancelar').click();
+  await button('Descartar').click();
+  await expect(page.locator('.rd-person')).toContainText(reservation.customerName);
+  await tab('Pagos');
+  await button('Gestionar').click();
+  await page.locator('.admin-file-picker input[type=file]').setInputFiles({
+    name:'comprobante.png', mimeType:'image/png', buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlPAAAAAASUVORK5CYII=','base64')
+  });
+  await button('Quitar comprobante.png').click();
+  await button('Eliminar').click();
+  await expect(page.getByText('Sin archivos.')).toBeVisible();
+  await tab('Historial');
+  await button('Marcar como cancelada').click();
+  await button('Cancelar venta').click();
+  expect(changes).toEqual(['revisión','viaje','adjunto','eliminar']);
+  await button('Guardar').click();
+  await expect(page.locator('.rd-badges')).toContainText('Cancelada');
+  expect(changes.at(-1)).toBe('cancelación');
+});
 
 test('reservation operations preview replacement, current and custom supplier rates', async ({ page }) => {
   await page.route('**/api/admin/reservation-operations?*', (route) => {

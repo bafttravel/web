@@ -235,13 +235,14 @@ test('la cuenta superadministradora entra a Administración después de verifica
       } } });
     });
     await page.goto('/admin/ventas/seller-fixture');
-    await page.getByRole('button', { name: 'Editar operación', exact: true }).click();
+    await page.getByRole('tab', { name: 'Operación' }).click();
+    await page.getByRole('button', { name: 'Editar reserva', exact: true }).click();
     await page.getByRole('button', { name: 'Hotel', exact: true }).click();
     const seller = page.getByRole('combobox', { name: 'Hotel que realizó la venta' });
     await seller.click();
     await page.getByRole('option', { name: /Hotel Sur/ }).click();
     await expect(page.getByLabel('Medio de pago de la reserva')).toHaveValue('cash');
-    await page.getByRole('button', { name: 'Guardar cambios', exact: true }).click();
+    await page.getByRole('button', { name: 'Guardar', exact: true }).click();
     const correction = page.getByRole('dialog', { name: 'Cambiar quién realizó la venta' });
     const collector = correction.getByLabel('¿Quién cobró?');
     await expect(collector).toHaveValue('baft');
@@ -252,7 +253,8 @@ test('la cuenta superadministradora entra a Administración después de verifica
     expect(writes).toBe(0);
     await correction.getByRole('button', { name: 'Confirmar cambio' }).click();
     await expect(correction).toHaveCount(0);
-    await expect(page.getByText('Venta realizada por:').getByText('Hotel Sur')).toBeVisible();
+    await expect(page.locator('dl').filter({ hasText: 'Venta realizada por' }).getByText('Hotel Sur')).toBeVisible();
+    await page.getByRole('tab', { name: 'Pagos' }).click();
     await expect(page.getByText(/Recibió BAFT/)).toBeVisible();
     expect(writes).toBe(1);
   });

@@ -177,7 +177,7 @@ test('initial collection belongs to reservation creation and the detail uses sto
   assert.doesNotMatch(form, /admin-reservation-balance|initialPartial/);
   assert.match(form, /initialReservationStatusError/);
   assert.doesNotMatch(form, /method: initialData \? 'PATCH'/);
-  const detail = readFileSync('app/admin/reservas/[id]/page.tsx', 'utf8');
+  const detail = ['useReservationDetail', 'PaymentLedger'].map(name => readFileSync(`components/admin/reservation-detail/${name}.tsx`, 'utf8')).join('\n');
   assert.match(detail, /computeVentaFinance/);
   assert.match(detail, /paymentRows\.map/);
 });
@@ -191,14 +191,15 @@ test('retired room field is neither requested nor displayed or exported', () => 
   for (const file of [
     'components/admin/ManualReservationFlow.tsx', 'components/admin/ReservationOperationsFields.tsx',
     'components/admin/ReservationOperationsPanel.tsx', 'app/admin/reservas/[id]/page.tsx',
+    ...readdirSync('components/admin/reservation-detail').filter(file => /\.tsx?$/.test(file)).map(file => `components/admin/reservation-detail/${file}`),
     'lib/vouchers/model.ts', 'lib/operations/email-content.ts', 'lib/operations/lifecycle.ts', 'lib/emails/reserva-confirmada.ts',
   ]) assert.doesNotMatch(readFileSync(file, 'utf8'), /habitaci[oó]n|\broom\b|\broomType\b/i, file);
   assert.match(readFileSync('app/api/admin/reservation-operations/route.ts', 'utf8'), /'room' in previous \? \{ room: previous.room \}/, 'editing other data preserves historical storage');
 });
 
 test('reservation detail has only one additional toggle and one form, independently of base subtotal', () => {
-  const code = readFileSync('app/admin/reservas/[id]/page.tsx', 'utf8');
-  for (const pattern of [/<AddonDisclosureButton /g, /id="sale-addon-form"/g, /<AdminCatalogSelect id="reservation-addon"/g]) assert.equal((code.match(pattern) ?? []).length, 1);
+  const code = readFileSync('components/admin/reservation-detail/ReservationOverview.tsx', 'utf8');
+  for (const pattern of [/<AddonDisclosureButton\s/g, /id="sale-addon-form"/g, /<AdminCatalogSelect\s+id="reservation-addon"/g]) assert.equal((code.match(pattern) ?? []).length, 1);
   assert.doesNotMatch(code, /extras.length > 0 \|\| typeof r.baseSubtotalAmount/);
 });
 

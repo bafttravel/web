@@ -14,7 +14,7 @@ type Action = { action: 'create' } |
   { action: 'retry' | 'sendNow'; jobId: string };
 
 const icons = { confirmation: Mail, voucher: Ticket, internal: Bell };
-const labels: Record<string, string> = {
+export const labels: Record<string, string> = {
   no_record: 'Sin registro', blocked: 'No disponible', legacy: 'Envío histórico',
   scheduled: 'Programado', pending: 'En cola', sending: 'Enviando',
   sent: 'Enviado', delivered: 'Entregado', bounced: 'Rebotado', delivery_failed: 'Falló la entrega',
@@ -79,7 +79,8 @@ function rowTiming(row: Row, status: string) {
   return null;
 }
 
-export default function ReservationCommunicationPanel({ reservationId, sourceUpdatedAt, disabled, request = operationsFetch }: {
+export default function ReservationCommunicationPanel({ reservationId, sourceUpdatedAt, disabled, request = operationsFetch, onSummary }: {
+  onSummary?: (data: ReservationCommunication | null) => void;
   reservationId: string;
   sourceUpdatedAt?: number;
   disabled?: boolean;
@@ -101,21 +102,22 @@ export default function ReservationCommunicationPanel({ reservationId, sourceUpd
       const summary = await request<ReservationCommunication>(`/api/admin/emails?${params}`, { signal: controller.signal });
       if (!controller.signal.aborted) {
         setData(summary);
+        onSummary?.(summary);
         setStale(false);
       }
     } catch {
-      if (!controller.signal.aborted) setStale(true);
+      if (!controller.signal.aborted) { setStale(true); onSummary?.(null); }
     } finally {
       if (!controller.signal.aborted) {
         setRefreshing(false);
         activeRequest.current = null;
       }
     }
-  }, [request, reservationId]);
+  }, [request, reservationId, onSummary]);
 
   useEffect(() => {
-    void refresh();
-    return () => activeRequest.current?.abort();
+    const initial = window.setTimeout(() => void refresh(), 0);
+    return () => { window.clearTimeout(initial); activeRequest.current?.abort(); };
   }, [refresh, sourceUpdatedAt]);
 
   const refreshWhileVisible = data?.refreshWhileVisible ?? false;
@@ -155,11 +157,11 @@ export default function ReservationCommunicationPanel({ reservationId, sourceUpd
     <section aria-label="Comunicación" className="space-y-3" aria-busy={refreshing}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h2>Comunicación</h2>
+          <h2>{onSummary ? <><Mail size={23} aria-hidden/>Comunicaciones de la reserva</> : 'Comunicación'}</h2>
           <p className="text-sm text-slate-600">Envíos vinculados a esta reserva.</p>
         </div>
-        <Button type="button" size="icon-sm" variant="outline" aria-label="Actualizar comunicación" disabled={refreshing || acting !== null} onClick={() => void refresh()}>
-          <RefreshCw aria-hidden="true" className={refreshing ? 'animate-spin' : undefined} />
+        <Button type="button" size={onSummary ? 'sm' : 'icon-sm'} variant="outline" aria-label="Actualizar comunicación" disabled={refreshing || acting !== null} onClick={() => void refresh()}>
+          <RefreshCw aria-hidden="true" className={refreshing ? 'animate-spin' : undefined} />{onSummary && 'Actualizar'}
         </Button>
       </div>
       {stale && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">

@@ -8,12 +8,13 @@ import {
   Wallet, FolderSimple, ImageSquare, Layout, Newspaper,
   ChatsCircle, EnvelopeSimple, PaperPlaneTilt, SlidersHorizontal, BookOpenText,
   SidebarSimple, MagnifyingGlass, ArrowUpRight, SignOut, X, CaretRight, Plus, CircleNotch,
-  type Icon,
+  Bell, CaretDown, type Icon,
 } from '@phosphor-icons/react';
 import { useAuth } from '@/hooks/useAuth';
 import { adminNavigation, isAdminNavigationActive } from '@/lib/admin/navigation';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { toast } from 'sonner';
 import { operationsFetch } from '@/lib/operations/client';
 
@@ -59,6 +60,7 @@ export function AdminWorkspace({ children, pathname, email, onLogout, loggingOut
   const subpage = current && pathname !== current.href && !['/admin/reservas', '/admin/reportes', '/admin/excursiones'].includes(pathname);
   const lastSegment = pathname.split('/').filter(Boolean).at(-1) ?? '';
   const subpageTitle = ['nuevo', 'nueva'].includes(lastSegment) ? 'Nuevo registro' : lastSegment === 'buscar' ? 'Búsqueda' : 'Detalle';
+  const reservationDetail = /^\/admin\/(ventas|reservas)\/[^/]+$/.test(pathname) && subpageTitle === 'Detalle';
   const results = allItems.filter((item) => item.label.toLocaleLowerCase('es').includes(search.toLocaleLowerCase('es')));
   const closeSearch = () => { setSearchOpen(false); setMobileOpen(false); };
 
@@ -114,6 +116,21 @@ export function AdminWorkspace({ children, pathname, email, onLogout, loggingOut
       <header className="admin-topbar">
         <div className="admin-topbar-leading"><button className="admin-icon-button admin-desktop-toggle" title={collapsed ? 'Expandir navegación' : 'Contraer navegación'} aria-label={collapsed ? 'Expandir navegación' : 'Contraer navegación'} aria-expanded={!collapsed} onClick={toggleCollapsed}><SidebarSimple size={20} /></button><button className="admin-icon-button admin-mobile-toggle" aria-label="Abrir menú" aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}><SidebarSimple size={20} /></button><span className="admin-topbar-divider" /><nav aria-label="Ruta actual" className="admin-breadcrumb"><Link href="/admin">Administración</Link><CaretRight size={12} /><span>{current?.label ?? 'Administración'}</span>{subpage && <><CaretRight size={12} /><span>{subpageTitle}</span></>}</nav></div>
         <div className="admin-topbar-actions">
+          {reservationDetail ? <>
+            <Link className="admin-icon-button" href="/admin/emails" aria-label="Cola de correos" title="Cola de correos"><Bell size={25}/></Link>
+            <span className="admin-topbar-divider"/>
+            <DropdownMenu>
+              <DropdownMenuTrigger id="admin-account-menu" className="flex items-center gap-2" aria-label="Menú de cuenta y accesos">
+                <span className="admin-avatar">{email?.slice(0,2).toUpperCase() || 'A'}</span><CaretDown size={16}/>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" aria-labelledby="admin-account-menu">
+                <DropdownMenuItem asChild><Link href="/admin/ventas/nueva">Nueva reserva</Link></DropdownMenuItem>
+                {canAccessVendor && <DropdownMenuItem asChild><Link href="/vendedor">Portal de vendedores</Link></DropdownMenuItem>}
+                <DropdownMenuItem asChild><Link href="/" target="_blank" rel="noopener noreferrer">Ver sitio</Link></DropdownMenuItem>
+                {onLogout && <DropdownMenuItem disabled={loggingOut} onSelect={onLogout}>Cerrar sesión</DropdownMenuItem>}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </> : <>
           {preview && <span className="admin-preview-label">Vista de prueba</span>}
           {canAccessVendor && <Button asChild variant="outline" size="sm">
             <Link href="/vendedor" aria-label="Ir al portal de vendedores" title="Ir al portal de vendedores">
@@ -123,6 +140,7 @@ export function AdminWorkspace({ children, pathname, email, onLogout, loggingOut
           <Link href="/" target="_blank" rel="noopener noreferrer" className="admin-site-link">Ver sitio<ArrowUpRight size={15} /></Link>
           <span className="admin-topbar-divider" />
           <Link href="/admin/ventas/nueva" className="admin-quick-create"><Plus size={16} /><span>Nueva reserva</span></Link>
+          </>}
         </div>
       </header>
       <main id="admin-main" tabIndex={-1} className="admin-content">{children}</main>
