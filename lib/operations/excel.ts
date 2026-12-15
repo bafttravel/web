@@ -182,8 +182,8 @@ export function baftravelLiquidationWorkbook(reservations: BaftravelLiquidationD
   return financeTemplateWorkbook('liquidaciones', rows, { period, currency, details });
 }
 
-export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, state, query, warning, hotel, excursion }: {
-  currency: string; state: string; query: string; warning: string; hotel?: string; excursion?: string;
+export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, state, query, warning, hotel, excursion, period }: {
+  currency: string; state: string; query: string; warning: string; hotel?: string; excursion?: string; period?: string;
 }) {
   const totals = hotelAccountTotals(accounts);
   const money = paymentMoneyFormatter(currency);
@@ -212,6 +212,7 @@ export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, stat
     }) },
   ], {
     Moneda: currency, Estado: state, Hotel: hotel || 'Todos', Excursión: excursion || 'Todas', Búsqueda: query || 'Todas las cuentas del filtro',
+    'Fecha de excursión': period || 'Todos los períodos',
     'Por cobrar': money(totals.receivable),
     'Por pagar': money(totals.payable),
     'Saldo neto conocido': money(totals.receivable - totals.payable),
@@ -221,8 +222,8 @@ export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, stat
   }, { omitWholeCents: true });
 }
 
-export function providerPaymentsWorkbook(rows: readonly ProviderPaymentRow[], { currency, provider, excursion, state, query, warning }: {
-  currency: string; provider: string; excursion: string; state: string; query: string; warning: string;
+export function providerPaymentsWorkbook(rows: readonly ProviderPaymentRow[], { currency, provider, excursion, state, query, warning, period }: {
+  currency: string; provider: string; excursion: string; state: string; query: string; warning: string; period?: string;
 }) {
   const totals = providerPaymentTotals(rows);
   const money = paymentMoneyFormatter(currency);
@@ -232,6 +233,7 @@ export function providerPaymentsWorkbook(rows: readonly ProviderPaymentRow[], { 
     'Costo vigente': row.cost ?? null, 'Pago excedente por revisar': row.paymentExcess || '',
   })) }], {
     Moneda: currency, Proveedor: provider, Excursión: excursion, Estado: state, Búsqueda: query,
+    'Fecha de excursión': period || 'Todos los períodos',
     'Por pagar ahora': money(totals.payable),
     Pagado: money(totals.paid),
     'Filas sin realizar': totals.waiting,

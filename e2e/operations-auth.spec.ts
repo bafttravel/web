@@ -365,10 +365,10 @@ test('la cuenta superadministradora entra a Administración después de verifica
       await expect(skeleton).toBeVisible({ timeout: 15_000 });
       await page.screenshot({ path: test.info().outputPath('pagos-carga.png'), fullPage: true });
       await page.setViewportSize({ width: 390, height: 844 });
-      await page.getByRole('button', { name: 'Liquidaciones BAFT', exact: true }).click();
+      await page.getByRole('button', { name: 'Liquidaciones', exact: true }).click();
       await expect(skeleton.locator('.admin-baftravel-metrics')).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-      await page.getByRole('button', { name: 'Cuentas de hoteles', exact: true }).click();
+      await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
       await page.screenshot({ path: test.info().outputPath('pagos-carga-mobile.png'), fullPage: true });
     } finally {
       releasePayments();
@@ -398,7 +398,7 @@ test('la cuenta superadministradora entra a Administración después de verifica
           ? { scanned: 2, ids: ['recent'], upcoming: 1, invalid: 0, cursor: null }
           : { scanned: 100, ids: first, upcoming: 0, invalid: 3, cursor: 'next' } });
       });
-      await page.getByRole('button', { name: 'Pagos a proveedores', exact: true }).click();
+      await page.getByRole('button', { name: 'Proveedores', exact: true }).click();
       await page.getByRole('button', { name: 'Verificar servicios pendientes' }).click();
       const review = page.getByRole('dialog', { name: 'Verificar servicios pendientes' });
       await expect(review.getByText('102', { exact: true })).toBeVisible();

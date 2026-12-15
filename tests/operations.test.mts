@@ -167,9 +167,9 @@ test('finance lists order by creation, preserving excursion and movement dates s
 
 test('hotel accounts keep equal opposite debts open and export the same balances by currency', async () => {
   const d = data();
-  const cash = { ...r(), id: 'cash', reservationCode: 'DEMO-123' };
-  const transfer = { ...r(), id: 'transfer', packageTitle: 'Otro paseo', operations: { ...r().operations!, commissionMethod: 'transfer' as const } };
-  const missing = { ...r(), id: 'missing', currency: '', operations: { ...r().operations!, sellerHotelId: 'h2' } };
+  const cash = { ...r(), id: 'cash', date: '2026-11-01', reservationCode: 'DEMO-123' };
+  const transfer = { ...r(), id: 'transfer', date: '2026-11-02', packageTitle: 'Otro paseo', operations: { ...r().operations!, commissionMethod: 'transfer' as const } };
+  const missing = { ...r(), id: 'missing', date: '2026-11-03', currency: '', operations: { ...r().operations!, sellerHotelId: 'h2' } };
   const otherCurrency = { ...r(), id: 'foreign', currency: 'USD' };
   d.reservations = [cash, transfer, missing, otherCurrency];
   d.payments = [p(30000, 'cash', { reservationId: cash.id })];
@@ -190,6 +190,12 @@ test('hotel accounts keep equal opposite debts open and export the same balances
   assert.deepEqual(hotelAccountTotals(filtered), { payable: 0, receivable: 20000, review: 0 });
   assert.deepEqual(filtered[0].reservations.map(({ reservationId }) => reservationId), ['cash']);
   assert.equal(filtered[0].paymentAlias, 'hotel.uno');
+  const until = buildHotelAccounts(parties, obligations, hotelReservationsWithoutCurrency(d.reservations), { to: cash.date });
+  assert.deepEqual(until.map(a => a.status), ['receivable']);
+  assert.deepEqual(hotelAccountTotals(until), { payable: 0, receivable: 20000, review: 0 });
+  const since = buildHotelAccounts(parties, obligations, hotelReservationsWithoutCurrency(d.reservations), { from: transfer.date });
+  assert.deepEqual(since.map(a => a.status), ['payable', 'review']);
+  assert.deepEqual(hotelAccountTotals(since), { payable: 20000, receivable: 0, review: 1 });
 
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(await hotelAccountsWorkbook([crossed, review], { currency: 'ARS', state: 'Pendientes', query: '', warning: '' }));
@@ -248,6 +254,9 @@ test('provider payment rows, totals, and Excel share the open balance, excluding
   assert.deepEqual(providerPaymentTotals(rows), { payable: 14950, paid: 26050, waiting: 1, review: 1 });
   const history = rows.filter((row) => providerPaymentRowVisible(row, { state: 'settled' }));
   assert.deepEqual(history.map(({ reservationId }) => reservationId), ['settled', 'legacy']);
+  assert.deepEqual(history.filter(row => providerPaymentRowVisible(row, { to: settled.date })).map(row => row.reservationId), ['settled']);
+  assert.equal(providerPaymentRowVisible(rows[0], { from: ready.date, to: ready.date, state: 'pending' }), true);
+  assert.equal(providerPaymentRowVisible(rows[0], { from: '2099-01-01', state: 'pending' }), false);
   assert.deepEqual(providerPaymentTotals(history), { payable: 0, paid: 21000, waiting: 0, review: 0 });
   const pending = rows.filter((row) => providerPaymentRowVisible(row, { state: 'pending' }));
   assert.deepEqual(providerPaymentTotals(pending), { payable: 14950, paid: 5050, waiting: 1, review: 1 });

@@ -1,10 +1,11 @@
 import type { LedgerEntry } from '../operations/types';
 import { fractionDigitsForCents } from '../utils/currency.ts';
+import { dateOnly } from './dates.ts';
 
 export const paymentSections = [
-  { id: 'proveedores', label: 'Pagos a proveedores', description: 'Consultá el importe por reserva y registrá pagos individuales o en lote.', kind: 'provider_payment' },
-  { id: 'cuentas-hoteles', label: 'Cuentas de hoteles', description: 'Consultá y liquidá los saldos pendientes con cada hotel.', kind: null },
-  { id: 'liquidaciones', label: 'Liquidaciones BAFT', description: 'Consultá las excursiones, sus proveedores y la recaudación por canal.', kind: null },
+  { id: 'proveedores', tabLabel: 'Proveedores', label: 'Pagos a proveedores', description: 'Consultá el importe por reserva y registrá pagos individuales o en lote.', kind: 'provider_payment' },
+  { id: 'cuentas-hoteles', tabLabel: 'Hoteles', label: 'Cuentas de hoteles', description: 'Consultá y liquidá los saldos pendientes con cada hotel.', kind: null },
+  { id: 'liquidaciones', tabLabel: 'Liquidaciones', label: 'Liquidaciones BAFT', description: 'Consultá las excursiones, sus proveedores y la recaudación por canal.', kind: null },
 ] as const;
 
 export type PaymentView = typeof paymentSections[number]['id'];
@@ -21,6 +22,11 @@ export const paymentEntryLabels: Record<PaymentEntryKind, string> = {
   offset: 'Compensación con hotel',
   reversal: 'Anulación de movimiento',
 };
+
+export function matchesDepartureRange(date: string, from?: string, to?: string) {
+  if (!from && !to) return true;
+  return !!dateOnly(date) && (!from || date >= from) && (!to || date <= to);
+}
 
 export function paymentMoneyFormatter(currency: string) {
   const options = { style: 'currency', currency } as const;

@@ -10,9 +10,9 @@ import { ageAt, dateKey, reservationFinancials, type BusinessReservation } from 
 import type { LedgerEntry, PaymentRecord } from '@/lib/operations/types';
 import { baftravelLiquidationWorkbook, financeTemplateWorkbook, hotelAccountsWorkbook, providerPaymentsWorkbook, type FinanceExcelRow, type FinanceExcelTemplate } from '@/lib/operations/excel';
 import { currencyCode, currencyWarning } from '@/lib/operations/currency';
-import { isLegacyHotelPaymentView, paymentKindForView, paymentObligationVisible, paymentReservationLabel, parsePaymentView } from '@/lib/admin/payments';
+import { isLegacyHotelPaymentView, matchesDepartureRange, paymentKindForView, paymentObligationVisible, paymentReservationLabel, parsePaymentView } from '@/lib/admin/payments';
 import { createPaymentSearch, PAYMENT_SEARCH_MAX_LENGTH } from '@/lib/admin/payment-search';
-import { adminDateTimeLabel } from '@/lib/admin/dates';
+import { adminDateLabel, adminDateTimeLabel, dateOnly } from '@/lib/admin/dates';
 import { buildHotelAccounts, hotelAccountFilters, hotelAccountMatchesFilter, hotelReservationsWithoutCurrency, parseHotelAccountFilter } from '@/lib/operations/hotel-accounts';
 import { buildProviderPaymentRows, providerPaymentRowVisible } from '@/lib/operations/provider-payments';
 import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
@@ -31,8 +31,14 @@ export async function GET(request: Request) {
       const section = url.searchParams.get('seccion');
       const view = isLegacyHotelPaymentView(section) ? section : parsePaymentView(section);
       const party = url.searchParams.get('party') || '';
-      const departureFrom = url.searchParams.get('desde') || '';
-      const departureTo = url.searchParams.get('hasta') || '';
+      const from = url.searchParams.get('desde') || '';
+      const to = url.searchParams.get('hasta') || '';
+      if ((from && !dateOnly(from)) || (to && !dateOnly(to)) || (from && to && from > to)) {
+        return NextResponse.json({ error: 'Rango de fechas de excursión inválido' }, { status: 400 });
+      }
+      const period = from || to
+        ? `Desde ${from ? adminDateLabel(from) : 'Sin límite'} al ${to ? adminDateLabel(to) : 'Sin límite'}`
+        : 'Todos los períodos';
       const excursion = url.searchParams.get('excursion') || '';
       const state = url.searchParams.get('estado') || 'all';
       const mode = url.searchParams.get('mode') === 'history' ? 'history' : 'pending';
@@ -40,35 +46,29 @@ export async function GET(request: Request) {
       const search = createPaymentSearch(query, currency.data);
       if (view === 'cuentas-hoteles') {
         const filter = parseHotelAccountFilter(url.searchParams.get('estado'));
-        const accounts = buildHotelAccounts(data.counterparties, dashboard.obligations, hotelReservationsWithoutCurrency(data.reservations), { hotelId: party, excursion })
+        const accounts = buildHotelAccounts(data.counterparties, dashboard.obligations, hotelReservationsWithoutCurrency(data.reservations), { hotelId: party, excursion, from, to })
           .filter((account) => hotelAccountMatchesFilter(account, filter) && (!search || search.hotelAccount(account)));
         const buffer = await hotelAccountsWorkbook(accounts, {
           currency: currency.data, state: hotelAccountFilters[filter], query: query.slice(0, PAYMENT_SEARCH_MAX_LENGTH),
-          warning: currencyWarning(dashboard.currencyIssues), excursion,
+          warning: currencyWarning(dashboard.currencyIssues), excursion, period,
           hotel: party ? data.counterparties.find((item) => item.id === party)?.name || accounts[0]?.name || 'Hotel seleccionado' : '',
         });
         return financeDownload(buffer, `BAFT-Cuentas-de-hoteles-${currency.data}-${Date.now()}.xlsx`);
       }
       if (view === 'proveedores' && !url.searchParams.has('mode')) {
         const payments = buildProviderPaymentRows(dashboard.obligations, ledgerByCreation, data.reservations, data.counterparties, currency.data)
-          .filter((row) => providerPaymentRowVisible(row, { providerId: party, excursion, state }) && (!search || search.provider(row)));
+          .filter((row) => providerPaymentRowVisible(row, { providerId: party, excursion, state, from, to }) && (!search || search.provider(row)));
         const buffer = await providerPaymentsWorkbook(payments, {
-          currency: currency.data,
+          currency: currency.data, period,
           provider: party ? data.counterparties.find((item) => item.id === party)?.name || payments[0]?.name || 'Proveedor seleccionado' : 'Todos',
           excursion: excursion || 'Todas', state: state === 'pending' ? 'Con saldo o por revisar' : state === 'settled' ? 'Saldados e históricos' : 'Todos',
           query: query.slice(0, PAYMENT_SEARCH_MAX_LENGTH), warning: currencyWarning(dashboard.currencyIssues),
         });
         return financeDownload(buffer, `BAFT-Pagos-a-proveedores-${currency.data}-${Date.now()}.xlsx`);
       }
-      const from = departureFrom;
-      const to = departureTo;
-      const rangeDate = (date: string) => (!from && !to) || date !== 'sin-fecha' && (!from || date >= from) && (!to || date <= to);
       const displayDate = (date: string) => /^\d{4}-\d{2}-\d{2}$/.test(date)
         ? `${date.slice(8, 10)}/${date.slice(5, 7)}/${date.slice(0, 4)}`
         : date || 'Sin fecha';
-      const period = from || to
-        ? `Desde ${from ? displayDate(from) : 'Sin límite'} al ${to ? displayDate(to) : 'Sin límite'}`
-        : 'Todos los períodos';
       if (view === 'liquidaciones') {
         const vendor = url.searchParams.get('vendor') || '';
         const reservations = baftravelLiquidation.reservations.filter((row) =>
@@ -89,13 +89,14 @@ export async function GET(request: Request) {
       const historyKind = mode === 'history' ? paymentKindForView(view) : null;
       const matchingHistory = historyKind ? ledgerByCreation.filter((entry) => {
         if (entry.kind !== historyKind || (party && entry.counterpartyId !== party)) return false;
-        if (!search) return true;
         const reservation = reservationById.get(entry.reservationId);
+        if (!matchesDepartureRange(reservation?.date ?? '', from, to)) return false;
+        if (!search) return true;
         const reservationName = reservation && currencyCode(reservation.currency) === currency.data ? paymentReservationLabel(reservation) : undefined;
         return search.history({ ...entry, kind: historyKind }, partyNames.get(entry.counterpartyId), reservationName, reversals.get(entry.id));
       }) : [];
       const matchingObligations = dashboard.obligations.filter((row) =>
-        (!party || row.counterpartyId === party) && (!excursion || row.excursion === excursion) && rangeDate(row.date),
+        (!party || row.counterpartyId === party) && (!excursion || row.excursion === excursion) && matchesDepartureRange(row.date, from, to),
       );
       const passenger = (reservation: BusinessReservation) => `${reservation.customerName?.trim() || 'Sin informar'} x ${reservation.people}`;
       const passengerCounts = (reservation: BusinessReservation) => {

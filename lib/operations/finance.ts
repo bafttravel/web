@@ -2,7 +2,7 @@ import { commissionRuleForMethod, dateKey, providerCostIssueLabels, recordedPaym
 import type { ReportData, ReportRow } from './reports';
 import type { CommissionPaymentMethod, CommissionRule, LedgerEntry, PaymentRecord } from './types';
 import { currencyCode, currencyIssues } from './currency.ts';
-import { hotelReceiptStatus, type HotelReceiptStatus } from '../admin/payments.ts';
+import { hotelReceiptStatus, matchesDepartureRange, type HotelReceiptStatus } from '../admin/payments.ts';
 import { adminCreationTime } from '../admin/dates.ts';
 import type { HotelMoneyMovement } from './hotel-accounts';
 import { moneyMethodLabels, moneyMethods, paymentPartsTotal } from './payment-allocation.ts';
@@ -133,8 +133,7 @@ export function filterHotelBalanceObligations(obligations: HotelBalanceObligatio
     if (row.type !== 'hotel') return false;
     if (filters.hotelId && row.counterpartyId !== filters.hotelId) return false;
     if (filters.excursion && row.excursion !== filters.excursion) return false;
-    if (filters.from && (!row.date || row.date === 'sin-fecha' || row.date < filters.from)) return false;
-    if (filters.to && (!row.date || row.date === 'sin-fecha' || row.date > filters.to)) return false;
+    if (!matchesDepartureRange(row.date, filters.from, filters.to)) return false;
     const needsReview = row.provisional || row.receiptStatus === 'review';
     if (filters.state === 'settled') return row.payable === 0 && row.receivable === 0 && !needsReview;
     if (filters.state === 'pending' || !filters.state) return row.payable > 0 || row.receivable > 0 || needsReview;
@@ -215,7 +214,7 @@ export function matchesLiquidationFilters(row: LiquidationReservation, { hotel, 
   hotel: string; vendor: string; excursion: string; from: string; to: string; state: string;
 }) {
   if ((hotel && row.hotelId !== hotel) || (vendor && row.vendor?.id !== vendor) || (excursion && row.excursion !== excursion)) return false;
-  if ((from || to) && (!/^\d{4}-\d{2}-\d{2}$/.test(row.date) || (from && row.date < from) || (to && row.date > to))) return false;
+  if (!matchesDepartureRange(row.date, from, to)) return false;
   if (state === 'review') return liquidationNeedsReview(row);
   if (state === 'payable') return liquidationPayables(row).total > 0;
   if (state === 'receivable') return (row.hotel?.receivable ?? 0) > 0;

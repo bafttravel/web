@@ -1,4 +1,5 @@
 import type { BusinessReservation } from './calculations';
+import { matchesDepartureRange } from '../admin/payments.ts';
 import { currencyCode } from './currency.ts';
 import type { HotelBalanceObligation } from './finance';
 import type { Counterparty, LedgerEntry } from './types';
@@ -74,10 +75,11 @@ export function buildProviderPaymentRows(
   return rows.sort((a, b) => order[a.status] - order[b.status]);
 }
 
-export function providerPaymentRowVisible(row: ProviderPaymentRow, { providerId, excursion, state }: {
-  providerId?: string; excursion?: string; state?: string;
+export function providerPaymentRowVisible(row: ProviderPaymentRow, { providerId, excursion, state, from, to }: {
+  providerId?: string; excursion?: string; state?: string; from?: string; to?: string;
 }) {
   if ((providerId && row.counterpartyId !== providerId) || (excursion && row.excursion !== excursion)) return false;
+  if (!matchesDepartureRange(row.date, from, to)) return false;
   if (state === 'pending') return row.status === 'ready' || row.status === 'waiting' || row.status === 'review';
   if (state === 'settled') return row.status === 'settled' || row.status === 'historical';
   return true;

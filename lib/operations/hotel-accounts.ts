@@ -1,6 +1,7 @@
 import type { BusinessReservation } from './calculations';
+import { matchesDepartureRange } from '../admin/payments.ts';
 import { currencyCode } from './currency.ts';
-import type { HotelBalanceObligation } from './finance';
+import type { HotelBalanceFilters, HotelBalanceObligation } from './finance';
 import type { Counterparty } from './types';
 
 export type HotelAccountParty = Pick<Counterparty, 'id' | 'kind' | 'name' | 'paymentAlias'>;
@@ -100,8 +101,11 @@ export function buildHotelAccounts(
   counterparties: readonly HotelAccountParty[],
   obligations: readonly HotelBalanceObligation[],
   missingCurrency: readonly HotelCurrencyReview[] = [],
-  { hotelId, excursion }: { hotelId?: string; excursion?: string } = {},
+  { hotelId, excursion, from, to }: Omit<HotelBalanceFilters, 'state'> = {},
 ) {
+  const matches = (row: HotelBalanceObligation | HotelCurrencyReview) =>
+    (!hotelId || row.counterpartyId === hotelId) && (!excursion || row.excursion === excursion)
+    && matchesDepartureRange(row.date, from, to);
   const accounts = new Map<string, HotelAccount>();
   const hotels = new Map(counterparties.filter((party) => party.kind === 'hotel').map((party) => [party.id, party]));
   function getAccount(id: string, name: string) {
@@ -116,13 +120,13 @@ export function buildHotelAccounts(
     accounts.set(id, account);
     return account;
   }
-  if (!excursion) {
+  if (!excursion && !from && !to) {
     for (const party of hotels.values()) {
       if (!hotelId || party.id === hotelId) getAccount(party.id, party.name);
     }
   }
   for (const row of obligations) {
-    if (row.type !== 'hotel' || (hotelId && row.counterpartyId !== hotelId) || (excursion && row.excursion !== excursion)) continue;
+    if (row.type !== 'hotel' || !matches(row)) continue;
     const account = getAccount(row.counterpartyId, row.name);
     account.reservations.push(row);
     if (row.provisional) account.payableNeedsReview = true;
@@ -131,7 +135,7 @@ export function buildHotelAccounts(
     else account.receivable += row.receivable;
   }
   for (const row of missingCurrency) {
-    if ((hotelId && row.counterpartyId !== hotelId) || (excursion && row.excursion !== excursion)) continue;
+    if (!matches(row)) continue;
     const account = getAccount(row.counterpartyId, row.name);
     account.missingCurrency.push(row);
     account.payableNeedsReview = true;

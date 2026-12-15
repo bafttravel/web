@@ -934,12 +934,12 @@ test('payments show three sections and focused dialogs', async ({ page }, testIn
   await expect(page.getByRole('link', { name: 'Pagos', exact: true })).toHaveAttribute('href', '/admin/pagos');
   await expect(page.getByRole('button', { name: 'Evidencia de reservas eliminadas' })).toHaveCount(0);
   const sections = page.getByRole('navigation', { name: 'Secciones de pagos' });
-  await expect(sections.getByRole('button')).toHaveText(['Pagos a proveedores', 'Cuentas de hoteles', 'Liquidaciones BAFT']);
+  await expect(sections.getByRole('button')).toHaveText(['Proveedores', 'Hoteles', 'Liquidaciones']);
   await expect.poll(() => sections.locator('button > span').evaluateAll((labels) =>
     labels.every((label) => label.getBoundingClientRect().height <= 22),
   )).toBe(true);
-  await sections.getByRole('button', { name: 'Cuentas de hoteles' }).click();
-  await expect(sections.getByRole('button', { name: 'Cuentas de hoteles' })).toHaveAttribute('aria-current', 'page');
+  await sections.getByRole('button', { name: 'Hoteles' }).click();
+  await expect(sections.getByRole('button', { name: 'Hoteles' })).toHaveAttribute('aria-current', 'page');
   await expect(page.getByRole('table', { name: 'Saldos por hotel' })).toBeVisible();
   const balances = page.getByRole('region', { name: 'Totales de las cuentas listadas' });
   await expect(balances.getByRole('heading')).toHaveText(['Por cobrar', 'Por pagar', 'Saldo neto']);
@@ -954,7 +954,7 @@ test('payments show three sections and focused dialogs', async ({ page }, testIn
   await expect(filters.getByRole('searchbox', { name: 'Buscar en la lista' })).toBeVisible();
   await readyForScreenshot(page);
   await page.screenshot({ path: testInfo.outputPath('admin_pagos_desktop.png'), fullPage: true });
-  await sections.getByRole('button', { name: 'Pagos a proveedores' }).click();
+  await sections.getByRole('button', { name: 'Proveedores' }).click();
   await expect(page.getByRole('button', { name: 'Registrar pago a proveedor', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Pagos realizados', exact: true })).toHaveCount(0);
   await providerRow(page).getByRole('button', { name: 'Pagar', exact: true }).click();
@@ -962,7 +962,7 @@ test('payments show three sections and focused dialogs', async ({ page }, testIn
   await expect(page.getByRole('dialog').getByRole('textbox', { name: 'Proveedor del pago', exact: true })).toBeVisible();
   await expect(page.getByRole('dialog').getByRole('combobox', { name: 'Concepto del movimiento', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
-  await page.getByRole('button', { name: 'Liquidaciones BAFT', exact: true }).click();
+  await page.getByRole('button', { name: 'Liquidaciones', exact: true }).click();
   const liquidation = page.getByRole('table');
   await expect(liquidation).toHaveCount(1);
   await expect(liquidation.getByRole('columnheader', { name: 'Resultado BAFT', exact: true })).toBeVisible();
@@ -983,27 +983,67 @@ test('payments show three sections and focused dialogs', async ({ page }, testIn
   const tops = await sectionButtons.evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().top));
   expect(new Set(tops).size).toBe(1);
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  await sections.getByRole('button', { name: 'Pagos a proveedores' }).press('Enter');
-  await expect(sections.getByRole('button', { name: 'Pagos a proveedores' })).toHaveAttribute('aria-current', 'page');
+  await sections.getByRole('button', { name: 'Proveedores' }).press('Enter');
+  await expect(sections.getByRole('button', { name: 'Proveedores' })).toHaveAttribute('aria-current', 'page');
   await expect(page.getByRole('table', { name: 'Pagos a proveedores' })).toBeVisible();
+});
+
+test('payment date filters use the excursion day in provider rows and hotel balances', async ({ page }, testInfo) => {
+  await page.clock.setFixedTime(new Date('2026-10-15T15:00:00Z'));
+  await page.goto('/e2e/admin-design?screen=finance');
+  const filters = page.getByRole('region', { name: 'Filtros', exact: true });
+  const from = filters.getByRole('button', { name: 'Fecha de excursión desde' });
+  const to = filters.getByRole('button', { name: 'Fecha de excursión hasta' });
+  const calendar = page.getByRole('dialog', { name: 'Elegir fecha' });
+  const day = (n: number) => calendar.getByRole('button', { name: new RegExp(`\\b${n} de octubre de 2026`) });
+  const chooseRange = async () => {
+    await expect(from).toHaveText('DD/MM/AAAA');
+    await expect(to).toHaveText('DD/MM/AAAA');
+    await from.click();
+    await day(1).click();
+    await to.click();
+    await day(1).click();
+    await expect(from).toHaveText('01/10/2026');
+    await expect(to).toHaveText('01/10/2026');
+  };
+  await chooseRange();
+  const providers = page.getByRole('table', { name: 'Pagos a proveedores' });
+  await expect(providers.locator('tbody tr')).toHaveCount(2);
+  await expect(providers).toContainText('DEMO-1000');
+  await expect(providers).toContainText('DEMO-1005');
+  await expect(providers).not.toContainText('DEMO-1001');
+  await filters.screenshot({ path: testInfo.outputPath('proveedores.png') });
+  await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await chooseRange();
+  await expect.poll(() => filters.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await filters.screenshot({ path: testInfo.outputPath('hoteles.png') });
+  const hotel = page.locator('.admin-hotel-account-row').filter({ hasText: 'Hotel Lago Austral' });
+  await hotel.getByRole('button', { name: 'Ver detalle', exact: true }).click();
+  const reservations = page.getByRole('list', { name: 'Reservas del hotel' });
+  await expect(reservations.getByRole('listitem')).toHaveCount(1);
+  await expect(reservations).toContainText('DEMO-1000');
+  await page.getByRole('button', { name: 'Ver liquidación', exact: true }).click();
+  await expect(to).toHaveText('01/10/2026');
+  await expect(page.getByRole('table').locator('tbody tr')).toHaveCount(1);
 });
 
 test('payment lists show the most recently created reservation or movement first', async ({ page }) => {
   await page.goto('/e2e/admin-design?screen=finance');
   const sections = page.getByRole('navigation', { name: 'Secciones de pagos' });
   const rows = page.getByRole('table').locator('tbody tr');
-  for (const view of ['Pagos a proveedores', 'Liquidaciones BAFT']) {
+  for (const view of ['Proveedores', 'Liquidaciones']) {
     await sections.getByRole('button', { name: view, exact: true }).click();
     await expect(rows.first()).toContainText('DEMO-1002');
   }
-  await sections.getByRole('button', { name: 'Cuentas de hoteles', exact: true }).click();
+  await sections.getByRole('button', { name: 'Hoteles', exact: true }).click();
   const hosteria = page.locator('.admin-hotel-account-row').filter({ hasText: 'Hostería del Bosque' });
   await hosteria.getByRole('button', { name: 'Ver detalle', exact: true }).click();
   const hotelDetail = page.getByRole('dialog', { name: 'Detalle financiero' });
   await expect(hotelDetail.getByRole('region', { name: 'Cuenta de Hostería del Bosque' }).getByRole('listitem').first()).toContainText('DEMO-1002');
   await hotelDetail.getByRole('button', { name: 'Cerrar', exact: true }).click();
 
-  await sections.getByRole('button', { name: 'Pagos a proveedores', exact: true }).click();
+  await sections.getByRole('button', { name: 'Proveedores', exact: true }).click();
   await expect(rows.first()).toContainText('DEMO-1002');
   await expect(rows.last()).toContainText('Saldado');
 });
@@ -1013,10 +1053,10 @@ test('payment detail opens from every tab and highlights the movement selected i
   const sections = page.getByRole('navigation', { name: 'Secciones de pagos' });
   const search = page.getByRole('searchbox', { name: 'Buscar en la lista' });
   const dialog = page.getByRole('dialog', { name: 'Detalle financiero' });
-  for (const view of ['Pagos a proveedores', 'Cuentas de hoteles', 'Liquidaciones BAFT']) {
+  for (const view of ['Proveedores', 'Hoteles', 'Liquidaciones']) {
     await sections.getByRole('button', { name: view, exact: true }).click();
     await search.fill('DEMO-1001');
-    const hotelTrigger = view === 'Cuentas de hoteles' ? page.getByRole('button', { name: 'Ver detalle', exact: true }) : null;
+    const hotelTrigger = view === 'Hoteles' ? page.getByRole('button', { name: 'Ver detalle', exact: true }) : null;
     if (hotelTrigger) {
       await hotelTrigger.click();
       await expect(dialog.getByRole('region', { name: 'Cuenta de Patagonia Suites' })).toBeVisible();
@@ -1026,7 +1066,7 @@ test('payment detail opens from every tab and highlights the movement selected i
     await expect(dialog.getByRole('heading', { name: 'Reserva · DEMO-1001' })).toBeVisible();
     if (hotelTrigger) await dialog.getByText('Cobros del pasajero', { exact: true }).click();
     await expect(dialog.getByRole('region', { name: 'Cobros del pasajero' })).toContainText('Recibió: BAFT');
-    if (view !== 'Pagos a proveedores') await dialog.getByText('Proveedores', { exact: true }).click();
+    if (view !== 'Proveedores') await dialog.getByText('Proveedores', { exact: true }).click();
     await expect(dialog.getByRole('region', { name: 'Proveedores', exact: true })).toContainText('Guías de la Patagonia');
     await expect(dialog.getByRole('region', { name: 'Hotel · Patagonia Suites' })).toContainText('Saldo por pagar al hotel');
     await expect(dialog.getByRole('link', { name: 'Abrir reserva' })).toHaveAttribute('href', '/admin/ventas/fixture-r1');
@@ -1042,7 +1082,7 @@ test('payment detail opens from every tab and highlights the movement selected i
   }
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await sections.getByRole('button', { name: 'Pagos a proveedores', exact: true }).click();
+  await sections.getByRole('button', { name: 'Proveedores', exact: true }).click();
   await search.fill('DEMO-1001');
   await providerRow(page).getByRole('button', { name: 'Ver detalle de la reserva DEMO-1001' }).click();
   await dialog.getByRole('button', { name: 'Ir al movimiento seleccionado' }).click();
@@ -1059,7 +1099,7 @@ test('payment detail opens from every tab and highlights the movement selected i
 
 test('liquidation shows the hotel, providers and seller with correct amounts and recorded payments', async ({ page }) => {
   await page.goto('/e2e/admin-design?screen=finance');
-  await page.getByRole('button', { name: 'Liquidaciones BAFT', exact: true }).click();
+  await page.getByRole('button', { name: 'Liquidaciones', exact: true }).click();
   const search = page.getByRole('searchbox', { name: 'Buscar en la lista' });
   const rows = page.getByRole('table').locator('tbody tr');
   await search.fill('DEMO-1001');
@@ -1100,7 +1140,7 @@ test('payment lists search live and liquidation keeps matching reservations toge
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText('Ya pagado');
 
-  await page.getByRole('button', { name: 'Cuentas de hoteles', exact: true }).click();
+  await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
   const balance = page.locator('.admin-hotel-balance-metrics > div').first().locator('strong');
   const previousBalance = await balance.textContent();
   await search.fill('lago.austral DEMO-1000');
@@ -1111,7 +1151,7 @@ test('payment lists search live and liquidation keeps matching reservations toge
   await expect(search).toBeFocused();
   await expect(balance).toHaveText(previousBalance ?? '');
 
-  await page.getByRole('button', { name: 'Liquidaciones BAFT', exact: true }).click();
+  await page.getByRole('button', { name: 'Liquidaciones', exact: true }).click();
   await search.fill('guias WHATSAPP');
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText('Navegaciones del Sur');
@@ -1191,7 +1231,7 @@ test('unidentified currencies display an explicit warning in Dashboard and Finan
     if (screen === 'dashboard') await expect(page.getByLabel('Indicadores del período')).toBeVisible();
     else {
       await expect(page.locator('.admin-finance-metrics')).toBeVisible();
-      await page.getByRole('button', { name: 'Cuentas de hoteles', exact: true }).click();
+      await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
       await page.locator('.admin-hotel-account-row').filter({ hasText: 'Hotel Lago Austral' }).getByRole('button', { name: 'Ver detalle', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: 'Detalle financiero' });
       await expect(dialog.getByRole('region', { name: 'Saldos de la cuenta' })).toContainText('Importe parcial · Por revisar');
@@ -1308,7 +1348,7 @@ test('payment tasks constrain parties and reset forms without mixing payment con
   await providerRow(page).getByRole('button', { name: 'Ver detalle de la reserva DEMO-1001' }).click();
   await expect(dialog.getByRole('button', { name: 'Anular pago', exact: true })).toHaveCount(1);
   await dialog.getByRole('button', { name: 'Cerrar', exact: true }).click();
-  await page.getByRole('button', { name: 'Cuentas de hoteles', exact: true }).click();
+  await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
   const hotelRow = (name: string) => page.locator('.admin-hotel-account-row').filter({ hasText: name });
   await hotelRow('Hostería del Bosque').getByRole('button', { name: 'Registrar pago', exact: true }).click();
   const hotelPayment = page.getByRole('dialog', { name: 'Pago a hotel', exact: true });
@@ -1348,7 +1388,7 @@ test('catalog input text stays clear of both icons inside payment dialogs', asyn
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto('/e2e/admin-design?screen=finance');
-    await page.getByRole('button', { name: 'Cuentas de hoteles', exact: true }).click();
+    await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.locator('.admin-hotel-account-row').filter({ hasText: 'Hotel Lago Austral' }).getByRole('button', { name: 'Compensar', exact: true }).click();
     const dialog = page.getByRole('dialog');
@@ -1373,7 +1413,7 @@ test('catalog input text stays clear of both icons inside payment dialogs', asyn
 test('hotel receipt selects filtered reservations, allows partial amounts, and expands to the entire hotel', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/e2e/admin-design?screen=finance');
-  await page.getByRole('button', { name: 'Cuentas de hoteles', exact: true }).click();
+  await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
   const excursion = page.getByRole('combobox', { name: 'Excursión', exact: true });
   await chooseCatalog(excursion, 'Perito Moreno');
   const hotel = page.locator('.admin-hotel-account-row').filter({ hasText: 'Hotel Lago Austral' });
@@ -1412,7 +1452,7 @@ test('hotel receipt selects filtered reservations, allows partial amounts, and e
 test('financial detail keeps hotel filters when returning and exposes commission and movement editors', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/e2e/admin-design?screen=finance');
-  await page.getByRole('button', { name: 'Cuentas de hoteles', exact: true }).click();
+  await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
   const lago = page.locator('.admin-hotel-account-row').filter({ hasText: 'Hotel Lago Austral' });
   await lago.getByRole('button', { name: 'Ver detalle', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Detalle financiero' });
@@ -1496,7 +1536,7 @@ test('provider payment table offers one selection and confirms amounts grouped b
 
 test('hotel balances filter by hotel and excursion and the detail uses the same scope', async ({ page }) => {
   await page.goto('/e2e/admin-design?screen=finance');
-  await page.getByRole('button', { name: 'Cuentas de hoteles', exact: true }).click();
+  await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
   const rows = page.locator('.admin-hotel-account-row');
   const hotelFilter = page.getByRole('combobox', { name: 'Hotel', exact: true });
   const excursionFilter = page.getByRole('combobox', { name: 'Excursión', exact: true });
@@ -1523,7 +1563,7 @@ test('hotel balances filter by hotel and excursion and the detail uses the same 
 
 test('hotel balances lead to the matching settlement and offsets stay with the same hotel', async ({ page }, testInfo) => {
   await page.goto('/e2e/admin-design?screen=finance');
-  const balanceTab = page.getByRole('button', { name: 'Cuentas de hoteles', exact: true });
+  const balanceTab = page.getByRole('button', { name: 'Hoteles', exact: true });
   const row = page.locator('.admin-hotel-account-row').filter({ hasText: 'Hotel Lago Austral' });
   await balanceTab.click();
   const table = page.getByRole('table', { name: 'Saldos por hotel' });

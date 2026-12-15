@@ -39,7 +39,8 @@ export default function FinanceSkeleton({ view }: { view: PaymentView }) {
             <FilterShape />
             {liquidation && <FilterShape />}
             <FilterShape className="admin-payment-filter-state" />
-            {liquidation && <><FilterShape /><FilterShape /></>}
+            <FilterShape />
+            <FilterShape />
             <FilterShape className="admin-payment-filter-currency" />
           </div>
           <div className="admin-payment-search"><FilterShape /></div>
