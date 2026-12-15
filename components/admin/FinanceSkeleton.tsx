@@ -12,23 +12,18 @@ export default function FinanceSkeleton({ view }: { view: PaymentView }) {
   return <div role="status" className="admin-payment-skeleton">
     <span className="sr-only">Cargando pagos</span>
     <div aria-hidden="true" className="space-y-6">
-      <div className={`admin-finance-metrics ${liquidation ? 'admin-baftravel-metrics' : 'admin-payment-balances'}`}>
-        {liquidation ? Array.from({ length: 4 }, (_, index) => <div key={index}>
-          <header><span className="size-7" /><span className="h-4 w-3/5" /></header>
-          {[0, 1, 2].map(line => <div key={line} className="grid gap-3 p-2.5">
-            <span className="h-3 w-2/5" /><span className="h-4 w-3/5 justify-self-end" />
-          </div>)}
-        </div>) : ['w-1/2', 'w-2/5', 'w-3/5'].map(width => <div key={width}>
+      {!liquidation && <div className="admin-finance-metrics admin-payment-balances">
+        {['w-1/2', 'w-2/5', 'w-3/5'].map(width => <div key={width}>
           <header><span className={`h-4 ${width}`} /><span className="admin-payment-balance-icon" /></header>
           <span className="my-1 h-6 w-3/5" />
           <span className="mt-1 h-3 w-4/5" />
         </div>)}
-      </div>
+      </div>}
       <div className="grid gap-4 py-1">
         <span className="h-4 w-48 max-w-full" />
         <span className="h-3 w-3/4 max-w-md" />
       </div>
-      <div className="admin-payment-filter-panel">
+      <div className="admin-payment-filter-panel" data-view={view}>
         <div className="admin-payment-filter-header">
           <div><span className="size-[34px]" /><span className="h-4 w-16" /></div>
           <span className="h-10 w-56 max-w-full" />
@@ -46,11 +41,11 @@ export default function FinanceSkeleton({ view }: { view: PaymentView }) {
           <div className="admin-payment-search"><FilterShape /></div>
         </div>
       </div>
-      {liquidation && <div className="liquidation-totals">
-        {[0, 1, 2].map(index => <div key={index} className="grid gap-3">
-          <span className="h-3 w-2/3" /><span className="h-5 w-1/2" />
+      {liquidation && <div className="liquidation-summary"><div className="liquidation-totals">
+        {[0, 1, 2].map(index => <div key={index} className="grid gap-3 rounded-xl bg-white p-4">
+          <span className="h-5 w-2/3" /><span className="h-7 w-1/2" /><span className="h-3 w-1/3" />
         </div>)}
-      </div>}
+      </div></div>}
       <div className="admin-payment-skeleton-list">
         {['w-2/3', 'w-4/5', 'w-1/2', 'w-3/4', 'w-3/5', 'w-5/6'].map((width, index) => <div key={width}>
           <span className={`h-3 ${width}`} />

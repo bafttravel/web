@@ -5,7 +5,7 @@ import { dateOnly } from './dates.ts';
 export const paymentSections = [
   { id: 'proveedores', tabLabel: 'Proveedores', label: 'Pagos a proveedores', description: 'Consultá el importe por reserva y registrá pagos individuales o en lote.', kind: 'provider_payment' },
   { id: 'cuentas-hoteles', tabLabel: 'Hoteles', label: 'Cuentas de hoteles', description: 'Consultá y liquidá los saldos pendientes con cada hotel.', kind: null },
-  { id: 'liquidaciones', tabLabel: 'Liquidaciones', label: 'Liquidaciones BAFT', description: 'Consultá las excursiones, sus proveedores y la recaudación por canal.', kind: null },
+  { id: 'liquidaciones', tabLabel: 'Liquidaciones', label: 'Liquidaciones BAFT', description: 'Consultá los pagos, cobros y comisiones de cada reserva.', kind: null },
 ] as const;
 
 export type PaymentView = typeof paymentSections[number]['id'];

@@ -1,22 +1,69 @@
 'use client';
 
 import { Fragment, useId, useState, type ReactNode } from 'react';
-import { Buildings, CaretDown, Handshake, UserCircle } from '@phosphor-icons/react';
+import { ArrowDownLeft, ArrowRight, ArrowUpRight, Buildings, CaretDown, CheckCircle, CircleHalf, Clock, Handshake, Hourglass, UserCircle, WarningCircle, X } from '@phosphor-icons/react';
 import { Button } from '@/components/ui/button';
 import { adminDateLabel } from '@/lib/admin/dates';
 import { paymentMoneyFormatter } from '@/lib/admin/payments';
 import { salesChannelLabel } from '@/lib/admin/sales-channels';
-import { liquidationPaymentLabels, type LiquidationReservation } from '@/lib/operations/finance';
+import { liquidationPaymentLabels, summarizeBaftravelLiquidation, type LiquidationReservation } from '@/lib/operations/finance';
 import { moneyMethodLabels, paymentPartsTotal } from '@/lib/operations/payment-allocation';
 import { providerRuleLabel } from '@/lib/operations/reservation-provider';
 
 const headings = ['Fecha de excursión', 'Reserva / pasajeros', 'Excursión / canal', 'Proveedores', 'Hotel', 'Vendedor', 'Venta neta', 'Resultado BAFT', 'Acciones'];
 const amountLabel = (value: number | null, money: (amount: number) => string) => value === null ? 'Por revisar' : money(value);
 type PaymentStatus = keyof typeof liquidationPaymentLabels;
+const statusIcons = { payable: ArrowUpRight, partial: CircleHalf, settled: CheckCircle, review: WarningCircle, waiting: Hourglass, service: Clock };
 
-function Status({ status, waitingLabel }: { status: PaymentStatus; waitingLabel?: string }) {
-  return <span className="liquidation-status" data-status={status}>
-    {status === 'waiting' && waitingLabel ? waitingLabel : liquidationPaymentLabels[status]}
+function Status({ status, party }: { status: PaymentStatus; party: 'provider' | 'hotel' | 'vendor' }) {
+  const tone = status === 'waiting' && party === 'provider' ? 'service' : status;
+  const Icon = statusIcons[tone];
+  const waitingLabels = { provider: 'Servicio sin realizar', vendor: 'Pendiente de devengar', hotel: liquidationPaymentLabels.waiting };
+  return <span className="liquidation-status" data-status={tone}>
+    <Icon size={14} weight="bold" aria-hidden="true" />
+    {status === 'waiting' ? waitingLabels[party] : liquidationPaymentLabels[status]}
+  </span>;
+}
+
+export function LiquidationTotals({ rows, money, state, onStateChange }: {
+  rows: LiquidationReservation[];
+  money: (amount: number) => string;
+  state: string;
+  onStateChange: (state: string) => void;
+}) {
+  const summary = summarizeBaftravelLiquidation(rows);
+  const cards = [
+    { id: 'payable', label: 'Por pagar ahora', value: money(summary.payable), icon: ArrowUpRight, action: 'Ver pagos' },
+    { id: 'receivable', label: 'Por cobrar a hoteles', value: money(summary.receivable), icon: ArrowDownLeft, action: 'Ver cobros' },
+    { id: 'review', label: 'Reservas por revisar', value: summary.needsReview, icon: WarningCircle, action: 'Ver reservas' },
+  ];
+  return <section className="liquidation-summary" aria-label="Saldos de las liquidaciones listadas">
+    <div className="liquidation-totals">
+      {cards.map(({ id, label, value, icon: Icon, action }) => {
+        const active = state === id;
+        return <button key={id} type="button" data-tone={id} aria-pressed={active}
+          onClick={() => onStateChange(active ? 'all' : id)}>
+          <span className="liquidation-total-main">
+            <span className="liquidation-total-label"><Icon size={19} weight="bold" aria-hidden="true" />{label}</span>
+            <strong>{value}</strong>
+            <span className="liquidation-total-action">{active ? <>Quitar filtro <X aria-hidden="true" /></> : <>{action} <ArrowRight aria-hidden="true" /></>}</span>
+          </span>
+          {id === 'payable' && <span className="liquidation-totals-breakdown">
+            <span><Handshake aria-hidden="true" />Proveedores <b>{money(summary.providersPayable)}</b></span>
+            <span><Buildings aria-hidden="true" />Hoteles <b>{money(summary.hotelsPayable)}</b></span>
+            <span><UserCircle aria-hidden="true" />Vendedores <b>{money(summary.vendorsPayable)}</b></span>
+          </span>}
+        </button>;
+      })}
+    </div>
+  </section>;
+}
+
+function HotelAmount({ direction, value }: { direction: 'payable' | 'receivable'; value: string }) {
+  const label = direction === 'payable' ? 'Por pagar al hotel' : 'Por cobrar al hotel';
+  const Icon = direction === 'payable' ? ArrowUpRight : ArrowDownLeft;
+  return <span className="liquidation-hotel-amount" data-tone={direction} title={`${label}: ${value}`}>
+    <Icon size={15} weight="bold" aria-hidden="true" /><span className="sr-only">{label}: </span>{value}
   </span>;
 }
 
@@ -34,7 +81,7 @@ function ReservationSettlement({ row, money }: { row: LiquidationReservation; mo
     <section aria-label="Proveedores de la reserva">
       <h3><Handshake size={18} aria-hidden="true" /> Proveedores</h3>
       {providers.length ? providers.map((provider) => <article key={provider.id}>
-        <div className="liquidation-detail-party"><h4>{provider.name}</h4><Status status={provider.status} waitingLabel="Servicio sin realizar" /></div>
+        <div className="liquidation-detail-party"><h4>{provider.name}</h4><Status status={provider.status} party="provider" /></div>
         <p>{providerRuleLabel(provider.rule)}</p>
         <Values money={money} rows={[[ 'Costo acordado', provider.amount ], [ 'Pagado', provider.paid ], [ 'Por pagar', provider.payable ]]} />
         {!!provider.paymentExcess && <p>Pago excedente por revisar: {money(provider.paymentExcess)}.</p>}
@@ -44,7 +91,7 @@ function ReservationSettlement({ row, money }: { row: LiquidationReservation; mo
     <section aria-label="Hotel de la reserva">
       <h3><Buildings size={18} aria-hidden="true" /> Hotel</h3>
       {hotel ? <article>
-        <div className="liquidation-detail-party"><h4>{hotel.name}</h4><Status status={hotel.status} /></div>
+        <div className="liquidation-detail-party"><h4>{hotel.name}</h4><Status status={hotel.status} party="hotel" /></div>
         {hotel.rates.length ? <ul className="liquidation-rates">
           {hotel.rates.map(({ method, rule, share }) => <li key={method}>
             <strong>{moneyMethodLabels[method]}</strong> · {providerRuleLabel(rule)}
@@ -67,7 +114,7 @@ function ReservationSettlement({ row, money }: { row: LiquidationReservation; mo
     <section aria-label="Vendedor de la reserva">
       <h3><UserCircle size={18} aria-hidden="true" /> Vendedor</h3>
       {vendor ? <article>
-        <div className="liquidation-detail-party"><h4>{vendor.name}</h4><Status status={vendor.status} waitingLabel="Pendiente de devengar" /></div>
+        <div className="liquidation-detail-party"><h4>{vendor.name}</h4><Status status={vendor.status} party="vendor" /></div>
         <p>{vendor.rate ? providerRuleLabel({ ...vendor.rate, currency: vendor.currency }) : 'Condición de comisión sin informar.'}
           {vendor.currency && ` · ${vendor.currency}`}</p>
         <Values money={vendorMoney} rows={[
@@ -98,7 +145,7 @@ export default function BaftravelLiquidationsTable({ rows, money, emptyMessage, 
           const isOpen = expanded === reservationId;
           const detailId = `${prefix}-${reservationId}`;
           return <Fragment key={reservationId}>
-            <tr role="row" className="liquidation-reservation-row">
+            <tr role="row" className="liquidation-reservation-row" data-expanded={isOpen}>
               <td role="cell" data-label="Fecha de excursión">{row.date === 'sin-fecha' ? 'A coordinar' : adminDateLabel(row.date)}</td>
               <td role="cell" data-label="Reserva / pasajeros"><strong>{row.pax[0] || 'Sin informar'}</strong>
                 <p className="admin-cell-secondary">{reservationCode} · {row.people} {row.people === 1 ? 'pasajero' : 'pasajeros'}</p>
@@ -111,23 +158,23 @@ export default function BaftravelLiquidationsTable({ rows, money, emptyMessage, 
               </td>
               <td role="cell" data-label="Hotel">{hotel ? <>
                 <strong>{hotel.name}</strong>
-                <p className="admin-cell-secondary">Por pagar: {amountLabel(hotel.payable, money)}</p>
-                <p className="admin-cell-secondary">Por cobrar: {amountLabel(hotel.receivable, money)}</p>
+                <HotelAmount direction="payable" value={amountLabel(hotel.payable, money)} />
+                <HotelAmount direction="receivable" value={amountLabel(hotel.receivable, money)} />
               </> : 'Sin hotel'}</td>
               <td role="cell" data-label="Vendedor">{vendor ? <>
                 <strong>{vendor.name}</strong>
-                <p className="admin-cell-secondary">{amountLabel(vendor.amount, vendor.currency ? paymentMoneyFormatter(vendor.currency) : money)}</p>
-                <Status status={vendor.status} waitingLabel="Pendiente de devengar" />
+                <p className="admin-cell-secondary liquidation-vendor-amount">{amountLabel(vendor.amount, vendor.currency ? paymentMoneyFormatter(vendor.currency) : money)}</p>
+                <Status status={vendor.status} party="vendor" />
               </> : 'Sin vendedor'}</td>
               <td role="cell" data-label="Venta neta" className="admin-liquidation-amount">{amountLabel(row.total, money)}</td>
               <td role="cell" data-label="Resultado BAFT" className="admin-liquidation-amount"><strong>{amountLabel(row.commission, money)}</strong>
                 {row.commissionReviewReason && <p className="admin-balance-review">{row.commissionReviewReason}</p>}
               </td>
               <td role="cell" data-label="Acciones"><div className="liquidation-row-actions">
-                <Button type="button" size="sm" variant="outline" aria-expanded={isOpen} aria-controls={isOpen ? detailId : undefined}
+                <Button type="button" size="sm" variant="outline" aria-expanded={isOpen} aria-controls={isOpen ? detailId : undefined} title={isOpen ? 'Ocultar desglose' : 'Ver desglose'}
                   aria-label={`${isOpen ? 'Ocultar' : 'Ver'} desglose de la reserva ${reservationCode}`}
                   onClick={() => setExpanded(isOpen ? undefined : reservationId)}>
-                  <CaretDown size={14} aria-hidden="true" className={isOpen ? 'rotate-180' : undefined} />{isOpen ? 'Ocultar' : 'Desglose'}
+                  <CaretDown size={14} aria-hidden="true" className={isOpen ? 'rotate-180' : undefined} /><span>{isOpen ? 'Ocultar' : 'Desglose'}</span>
                 </Button>
                 {viewDetail(row)}
               </div></td>

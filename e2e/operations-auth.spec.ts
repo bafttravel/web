@@ -366,7 +366,7 @@ test('la cuenta superadministradora entra a Administración después de verifica
       await page.screenshot({ path: test.info().outputPath('pagos-carga.png'), fullPage: true });
       await page.setViewportSize({ width: 390, height: 844 });
       await page.getByRole('button', { name: 'Liquidaciones', exact: true }).click();
-      await expect(skeleton.locator('.admin-baftravel-metrics')).toBeVisible();
+      await expect(skeleton.locator('.liquidation-totals > div')).toHaveCount(3);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
       await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
       await page.screenshot({ path: test.info().outputPath('pagos-carga-mobile.png'), fullPage: true });
