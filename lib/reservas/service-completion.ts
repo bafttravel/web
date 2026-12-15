@@ -11,6 +11,7 @@ type ServiceReservation = Parameters<typeof reservationServiceExecuted>[0] & {
   cancelledByOperator?: boolean;
   date?: unknown;
   departureTime?: unknown;
+  pickupPointTime?: unknown;
   paymentMethod?: unknown;
   serviceStartTime?: unknown;
   timeZone?: unknown;
@@ -26,30 +27,31 @@ export function canCompleteService(reservation: ServiceReservation) {
 export function serviceCompletionDueAt(
   reservation: ServiceReservation,
   settings: { serviceStartTime?: unknown; serviceCompletionDelayHours?: unknown } | undefined,
-  activeSinceMs: number,
 ) {
   if (!canCompleteService(reservation) || typeof reservation.date !== 'string') return null;
-  const configuredTime = typeof settings?.serviceStartTime === 'string' ? settings.serviceStartTime.trim() : '';
+  const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+  const configuredTime = text(settings?.serviceStartTime);
+  const departure = text(reservation.departureTime);
   // These older checkout records could store a pickup as departureTime even when pickupTime was not saved.
   const legacyStart = reservation.paymentMethod !== 'mercadopago' && reservation.paymentMethod !== 'wetravel' &&
-    reservation.departureTime !== reservation.operations?.pickupTime ? reservation.departureTime : null;
-  const startTime = configuredTime || (reservation.serviceStartTime === undefined ? legacyStart : reservation.serviceStartTime);
-  if (typeof startTime !== 'string' || !startTime.trim()) return null;
+    departure !== text(reservation.operations?.pickupTime) && departure !== text(reservation.pickupPointTime) ? departure : '';
+  const startTime = configuredTime || text(reservation.serviceStartTime) || legacyStart;
   const rawZone = reservation.timeZone ?? reservation.timezone;
   const zone = typeof rawZone === 'string' && rawZone.trim() ? rawZone.trim() : DEFAULT_VOUCHER_TIME_ZONE;
-  const departureAtMs = wallClockToEpoch(reservation.date, startTime.trim(), zone);
-  if (departureAtMs === null || departureAtMs < activeSinceMs) return null;
+  const departureAtMs = wallClockToEpoch(reservation.date.trim(), startTime || '00:00', zone);
+  if (departureAtMs === null) return null;
+  // Without a reliable start, allow the entire excursion day, regardless of the package delay.
+  if (!startTime) return departureAtMs + 24 * HOUR_MS;
   const hours = settings?.serviceCompletionDelayHours ?? DEFAULT_SERVICE_COMPLETION_DELAY_HOURS;
   if (typeof hours !== 'number' || !Number.isInteger(hours) || hours < 0 || hours > MAX_SERVICE_COMPLETION_DELAY_HOURS) return null;
   return departureAtMs + hours * HOUR_MS;
 }
 
-export function serviceCompletionDateBounds(activeSinceMs: number, nowMs: number) {
+export function serviceCompletionDateBounds(nowMs: number) {
   const utcDate = (ms: number) => new Date(ms).toISOString().slice(0, 10);
   return {
-    firstDate: utcDate(activeSinceMs - TIME_ZONE_MARGIN_MS),
+    // Include an extra day so that services at the maximum delay are seen after they fall due.
+    firstDate: utcDate(nowMs - (MAX_SERVICE_COMPLETION_DELAY_HOURS + 24) * HOUR_MS - TIME_ZONE_MARGIN_MS),
     lastDate: utcDate(nowMs + TIME_ZONE_MARGIN_MS),
-    // Older local dates have elapsed even with the longest delay and latest possible UTC conversion.
-    closedBefore: utcDate(nowMs - MAX_SERVICE_COMPLETION_DELAY_HOURS * HOUR_MS - TIME_ZONE_MARGIN_MS),
   };
 }

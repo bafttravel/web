@@ -16,6 +16,7 @@ import { computeVentaFinance } from '../lib/sales/finance.ts';
 import { initialReservationStatusError } from '../lib/admin/manual-reservation.ts';
 import { packageOperationsSchema } from '../lib/operations/schemas.ts';
 import { serviceCompletionDateBounds, serviceCompletionDueAt } from '../lib/reservas/service-completion.ts';
+import { applyDueServices, completeDueServices, reviewServicePage } from '../lib/operations/complete-services.ts';
 import { reservationWhatsAppUrl } from '../lib/reservas/whatsapp-message.ts';
 
 test('Ventas encuentra códigos de reserva con o sin ceros y acepta el prefijo de copia', () => {
@@ -76,42 +77,127 @@ test('sólo los cobros acreditados en la moneda de la reserva cambian el estado'
 });
 
 test('el marcado automático usa el inicio local y la demora de la excursión; se recalcula al cambiar la fecha', () => {
-  const activation = Date.parse('2027-01-08T00:00Z');
   const reservation = { status: 'reserved', date: '2027-01-09', operations: { pickupTime: '08:15' } };
   const legacyOptions = { hotels: [], providers: [] };
   const defaults = packageOperationsSchema.parse(legacyOptions);
   assert.equal(defaults.serviceCompletionDelayHours, 3);
   assert.equal(defaults.serviceStartTime, '');
   const settings = { ...defaults, serviceStartTime: '09:30' };
-  assert.equal(serviceCompletionDueAt(reservation, settings, activation), Date.parse('2027-01-09T15:30Z'));
+  assert.equal(serviceCompletionDueAt(reservation, settings), Date.parse('2027-01-09T15:30Z'));
   const updated = { ...settings, serviceCompletionDelayHours: 5 };
-  assert.equal(serviceCompletionDueAt(reservation, updated, activation), Date.parse('2027-01-09T17:30Z'));
-  assert.equal(serviceCompletionDueAt({ ...reservation, date: '2027-01-10', timeZone: 'America/Lima' }, updated, activation), Date.parse('2027-01-10T19:30Z'));
-  assert.equal(serviceCompletionDueAt({ ...reservation, serviceStartTime: '23:00' }, defaults, activation), Date.parse('2027-01-10T05:00Z'));
-  assert.equal(serviceCompletionDueAt({ ...reservation, serviceStartTime: '09:30' }, { ...defaults, serviceCompletionDelayHours: 0 }, activation), Date.parse('2027-01-09T12:30Z'));
+  assert.equal(serviceCompletionDueAt(reservation, updated), Date.parse('2027-01-09T17:30Z'));
+  assert.equal(serviceCompletionDueAt({ ...reservation, date: '2027-01-10', timeZone: 'America/Lima' }, updated), Date.parse('2027-01-10T19:30Z'));
+  assert.equal(serviceCompletionDueAt({ ...reservation, serviceStartTime: '23:00' }, defaults), Date.parse('2027-01-10T05:00Z'));
+  assert.equal(serviceCompletionDueAt({ ...reservation, serviceStartTime: '09:30' }, { ...defaults, serviceCompletionDelayHours: 0 }), Date.parse('2027-01-09T12:30Z'));
   for (const invalid of [-1, 1.5, 169]) {
     assert.equal(packageOperationsSchema.safeParse({ ...legacyOptions, serviceCompletionDelayHours: invalid }).success, false);
   }
 });
 
-test('no se marca un servicio anterior a la activación, cancelado, ya realizado o sin un inicio válido', () => {
-  const activation = Date.parse('2027-01-08T13:00Z');
+test('no se marca un servicio cancelado, ya realizado o con datos inválidos', () => {
   const reservation = { status: 'reserved', date: '2027-01-08', serviceStartTime: '10:00' };
-  assert.notEqual(serviceCompletionDueAt(reservation, undefined, activation), null);
   for (const update of [
     { status: 'cancelled' }, { cancelledByOperator: true }, { status: 'pending' },
     { serviceExecutedAt: new Date('2027-01-08T16:00Z') }, { operations: { serviceExecuted: true } },
-    { date: 'sin-fecha' }, { date: '2027-02-30' }, { serviceStartTime: '' }, { timeZone: 'Mars/Olympus' },
-    { serviceStartTime: '09:59' },
+    { date: 'sin-fecha' }, { date: '2027-02-30' }, { serviceStartTime: '25:00' }, { timeZone: 'Mars/Olympus' },
   ]) {
-    assert.equal(serviceCompletionDueAt({ ...reservation, ...update }, undefined, activation), null);
+    assert.equal(serviceCompletionDueAt({ ...reservation, ...update }, undefined), null);
   }
+});
+
+test('sin horario se esperan 24 horas locales, sin usar el retiro ni sumar la demora configurada', () => {
   const pickupOnly = { status: 'reserved', date: '2027-01-09', departureTime: '10:00', operations: { pickupTime: '10:00' } };
-  assert.equal(serviceCompletionDueAt(pickupOnly, undefined, activation), null);
-  assert.equal(serviceCompletionDueAt({ ...pickupOnly, operations: undefined, paymentMethod: 'mercadopago' }, undefined, activation), null);
-  assert.equal(serviceCompletionDueAt({ ...pickupOnly, serviceStartTime: '11:00' }, undefined, activation), Date.parse('2027-01-09T17:00Z'));
-  const bounds = serviceCompletionDateBounds(activation, Date.parse('2027-01-20T23:00Z'));
-  assert.deepEqual(bounds, { firstDate: '2027-01-07', lastDate: '2027-01-21', closedBefore: '2027-01-13' });
+  const midnight = Date.parse('2027-01-10T03:00Z');
+  assert.equal(serviceCompletionDueAt(pickupOnly, { serviceCompletionDelayHours: 168 }), midnight);
+  assert.equal(serviceCompletionDueAt({ ...pickupOnly, operations: undefined, pickupPointTime: '10:00' }, undefined), midnight);
+  for (const paymentMethod of ['mercadopago', 'wetravel']) {
+    assert.equal(serviceCompletionDueAt({ ...pickupOnly, operations: undefined, paymentMethod }, undefined), midnight);
+  }
+  assert.equal(serviceCompletionDueAt({ ...pickupOnly, serviceStartTime: '11:00' }, undefined), Date.parse('2027-01-09T17:00Z'));
+  assert.equal(serviceCompletionDueAt({ ...pickupOnly, operations: undefined, serviceStartTime: '' }, undefined), Date.parse('2027-01-09T16:00Z'));
+  assert.equal(serviceCompletionDueAt({ status: 'reserved', date: '2020-12-31', timezone: 'America/Lima' }, undefined), Date.parse('2021-01-01T05:00Z'));
+  assert.deepEqual(serviceCompletionDateBounds(Date.parse('2027-01-20T23:00Z')), { firstDate: '2027-01-12', lastDate: '2027-01-21' });
+});
+
+test('la revisión incluye el historial, revalida cambios y registra una sola vez cada servicio vencido', async () => {
+  const now = Date.parse('2027-01-10T03:00Z');
+  const records: Record<string, Record<string, unknown>> = {
+    old: { status: 'reserved', date: '2020-01-01', operations: { serviceExecuted: false } },
+    yesterday: { status: 'reserved', date: '2027-01-09' },
+    today: { status: 'reserved', date: '2027-01-10' },
+    missing: { status: 'reserved' },
+    moved: { status: 'reserved', date: '2021-06-10' },
+    cancelled: { status: 'reserved', date: '2021-06-10' },
+    done: { status: 'reserved', date: '2021-06-10', serviceExecutedAt: now },
+  };
+  const audits: string[] = [];
+  const snapshot = (id: string) => ({ id, data: () => records[id], get: (key: string) => records[id][key] });
+  const db = {
+    collection: (name: string) => ({
+      doc: (id: string) => ({ id, name }),
+      orderBy: () => ({ select: () => ({ limit: () => ({ get: () => ({
+        docs: Object.keys(records).map(snapshot), size: Object.keys(records).length,
+      }) }) }) }),
+    }),
+    runTransaction: async (run: (tx: unknown) => Promise<unknown>) => run({
+      get: ({ id }: { id: string }) => snapshot(id),
+      update: ({ id }: { id: string }, fields: Record<string, unknown>) => Object.assign(records[id], fields),
+      create: (_ref: unknown, data: { recordId: string }) => audits.push(data.recordId),
+    }),
+  } as unknown as Firestore;
+  const actor = { uid: 'admin', role: 'admin' as const, email: null, ip: null, browser: null };
+  const before = await reviewServicePage(db, null, null, now - 1);
+  assert.equal(before.ids.includes('yesterday'), false);
+  const page = await reviewServicePage(db, null, null, now);
+  assert.deepEqual(page, { scanned: 7, ids: ['old', 'yesterday', 'moved', 'cancelled'], upcoming: 1, invalid: 1, cursor: null });
+  records.moved.date = '2027-01-11';
+  records.cancelled.status = 'cancelled';
+  assert.deepEqual(await applyDueServices(db, page.ids, actor, now), { completed: 2, skipped: 2, failed: 0 });
+  assert.equal(records.old['operations.serviceExecuted'], true);
+  assert.equal(records.yesterday.operations, undefined);
+  assert.deepEqual(await applyDueServices(db, page.ids, actor, now), { completed: 0, skipped: 4, failed: 0 });
+  assert.deepEqual(audits.sort(), ['old', 'yesterday']);
+});
+
+test('el cron retoma el historial por ID sin bloquear las salidas recientes y vuelve a recorrerlo al día siguiente', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-10T12:00Z') });
+  const checkpoints = new Map<string, unknown>();
+  const ids = Array.from({ length: 41 }, (_, n) => `old-${100 + n}`);
+  const seen: string[] = [];
+  const db = {
+    collection(name: string) {
+      if (name === 'systemJobs') return { doc: (id: string) => {
+        const save = async (value: unknown) => { checkpoints.set(id, value); return { writeTime: 1 }; };
+        return { get: async () => ({ data: () => checkpoints.get(id), updateTime: checkpoints.has(id) ? 1 : undefined }),
+          create: save, update: save };
+      } };
+      assert.equal(name, 'reservas');
+      let recent = false;
+      let offset = 0;
+      let limit = 0;
+      return {
+        where() { recent = true; return this; },
+        orderBy() { return this; },
+        startAfter(id: string) { offset = ids.indexOf(id) + 1; return this; },
+        select() { return this; },
+        limit(n: number) { limit = n; return this; },
+        async get() {
+          if (recent) return { docs: [], size: 0 };
+          const batch = ids.slice(offset, offset + limit);
+          seen.push(...batch);
+          t.mock.timers.tick(36_000);
+          return { docs: batch.map(id => ({ id, data: () => ({ status: 'cancelled' }) })), size: batch.length };
+        },
+      };
+    },
+  } as unknown as Firestore;
+  assert.equal((await completeDueServices(db)).hasMore, true);
+  assert.equal((await completeDueServices(db)).hasMore, false);
+  assert.deepEqual(seen, ids);
+  assert.equal((await completeDueServices(db)).history.scanned, 0);
+  t.mock.timers.tick(86_400_000);
+  assert.equal((await completeDueServices(db)).hasMore, true);
+  assert.equal(seen[ids.length], ids[0]);
 });
 
 test('el aviso de WhatsApp usa la plantilla corta y calcula mañana en Argentina', () => {

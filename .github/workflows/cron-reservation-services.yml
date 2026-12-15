@@ -20,5 +20,13 @@ jobs:
         run: |
           test -n "$APP_URL" || (echo "Falta APP_URL" && exit 1)
           test -n "$CRON_SECRET" || (echo "Falta CRON_SECRET" && exit 1)
-          curl --fail-with-body --silent --show-error --retry 2 -X POST "${APP_URL%/}/api/cron/reservation-services" \
-            -H "Authorization: Bearer ${CRON_SECRET}"
+          # Continue a large backlog without waiting for the next scheduled run.
+          for attempt in {1..5}; do
+            result=$(curl --fail-with-body --silent --show-error --retry 2 --max-time 70 \
+              -X POST "${APP_URL%/}/api/cron/reservation-services" -H "Authorization: Bearer ${CRON_SECRET}")
+            echo "$result"
+            jq -e '.ok == true' <<< "$result" >/dev/null
+            if ! jq -e '.hasMore == true' <<< "$result" >/dev/null; then
+              break
+            fi
+          done

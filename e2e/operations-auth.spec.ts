@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 test('new administrative reads never disclose business data without authentication', async ({ request }) => {
-  for (const path of ['/api/admin/reportes', '/api/admin/finanzas', '/api/admin/finanzas/detalle?reserva=test', '/api/admin/finanzas/recalculo', '/api/admin/counterparties', '/api/admin/package-operations?id=test', '/api/admin/emails?view=queue', '/api/admin/auditoria', '/api/admin/auditoria?archive=test']) {
+  for (const path of ['/api/admin/reportes', '/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/detalle?reserva=test', '/api/admin/finanzas/recalculo', '/api/admin/counterparties', '/api/admin/package-operations?id=test', '/api/admin/emails?view=queue', '/api/admin/auditoria', '/api/admin/auditoria?archive=test']) {
     const response = await request.get(path);
     expect([401, 403, 500]).toContain(response.status());
     const body = await response.json();
@@ -15,7 +15,7 @@ test('new administrative reads never disclose business data without authenticati
   }
 });
 test('administrative writes reject unauthenticated requests before executing mutations', async ({ request }) => {
-  for (const path of ['/api/admin/finanzas', '/api/admin/finanzas/pagos-proveedores', '/api/admin/finanzas/pagos-hoteles', '/api/admin/finanzas/recalculo', '/api/admin/reservation-payments', '/api/admin/counterparties', '/api/admin/package-operations', '/api/admin/comprobantes', '/api/admin/emails', '/api/admin/auditoria', '/api/admin/auditoria/sesion', '/api/admin/catalogos']) {
+  for (const path of ['/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/pagos-proveedores', '/api/admin/finanzas/pagos-hoteles', '/api/admin/finanzas/recalculo', '/api/admin/reservation-payments', '/api/admin/counterparties', '/api/admin/package-operations', '/api/admin/comprobantes', '/api/admin/emails', '/api/admin/auditoria', '/api/admin/auditoria/sesion', '/api/admin/catalogos']) {
     const response = await request.post(path, { data: {} });
     expect([401, 403, 500]).toContain(response.status());
     expect((await response.json()).error).toBeTruthy();
@@ -169,10 +169,15 @@ test('la cuenta superadministradora entra a Administración después de verifica
   await test.step('Pagos muestra el impacto histórico antes de aplicar una corrección', async () => {
     const batch = { ids: ['r1'], revision: 'a'.repeat(64) };
     let applied = false;
-    await page.route('**/api/admin/finanzas?currency=*', (route) => route.fulfill({ json: {
-      obligations: [], balances: [], totals: { payable: 0, receivable: 0, providers: 0 }, currency: 'ARS',
-      reservations: [], counterparties: [], ledger: [], hotelCurrencyReview: [],
-    } }));
+    let releasePayments!: () => void;
+    let pending = new Promise<void>(resolve => { releasePayments = resolve; });
+    await page.route('**/api/admin/finanzas?currency=*', async (route) => {
+      await pending;
+      await route.fulfill({ json: {
+        obligations: [], balances: [], totals: { payable: 0, receivable: 0, providers: 0 }, currency: 'ARS',
+        reservations: [], counterparties: [], ledger: [], hotelCurrencyReview: [],
+      } });
+    });
     await page.route('**/api/admin/finanzas/recalculo*', (route) => {
       if (route.request().method() === 'POST') {
         expect(route.request().postDataJSON()).toEqual({ ...batch, replaceCustom: false, reason: 'Corrección de tarifas' });
@@ -187,6 +192,58 @@ test('la cuenta superadministradora entra a Administración después de verifica
       ] } });
     });
     await page.getByRole('link', { name: 'Pagos', exact: true }).click();
+    const skeleton = page.locator('.admin-payment-skeleton');
+    const filters = page.getByRole('region', { name: 'Filtros', exact: true });
+    const viewport = page.viewportSize();
+    try {
+      await expect(skeleton).toBeVisible({ timeout: 15_000 });
+      await page.screenshot({ path: test.info().outputPath('pagos-carga.png'), fullPage: true });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.getByRole('button', { name: 'Liquidaciones BAFT', exact: true }).click();
+      await expect(skeleton.locator('.admin-baftravel-metrics')).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+      await page.getByRole('button', { name: 'Cuentas de hoteles', exact: true }).click();
+      await page.screenshot({ path: test.info().outputPath('pagos-carga-mobile.png'), fullPage: true });
+    } finally {
+      releasePayments();
+      if (viewport) await page.setViewportSize(viewport);
+    }
+    await expect(filters).toBeVisible();
+    pending = new Promise<void>(resolve => { releasePayments = resolve; });
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await expect(page.locator('.admin-payment-refresh')).toBeVisible();
+      await expect(filters).toBeVisible();
+      await expect(skeleton).toHaveCount(0);
+    } finally {
+      releasePayments();
+    }
+    await expect(page.locator('.admin-payment-refresh')).toHaveCount(0);
+    await test.step('Proveedores verifica todas las páginas antes de actualizar y refresca los saldos', async () => {
+      const writes: string[][] = [];
+      const first = Array.from({ length: 25 }, (_, i) => `old-${i}`);
+      await page.route('**/api/admin/finanzas/servicios*', route => {
+        if (route.request().method() === 'POST') {
+          const { ids } = route.request().postDataJSON();
+          writes.push(ids);
+          return route.fulfill({ json: { completed: ids.length, skipped: 0, failed: 0 } });
+        }
+        return route.fulfill({ json: new URL(route.request().url()).searchParams.has('cursor')
+          ? { scanned: 2, ids: ['recent'], upcoming: 1, invalid: 0, cursor: null }
+          : { scanned: 100, ids: first, upcoming: 0, invalid: 3, cursor: 'next' } });
+      });
+      await page.getByRole('button', { name: 'Pagos a proveedores', exact: true }).click();
+      await page.getByRole('button', { name: 'Verificar servicios pendientes' }).click();
+      const review = page.getByRole('dialog', { name: 'Verificar servicios pendientes' });
+      await expect(review.getByText('102', { exact: true })).toBeVisible();
+      expect(writes).toHaveLength(0);
+      const reload = page.waitForResponse('**/api/admin/finanzas?currency=ARS');
+      await review.getByRole('button', { name: 'Actualizar 26 servicios' }).click();
+      await expect(review.getByText(/Servicios actualizados: 26/)).toBeVisible();
+      expect(writes).toEqual([first, ['recent']]);
+      await reload;
+      await review.getByRole('button', { name: 'Cerrar', exact: true }).click();
+    });
     await page.getByRole('button', { name: 'Recalcular tarifas históricas' }).click();
     const dialog = page.getByRole('dialog', { name: 'Recalcular comisiones y costos históricos' });
     await dialog.getByRole('button', { name: 'Generar vista previa' }).click();

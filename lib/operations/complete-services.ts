@@ -1,9 +1,9 @@
 import { FieldPath, FieldValue, Timestamp, type DocumentReference, type Firestore } from 'firebase-admin/firestore';
-import { canCompleteService, SERVICE_COMPLETION_JOB_ID, serviceCompletionDateBounds, serviceCompletionDueAt } from '@/lib/reservas/service-completion';
-import { canCancelEmailJob } from '@/lib/sales/email-jobs';
-import { snapshotOperations } from './server';
-import { EMPTY_RESERVATION_OPERATIONS, type PackageOperations } from './types';
-import { appendAuditEvent } from '@/lib/admin/audit-server';
+import { canCompleteService, SERVICE_COMPLETION_JOB_ID, serviceCompletionDateBounds, serviceCompletionDueAt } from '../reservas/service-completion.ts';
+import { canCancelEmailJob } from '../sales/email-jobs.ts';
+import type { PackageOperations } from './types';
+import type { AuditActor } from '@/lib/admin/audit';
+import { appendAuditEvent } from '../admin/audit-server.ts';
 
 type ServiceReservation = Parameters<typeof serviceCompletionDueAt>[0] & {
   packageId?: string;
@@ -11,52 +11,39 @@ type ServiceReservation = Parameters<typeof serviceCompletionDueAt>[0] & {
   emailDelivery?: { customerVoucher?: { jobId?: string | null } };
 };
 
-type Sweep = {
-  lastDate: string;
-  closedBefore: string;
-  cursor: { date: string; id: string } | null;
-  failed: boolean;
-};
-
-type Progress = {
-  activeSinceMs: number;
-  firstDate: string;
-  sweep: Sweep | null;
-};
-
-const pageSize = 60;
+type DateBounds = ReturnType<typeof serviceCompletionDateBounds>;
+type Cursor = { id: string; date?: string };
+type Progress = { cursor: Cursor | null; bounds: DateBounds | null; nextRunMs: number };
+const systemActor: AuditActor = { role: 'system', uid: SERVICE_COMPLETION_JOB_ID, email: null, ip: null, browser: null };
 
 function packageOperationsRef(db: Firestore, reservation: ServiceReservation) {
   const id = reservation.packageId || reservation.experienceId;
   return typeof id === 'string' && id && !id.includes('/') ? db.collection('packageOperations').doc(id) : null;
 }
 
-async function completeService(db: Firestore, ref: DocumentReference, activeSinceMs: number, nowMs: number) {
+async function completeService(db: Firestore, ref: DocumentReference, nowMs: number, actor: AuditActor) {
   return db.runTransaction(async (tx) => {
     const snapshot = await tx.get(ref);
     const current = snapshot.data() as ServiceReservation | undefined;
     if (!current || !canCompleteService(current)) return false;
     const packageRef = packageOperationsRef(db, current);
     const packageOps = packageRef ? (await tx.get(packageRef)).data() as PackageOperations | undefined : undefined;
-    const dueAtMs = serviceCompletionDueAt(current, packageOps, activeSinceMs);
+    const dueAtMs = serviceCompletionDueAt(current, packageOps);
     if (dueAtMs === null || dueAtMs > nowMs) return false;
 
     const jobId = current.emailDelivery?.customerVoucher?.jobId;
     const jobRef = jobId && !jobId.includes('/') ? db.collection('emailJobs').doc(jobId) : null;
     const job = jobRef ? await tx.get(jobRef) : null;
     const cancelVoucher = !!jobRef && job?.get('reservationId') === ref.id && canCancelEmailJob(job.get('status'));
-    const operations = current.operations ?? await snapshotOperations({
-      ...EMPTY_RESERVATION_OPERATIONS,
-      channel: current.createdByAdmin ? 'front' : 'web',
-    }, packageOps, { allowInactive: packageOps?.providers?.map(({ providerId }) => providerId), db, tx });
-
     const now = Timestamp.fromMillis(nowMs);
-    const note = 'Servicio realizado automáticamente';
+    const automatic = actor.role === 'system';
+    const note = automatic ? 'Servicio realizado automáticamente' : 'Servicio realizado por verificación de pendientes';
     tx.update(ref, {
       serviceExecutedAt: now,
-      ...(current.operations ? { 'operations.serviceExecuted': true } : { operations: { ...operations, serviceExecuted: true } }),
+      // serviceExecutedAt is sufficient for legacy records. Never assign today's providers or rates to them.
+      ...(current.operations ? { 'operations.serviceExecuted': true } : {}),
       updatedAt: now,
-      statusHistory: FieldValue.arrayUnion({ status: current.status, event: 'service_executed', actor: 'system', note, createdAt: now }),
+      statusHistory: FieldValue.arrayUnion({ status: current.status, event: 'service_executed', actor: automatic ? 'system' : 'admin', note, createdAt: now }),
       ...(cancelVoucher ? {
         'emailDelivery.customerVoucher.status': 'cancelled',
         'emailDelivery.customerVoucher.error': note,
@@ -66,7 +53,7 @@ async function completeService(db: Firestore, ref: DocumentReference, activeSinc
     if (cancelVoucher && jobRef) {
       tx.update(jobRef, { status: 'cancelled', lastError: note, cancelledAt: now, updatedAt: now, nextAttemptAt: null });
     }
-    appendAuditEvent(db, tx, { role: 'system', uid: SERVICE_COMPLETION_JOB_ID, email: null, ip: null, browser: null }, {
+    appendAuditEvent(db, tx, actor, {
       module: 'reservations', action: 'update', recordId: ref.id, label: String(snapshot.get('reservationCode') || ref.id),
       before: { serviceExecuted: false }, after: { serviceExecuted: true, serviceExecutedAt: now, note },
     });
@@ -74,72 +61,92 @@ async function completeService(db: Firestore, ref: DocumentReference, activeSinc
   });
 }
 
-export async function completeDueServices(db: Firestore) {
-  const nowMs = Date.now();
-  const stateRef = db.collection('systemJobs').doc(SERVICE_COMPLETION_JOB_ID);
-  const state = await db.runTransaction(async (tx) => {
-    const stored = (await tx.get(stateRef)).data() as Progress | undefined;
-    if (stored) return stored;
-    const { firstDate } = serviceCompletionDateBounds(nowMs, nowMs);
-    const initial: Progress = { activeSinceMs: nowMs, firstDate, sweep: null };
-    tx.create(stateRef, initial);
-    return initial;
-  });
-  const bounds = serviceCompletionDateBounds(state.activeSinceMs, nowMs);
-  const packages = new Map<string, Promise<PackageOperations | undefined>>();
-  let progress = state;
+export async function applyDueServices(db: Firestore, ids: string[], actor: AuditActor, nowMs = Date.now()) {
   let completed = 0;
   let failed = 0;
-  do {
-    const sweep = progress.sweep ?? { lastDate: bounds.lastDate, closedBefore: bounds.closedBefore, cursor: null, failed: false };
-    let query = db.collection('reservas').where('date', '>=', progress.firstDate).where('date', '<=', sweep.lastDate)
-      .orderBy('date').orderBy(FieldPath.documentId())
-      .select('date', 'status', 'createdByAdmin', 'statusHistory', 'serviceExecutedAt', 'operations.serviceExecuted',
-        'operations.pickupTime', 'cancelledByOperator', 'packageId', 'experienceId', 'departureTime', 'serviceStartTime',
-        'timeZone', 'timezone', 'paymentMethod');
-    if (sweep.cursor) query = query.startAfter(sweep.cursor.date, sweep.cursor.id);
-    const page = await query.limit(pageSize).get();
-    const candidates = page.docs.filter((doc) => canCompleteService(doc.data() as ServiceReservation));
-    const errorsBeforePage = failed;
-    for (let start = 0; start < candidates.length; start += 10) {
-      const results = await Promise.allSettled(candidates.slice(start, start + 10).map(async (doc) => {
-        const reservation = doc.data() as ServiceReservation;
-        const packageRef = packageOperationsRef(db, reservation);
-        if (packageRef && !packages.has(packageRef.id)) {
-          packages.set(packageRef.id, packageRef.get().then((snap) => snap.data() as PackageOperations | undefined));
-        }
-        const settings = packageRef ? await packages.get(packageRef.id) : undefined;
-        const dueAtMs = serviceCompletionDueAt(reservation, settings, state.activeSinceMs);
-        // Re-read the reservation and its package in the write transaction to catch cancellations or edits.
-        return dueAtMs !== null && dueAtMs <= nowMs && completeService(db, doc.ref, state.activeSinceMs, nowMs);
-      }));
-      for (const result of results) {
-        if (result.status === 'rejected') {
-          failed++;
-          console.error('[servicios-realizados] No se pudo actualizar una reserva', result.reason);
-        } else if (result.value) completed++;
-      }
+  for (let start = 0; start < ids.length; start += 10) {
+    const results = await Promise.allSettled(ids.slice(start, start + 10).map(id =>
+      completeService(db, db.collection('reservas').doc(id), nowMs, actor)));
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        failed++;
+        console.error('[servicios-realizados] No se pudo actualizar una reserva', result.reason);
+      } else if (result.value) completed++;
     }
+  }
+  return { completed, failed, skipped: ids.length - completed - failed };
+}
 
-    const sweepFailed = sweep.failed || failed > errorsBeforePage;
-    const last = page.docs.at(-1);
-    const next: Progress = page.size === pageSize && last
-      ? { ...progress, sweep: { ...sweep, failed: sweepFailed, cursor: { date: last.get('date'), id: last.id } } }
-      : {
-          ...progress,
-          firstDate: !sweepFailed && sweep.closedBefore > progress.firstDate ? sweep.closedBefore : progress.firstDate,
-          sweep: null,
-        };
-    // Only advance the cursor if this page is still current. A parallel run may have processed it already.
-    const advanced = await db.runTransaction(async (tx) => {
-      const stored = (await tx.get(stateRef)).data() as Progress;
-      if (stored.firstDate !== progress.firstDate || stored.sweep?.cursor?.id !== progress.sweep?.cursor?.id ||
-          stored.sweep?.cursor?.date !== progress.sweep?.cursor?.date || stored.sweep?.lastDate !== progress.sweep?.lastDate) return false;
-      tx.set(stateRef, next);
-      return true;
-    });
-    if (!advanced) break;
-    progress = next;
-  } while (progress.sweep && Date.now() - nowMs < 30_000);
-  return { completed, failed };
+// The historical/manual scan uses document IDs so even records without a date can be reported.
+export async function reviewServicePage(db: Firestore, cursor: Cursor | null, bounds: DateBounds | null, nowMs = Date.now(), size = 100) {
+  const reservations = db.collection('reservas');
+  let query = bounds
+    ? reservations.where('date', '>=', bounds.firstDate).where('date', '<=', bounds.lastDate)
+        .orderBy('date').orderBy(FieldPath.documentId())
+    : reservations.orderBy(FieldPath.documentId());
+  if (cursor) query = bounds ? query.startAfter(cursor.date, cursor.id) : query.startAfter(cursor.id);
+  const page = await query.select('date', 'status', 'createdByAdmin', 'statusHistory', 'serviceExecutedAt',
+    'operations.serviceExecuted', 'operations.pickupTime', 'pickupPointTime', 'cancelledByOperator', 'packageId',
+    'experienceId', 'departureTime', 'serviceStartTime', 'timeZone', 'timezone', 'paymentMethod').limit(size).get();
+  const pending = page.docs.map(doc => ({ id: doc.id, reservation: doc.data() as ServiceReservation }))
+    .filter(({ reservation }) => canCompleteService(reservation));
+  const refs = new Map<string, DocumentReference>();
+  for (const { reservation } of pending) {
+    const ref = packageOperationsRef(db, reservation);
+    if (ref) refs.set(ref.id, ref);
+  }
+  const snapshots = refs.size ? await db.getAll(...refs.values(), { fieldMask: ['serviceStartTime', 'serviceCompletionDelayHours'] }) : [];
+  const settings = new Map(snapshots.map(doc => [doc.id, doc.data() as PackageOperations | undefined]));
+  const ids: string[] = [];
+  let invalid = 0;
+  let upcoming = 0;
+  for (const { id, reservation } of pending) {
+    const due = serviceCompletionDueAt(reservation, settings.get(reservation.packageId || reservation.experienceId || ''));
+    if (due === null) invalid++;
+    else if (due > nowMs) upcoming++;
+    else ids.push(id);
+  }
+  const last = page.docs.at(-1);
+  const next: Cursor | null = last && page.size === size ? { id: last.id, ...(bounds && { date: last.get('date') }) } : null;
+  return { ids, scanned: page.size, upcoming, invalid, cursor: next };
+}
+
+async function sweepServices(db: Firestore, historical: boolean, nowMs: number, deadline: number) {
+  // Independent checkpoints prevent a large backlog from delaying today's departures.
+  const ref = db.collection('systemJobs').doc(`${SERVICE_COMPLETION_JOB_ID}-${historical ? 'history' : 'recent'}`);
+  const snapshot = await ref.get();
+  const state = snapshot.data() as Progress | undefined;
+  if (state && state.nextRunMs > nowMs) return { completed: 0, failed: 0, scanned: 0, hasMore: false };
+  const bounds = historical ? null : state?.bounds ?? serviceCompletionDateBounds(nowMs);
+  let cursor = state?.cursor ?? null;
+  let scanned = 0;
+  let completed = 0;
+  let failed = 0;
+  let version = snapshot.updateTime;
+  do {
+    const page = await reviewServicePage(db, cursor, bounds, nowMs, 40);
+    const result = await applyDueServices(db, page.ids, systemActor, nowMs);
+    completed += result.completed;
+    failed += result.failed;
+    scanned += page.scanned;
+    cursor = page.cursor;
+    const next: Progress = {
+      cursor, bounds: cursor ? bounds : null,
+      nextRunMs: cursor || failed ? 0 : nowMs + (historical ? 86_400_000 : 60_000),
+    };
+    // Never overwrite another worker's checkpoint. Each write rechecks eligibility in its own transaction.
+    const saved = version ? await ref.update({ ...next }, { lastUpdateTime: version }) : await ref.create(next);
+    version = saved.writeTime;
+  } while (cursor && Date.now() < deadline);
+  return { completed, failed, scanned, hasMore: !!cursor };
+}
+
+export async function completeDueServices(db: Firestore) {
+  const now = Date.now();
+  const recent = await sweepServices(db, false, now, now + 15_000);
+  const history = await sweepServices(db, true, now, now + 35_000);
+  return {
+    completed: recent.completed + history.completed, failed: recent.failed + history.failed,
+    hasMore: recent.hasMore || history.hasMore, recent, history,
+  };
 }

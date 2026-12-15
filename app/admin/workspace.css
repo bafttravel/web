@@ -393,6 +393,7 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
 .admin-finance-tabs > button, .dash-tabs > button { cursor: pointer; border: 0; padding: 0 0 14px; font-size: var(--admin-text-body); color: var(--admin-muted); white-space: nowrap; }
 .admin-finance-tabs > button[aria-current='page'], .dash-tabs > button[aria-current='page'] { box-shadow: inset 0 -2px var(--admin-primary); color: var(--admin-primary); font-weight: 500; }
 .admin-payment-tasks {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   width: min(100%, 630px);
@@ -424,6 +425,61 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
 .admin-payment-tasks > button:hover { background: var(--admin-canvas); color: var(--admin-primary); }
 .admin-payment-tasks > button[aria-current='page'] { border-color: #dce5f9; background: var(--admin-accent-soft); color: var(--admin-primary); font-weight: 600; }
 .admin-payment-tasks > button:focus-visible { outline-offset: 0; }
+.admin-payment-refresh {
+  position: absolute;
+  inset: auto 6px -6px;
+  height: 3px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: #dedff8;
+}
+.admin-payment-refresh::after {
+  content: '';
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, #6957d9, transparent);
+}
+.admin-payment-skeleton [aria-hidden] span {
+  display: block;
+  border-radius: 6px;
+  background: #e6e9f5;
+}
+.admin-payment-skeleton .admin-finance-metrics > div {
+  background: var(--admin-surface);
+  border: 1px solid var(--admin-border);
+  box-shadow: none;
+}
+.admin-payment-skeleton .admin-payment-filter-panel { border-color: var(--admin-border); }
+.admin-payment-skeleton-list {
+  background: var(--admin-surface);
+  border: 1px solid var(--admin-border);
+  border-radius: 12px;
+}
+.admin-payment-skeleton-list > div {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: center;
+  padding: 18px 20px;
+  gap: 16px;
+}
+.admin-payment-skeleton-list > div:first-child { padding-block: 10px; background: #f8f9fe; }
+.admin-payment-skeleton-list > div + div { border-top: 1px solid var(--admin-border); }
+.admin-payment-skeleton > [aria-hidden] > div { position: relative; overflow: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  .admin-payment-skeleton > [aria-hidden] > div::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(105deg, transparent 30%, #ffffffb8 50%, transparent 70%);
+    animation: payment-sweep 1.65s ease-in-out infinite;
+  }
+  .admin-payment-refresh::after { animation: payment-sweep 1.3s linear infinite; }
+}
+@keyframes payment-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
 .admin-payment-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .admin-payment-tools > span { color: var(--admin-caption); font-size: var(--admin-text-caption); }
 .admin-payment-tools > button { min-height: 36px; padding: 7px 10px; border-radius: 7px; color: var(--admin-muted); font-size: var(--admin-text-body); cursor: pointer; }
@@ -841,6 +897,9 @@ body[data-admin-ui='true'] .admin-finance-dialog form select { width: 100%; min-
 }
 @media (max-width: 600px) {
   .admin-payment-tasks > button { flex-direction: column; gap: 4px; min-height: 58px; padding: 8px 4px; }
+  .admin-payment-skeleton .admin-payment-balances > div:last-child { grid-column: 1 / -1; }
+  .admin-payment-skeleton-list > div { grid-template-columns: 1fr 1fr 40px; padding-inline: 14px; }
+  .admin-payment-skeleton .admin-payment-skeleton-list span:not(:first-child, :nth-child(4), :last-child) { display: none; }
   .admin-payment-filter-panel { padding: 14px; }
   .admin-payment-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .admin-finance-metrics.admin-payment-balances { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
@@ -856,7 +915,7 @@ body[data-admin-ui='true'] .admin-finance-dialog form select { width: 100%; min-
 }
 @media (min-width: 360px) and (max-width: 600px) {
   .admin-payment-filters-accounts { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .admin-payment-filters-accounts > label { grid-column: span 3; }
+  .admin-payment-filters-accounts > * { grid-column: span 3; }
   .admin-payment-filters-accounts > .admin-payment-filter-state { grid-column: span 4; }
   .admin-payment-filters-accounts > .admin-payment-filter-currency { grid-column: span 2; }
 }

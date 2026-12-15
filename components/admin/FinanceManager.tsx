@@ -24,11 +24,13 @@ import AdminDatePicker from './AdminDatePicker';
 import AdminFilePicker from './AdminFilePicker';
 import AdminCatalogSelect from './AdminCatalogSelect';
 import FinanceDetailDialog, { type FinanceDetailLoader } from './FinanceDetailDialog';
+import FinanceSkeleton from './FinanceSkeleton';
 import HotelAccountsList from './HotelAccountsList';
 import HotelSettlementDialog from './HotelSettlementDialog';
 import ProviderPaymentsList from './ProviderPaymentsList';
 import BaftravelLiquidationsTable from './BaftravelLiquidationsTable';
 import HistoricalRatesDialog from './HistoricalRatesDialog';
+import ServiceReviewDialog from './ServiceReviewDialog';
 import type { HotelAccountSection } from './HotelAccountDetail';
 import { RECEIPT_ACCEPT, RECEIPT_MAX_SIZE } from '@/lib/admin/files';
 
@@ -56,7 +58,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   const [currency, setCurrency] = useState('ARS');
   const [data, setData] = useState<FinanceData | null>(null);
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<PaymentView>(() => parsePaymentView(initialView));
   const [query, setQuery] = useState('');
@@ -68,6 +70,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   const [departureFrom, setDepartureFrom] = useState(''); const [departureTo, setDepartureTo] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [showRateReview, setShowRateReview] = useState(false);
+  const [showServiceReview, setShowServiceReview] = useState(false);
   const [hotelSettlement, setHotelSettlement] = useState<{ kind: HotelMoneyMovement; hotelId: string; reservationId?: string } | null>(null);
   const [entry, setEntry] = useState(() => newEntry('provider_payment'));
   const [receiptFile, setReceiptFile] = useState<File | undefined>();
@@ -285,6 +288,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
       {!preview && <Button type="button" variant="outline" onClick={() => setShowRateReview(true)}>Recalcular tarifas históricas</Button>}
     </header>
     {showRateReview && <HistoricalRatesDialog onClose={() => setShowRateReview(false)} onApplied={() => void load()} />}
+    {showServiceReview && <ServiceReviewDialog onClose={() => setShowServiceReview(false)} onApplied={() => void load()} />}
     <nav className="admin-payment-tasks" aria-label="Secciones de pagos">
       {paymentSections.map(({ id, label }) => {
         const Icon = paymentSectionIcons[id];
@@ -293,10 +297,13 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
           <span>{label}</span>
         </button>;
       })}
+      {loading && data && <span className="admin-payment-refresh" role="status">
+        <span className="sr-only">Actualizando pagos</span>
+      </span>}
     </nav>
     {error && <div role="alert"><p className="text-red-700">{error}</p><Button variant="outline" onClick={() => void load()}>Reintentar</Button></div>}
-    {loading && <p role="status">Consultando pagos…</p>}
-    {data && <>
+    {!data && !error && <FinanceSkeleton view={view} />}
+    {data && <div className="space-y-6 motion-safe:animate-in motion-safe:fade-in motion-safe:duration-200">
       {currencyWarning(data.currencyIssues) && <p role="alert" className="dash-data-quality">{currencyWarning(data.currencyIssues)}</p>}
         {view === 'liquidaciones' ? <div className="admin-finance-metrics admin-baftravel-metrics">
            <div className="admin-liquidation-excursions">
@@ -334,7 +341,12 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
             </div>)}
           </section>}
        {isHotelAccounts && hotelTotals.review > 0 && <p className="dash-data-quality">Los totales de la lista incluyen solo importes calculados. Hay {hotelTotals.review === 1 ? '1 cuenta por revisar' : `${hotelTotals.review} cuentas por revisar`}.</p>}
-        <header className="admin-payment-heading"><div><h2>{section?.label}</h2>{section && <p>{section.description}</p>}</div></header>
+        <header className="admin-payment-heading">
+          <div><h2>{section?.label}</h2>{section && <p>{section.description}</p>}</div>
+          {isProvider && !preview && <Button type="button" variant="outline" disabled={busy || loading} onClick={() => setShowServiceReview(true)}>
+            <Clock size={17} /> Verificar servicios pendientes
+          </Button>}
+        </header>
         <section className="admin-payment-filter-panel" aria-labelledby="payment-filters-heading">
           <header className="admin-payment-filter-header">
             <div>
@@ -408,7 +420,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
            rows={visibleProviderRows} currency={currency} money={money} busy={busy || loading} preview={preview}
            view={openProviderDetail} pay={startProviderPayment} refresh={load}
            emptyMessage={search ? searchEmpty : 'No hay reservas que coincidan con estos filtros.'} />}
-    </>}
+    </div>}
         <Dialog open={showForm} onOpenChange={(open) => { if (!busy) setShowForm(open); }}><DialogContent className="admin-finance-dialog"><DialogHeader><DialogTitle>{paymentEntryLabels[entry.kind]}</DialogTitle><DialogDescription>Completá los datos del movimiento.</DialogDescription></DialogHeader>
       <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); void save(); }}><div className="grid gap-4 md:grid-cols-2">
          <p className="admin-payment-concept md:col-span-2">Concepto: <strong>{paymentEntryLabels[entry.kind]}</strong></p>

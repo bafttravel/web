@@ -116,7 +116,7 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
             onChange={(event) => onChange({ ...value, serviceCompletionDelayHours: event.currentTarget.valueAsNumber })} />
         </label>
       </div>}
-      <p className="admin-operation-description">La hora de inicio puede ser distinta del horario de retiro.</p>
+      <p className="admin-operation-description">El retiro no cuenta como inicio. Sin hora de inicio ni de salida, el servicio se marca 24 horas después de las 00:00 del día de la excursión.</p>
     </section>
   </section>;
 }

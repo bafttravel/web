@@ -199,6 +199,24 @@ test('hotel accounts keep equal opposite debts open and export the same balances
   assert.equal(workbook.worksheets[2].getCell('E4').value, 'Sin moneda válida');
 });
 
+test('marcar un servicio histórico habilita el mismo saldo en proveedores y liquidaciones sin generar pagos', () => {
+  const d = data();
+  d.counterparties = [...commercialCatalog().parties.values()];
+  const reservation = d.reservations[0];
+  const finance = () => reservationFinancials(reservation, d.payments, d.ledger);
+  const provider = () => buildProviderPaymentRows(buildFinancialDashboard(d, 'ARS').obligations,
+    d.ledger, d.reservations, d.counterparties, 'ARS')[0];
+  const liquidation = () => buildBaftravelLiquidation(d, 'ARS').reservations[0].providers[0];
+  assert.equal(provider().status, 'waiting');
+  assert.equal(liquidation().status, 'waiting');
+  assert.throws(() => providerPaymentLimit(reservation, finance(), [], 's1', 'ARS'), /servicio/);
+  reservation.serviceExecutedAt = new Date('2026-11-06T03:00:00Z');
+  assert.equal(provider().status, 'ready');
+  assert.equal(liquidation().status, 'payable');
+  assert.equal(providerPaymentLimit(reservation, finance(), [], 's1', 'ARS'), 20000);
+  assert.equal(provider().paid, 0);
+});
+
 test('provider payment rows, totals, and Excel share the open balance, excluding reversals and other currencies', async () => {
   const d = data();
   const ready = d.reservations[0];

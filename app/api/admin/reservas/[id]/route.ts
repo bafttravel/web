@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { guardAdmin } from '@/lib/vendor-admin';
 import { archiveReservation, ReservationArchiveConflict } from '@/lib/admin/reservation-deletion';
 import { auditActor } from '@/lib/admin/audit-server';
-import { canCompleteService, SERVICE_COMPLETION_JOB_ID, serviceCompletionDueAt } from '@/lib/reservas/service-completion';
+import { canCompleteService, serviceCompletionDueAt } from '@/lib/reservas/service-completion';
 import { shortReservationStatusUrl } from '@/lib/reservas/status-link';
 import { legacyBaseUnitAmountAt, reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
@@ -38,18 +38,15 @@ export async function GET(request: Request, { params }: RouteContext) {
         return null;
       })
       : null;
-    const [payments, settings, activation, statusLink, legacyBaseUnitAmount] = await Promise.all([
+    const [payments, settings, statusLink, legacyBaseUnitAmount] = await Promise.all([
       includePayments ? reservationPaymentsAt(snapshot) : null,
       checkSchedule && typeof packageId === 'string' && packageId && !packageId.includes('/')
         ? guard.db.collection('packageOperations').doc(packageId).get() : null,
-      checkSchedule ? guard.db.collection('systemJobs').doc(SERVICE_COMPLETION_JOB_ID).get() : null,
       shareLink,
       includePayments ? legacyBaseUnitAmountAt(snapshot) : null,
     ]);
-    const firstScheduledDate = activation?.get('firstDate');
-    const insideSchedule = typeof firstScheduledDate !== 'string' || String(service.date ?? '') >= firstScheduledDate;
-    const serviceDueAt = checkSchedule && insideSchedule
-      ? serviceCompletionDueAt(service, settings?.data() as PackageOperations | undefined, activation?.get('activeSinceMs') ?? Date.now())
+    const serviceDueAt = checkSchedule
+      ? serviceCompletionDueAt(service, settings?.data() as PackageOperations | undefined)
       : null;
     return NextResponse.json(
       { reservation: serializeFirestoreData({ ...reservation, id: snapshot.id, ...(legacyBaseUnitAmount !== null && { legacyBaseUnitAmount }) }),
