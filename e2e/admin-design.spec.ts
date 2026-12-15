@@ -1783,7 +1783,8 @@ test('excursion create header submits the form and keeps mobile navigation synch
   await addons.click();
   await expect(page).toHaveURL(/#adicionales-section$/);
   await expect(addons).toHaveAttribute('aria-current', 'location');
-  await expect.poll(() => nav.evaluate((element) => Math.round(element.getBoundingClientRect().top))).toBe(60);
+  const topbarBottom = await page.locator('.admin-topbar').evaluate(element => element.getBoundingClientRect().bottom);
+  await expect.poll(() => nav.evaluate((element) => element.getBoundingClientRect().top)).toBe(topbarBottom);
   await page.locator('#imagenes-section').evaluate((element) => element.scrollIntoView({ behavior: 'instant', block: 'start' }));
   await expect(nav.getByRole('link', { name: 'Imágenes', exact: true })).toHaveAttribute('aria-current', 'location');
   expect(await nav.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);

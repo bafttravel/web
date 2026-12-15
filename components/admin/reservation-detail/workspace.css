@@ -7,22 +7,7 @@
   --admin-caption: #536179;
   background: linear-gradient(#f7f9fc,#ecf2fa);
 }
-@media(min-width: 1440px) {
-  .admin-workspace[data-collapsed=false]:has(.rd) { --sidebar-width:266px }
-}
-.admin-workspace:has(.rd) .admin-sidebar { box-shadow:1px 0 8px #19326008 }
 .admin-workspace:has(.rd) .admin-content { padding:15px 18px 28px; max-width:none; min-height:calc(100dvh - 62px) }
-.admin-workspace:has(.rd) .admin-topbar { height:62px; min-height:62px; background:#edf2fa; padding-inline:22px }
-.admin-workspace:has(.rd) .admin-nav-item { font-size:15px; color:#17213c; border-radius:10px }
-.admin-workspace:has(.rd) .admin-nav-item[aria-current] { color:#2b23b5; background:#eaeaff; font-weight:600 }
-.admin-workspace:has(.rd) .admin-account { background:#f9fbff; padding:10px; border-radius:12px; border:1px solid #e6ebf3 }
-.admin-workspace:has(.rd) .admin-avatar { color:#4027c8; border-radius:50%; width:40px; height:40px }
-@media(min-width:1024px) {
-  .admin-workspace[data-collapsed=false]:has(.rd) .admin-nav-entry { position:relative }
-  .admin-workspace[data-collapsed=false]:has(.rd) .admin-nav-item { padding-right:32px }
-  .admin-workspace[data-collapsed=false]:has(.rd) .admin-section-tab { position:absolute; right:2px; opacity:0 }
-  .admin-workspace[data-collapsed=false]:has(.rd) .admin-nav-entry:is(:hover,:focus-within) .admin-section-tab { opacity:1 }
-}
 .rd,.rd-drawer { --rd-accent:#5038f6; --line:#e4e9f2; --soft:#f1f4fa; color:#101a36; font-size:15px; line-height:1.4; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
 .rd *, .rd-drawer * { min-width:0 }
 .rd svg,.rd-drawer svg { flex-shrink:0; stroke-width:1.7 }
@@ -200,7 +185,6 @@
 }
 @media(max-width:680px) {
   .admin-workspace:has(.rd) .admin-content { padding:10px }
-  .admin-workspace:has(.rd) .admin-topbar { padding-inline:8px }
   .rd-hero { padding:14px; background-position:60% center }
   .rd-hero > a { font-size:13px; gap:3px; max-width:42% }
   .rd-hero .rd-actions { right:10px; top:10px }

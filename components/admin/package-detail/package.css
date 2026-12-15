@@ -1,8 +1,5 @@
 .admin-workspace:has(.pk-banner) { --admin-canvas:#edf0fa; background:#edf0fa }
 .admin-workspace:has(.pk-banner) .admin-content { padding:15px 18px 32px; max-width:none; background:#edf0fa }
-.admin-workspace:has(.pk-banner) .admin-topbar { background:#edf0fa; height:62px; min-height:62px }
-.admin-workspace:has(.pk-banner) .admin-nav-item[aria-current] { color:#3526c2; background:#ebeaff }
-@media(min-width:1440px){.admin-workspace[data-collapsed=false]:has(.pk-banner){--sidebar-width:266px}}
 .pk { --purple:#5238ed; --line:#e2e6f1; --muted:#50617c; --paper:#fbfcff; --soft:#f0f3f9; color:#101832; line-height:1.42; font-size:15px; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
 .pk :where(div,section,fieldset,label) { min-width:0 }
 .pk :where(button,summary,a) { cursor:pointer; transition:background-color .18s,color .18s,opacity .18s }

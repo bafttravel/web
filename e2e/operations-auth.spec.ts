@@ -161,7 +161,10 @@ test('la cuenta superadministradora entra a Administración después de verifica
   expect((await refreshedToken).ok()).toBe(true);
   await expect(page).toHaveURL(/\/admin$/, { timeout: 15_000 });
   await expect(page.getByRole('heading', { name: 'Dashboard', exact: true })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Ir al portal de vendedores' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Menú de cuenta y accesos' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Nueva reserva' })).toHaveAttribute('href', '/admin/ventas/nueva');
+  await expect(page.getByRole('menuitem', { name: 'Portal de vendedores' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
 
   await test.step('Pagos muestra el impacto histórico antes de aplicar una corrección', async () => {
     const batch = { ids: ['r1'], revision: 'a'.repeat(64) };
@@ -261,7 +264,7 @@ test('la cuenta superadministradora entra a Administración después de verifica
 });
 
 for (const admin of [false, true]) {
-test(admin ? 'la cuenta con ambos roles entra a Administración y cambia de portal en un clic' : 'la cuenta vendedora entra directo a su portal', async ({ page }) => {
+test(admin ? 'la cuenta con ambos roles entra a Administración y cambia de portal desde su cuenta' : 'la cuenta vendedora entra directo a su portal', async ({ page }) => {
   const email = 'vendedor@example.test';
   const password = 'Clave-de-prueba-123!';
   const uid = 'vendedor-de-prueba';
@@ -317,7 +320,10 @@ test(admin ? 'la cuenta con ambos roles entra a Administración y cambia de port
     releaseAccess();
   }
 
-  const vendorPortal = page.getByRole('link', { name: 'Ir al portal de vendedores' });
+  const openVendorPortal = async () => {
+    await page.getByRole('button', { name: 'Menú de cuenta y accesos' }).click();
+    await page.getByRole('menuitem', { name: 'Portal de vendedores' }).click();
+  };
   if (auditRequest) {
     try {
       expect((await auditRequest).postDataJSON()).toEqual({ action: 'login' });
@@ -326,7 +332,7 @@ test(admin ? 'la cuenta con ambos roles entra a Administración y cambia de port
     } finally {
       releaseAudit();
     }
-    await vendorPortal.click();
+    await openVendorPortal();
   }
   await expect(page).toHaveURL(/\/vendedor$/, { timeout: 15_000 });
   await expect(page.getByRole('heading', { name: 'Hola, Vendedor' })).toBeVisible();
@@ -364,7 +370,7 @@ test(admin ? 'la cuenta con ambos roles entra a Administración y cambia de port
     await expect(page.getByRole('row').filter({ hasText: seller.email })).toContainText('Administrador absoluto · Vendedor');
 
     mustChangePassword = true;
-    await vendorPortal.click();
+    await openVendorPortal();
     await expect(page).toHaveURL(/\/vendedor$/);
     await expect(page.getByRole('heading', { name: 'Actualizá tu contraseña' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Hola, Vendedor' })).toHaveCount(0);
@@ -433,7 +439,8 @@ for (const remember of [false, true]) {
     await expect(sidebar).toHaveAttribute('data-prueba-persistencia', 'presente');
     expect(accessReads).toBe(1);
 
-    await page.goto('/admin/excursiones/nuevo');
+    // Open the form directly so the legacy redirect cannot reload the draft during the popup check.
+    await page.goto('/admin/paquetes/nuevo');
     const draft = page.locator('#titulo');
     await draft.fill('Excursión en edición');
     let releaseAccess: () => void = () => {};
