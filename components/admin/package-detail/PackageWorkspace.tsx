@@ -132,7 +132,7 @@ export default function PackageWorkspace({
   const [sub, setSub] = useState(0);
   const [selection, select] = useState('');
   const [reading, setReading] = useState(false);
-  const departures = useDepartureDraft();
+  const departures = useDepartureDraft(form.salidas);
   const nav = useRef<HTMLElement>(null);
   const banner = useRef<HTMLElement>(null);
   const [compact, setCompact] = useState(false);
@@ -152,7 +152,7 @@ export default function PackageWorkspace({
     .join(' · ');
   const price = '$' + Number(v.precio ?? 0).toLocaleString('es-AR');
   const pending = editing && dirty;
-  const editingDeparture = editing && !!departures.editingId;
+  const editingDeparture = editing && !!departures.list.panel;
   useEffect(() => {
     const current = nav.current;
     const el = current?.children[tab] as HTMLElement | undefined;
@@ -211,6 +211,7 @@ export default function PackageWorkspace({
             onClick={() => {
               if ((pending || orderPending || editingDeparture) && !confirm('¿Descartar los cambios del paquete?')) return;
               form.onDiscard?.();
+              departures.list.reset();
               setEditing(false);
               select('');
             }}
@@ -440,7 +441,7 @@ export default function PackageWorkspace({
             salidas={form.salidas}
             onSalidasChange={form.onSalidasChange}
             readOnly={!editing}
-            currency={v.moneda}
+            currency={v.moneda || 'ARS'}
           />
         )}
         {tab === 3 && (

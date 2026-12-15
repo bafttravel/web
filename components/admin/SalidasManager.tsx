@@ -1,6 +1,7 @@
 'use client';
 import AdminDatePicker from './AdminDatePicker';
-import { adminDateLabel } from '@/lib/admin/dates';
+import { adminDateLabel, argentinaDateKey } from '@/lib/admin/dates';
+import { DepartureList, useDepartureList } from './package-detail/DepartureList';
 
 import { useMemo, useState } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight, Pencil, Plus, Trash2, X } from 'lucide-react';
@@ -57,10 +58,12 @@ function makeSalida(draft: Draft, fecha: string, id?: string): Salida {
 }
 
 const PAGE_SIZE_OPTIONS = [10, 25, 50] as const;
-export function useDepartureDraft(){
+export function useDepartureDraft(initial: Salida[] = []){
+  const list = useDepartureList(initial);
   const [month, setMonth] = useState(() => {
-    const date = new Date();
-    return new Date(date.getFullYear(), date.getMonth(), 1);
+    const today = argentinaDateKey();
+    const next = initial.map(s => s.fecha).filter(date => date >= today).sort()[0];
+    return parseIso((next || today).slice(0,7));
   });
   const [rangeStart, setRangeStart] = useState('');
   const [rangeEnd, setRangeEnd] = useState('');
@@ -68,7 +71,7 @@ export function useDepartureDraft(){
   const [editingId, setEditingId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(PAGE_SIZE_OPTIONS[0]);
-  return {month,setMonth,rangeStart,setRangeStart,rangeEnd,setRangeEnd,draft,setDraft,editingId,setEditingId,page,setPage,pageSize,setPageSize};
+  return {list,month,setMonth,rangeStart,setRangeStart,rangeEnd,setRangeEnd,draft,setDraft,editingId,setEditingId,page,setPage,pageSize,setPageSize};
 }
 export default function SalidasManager(props:Props){
   const state=useDepartureDraft();
@@ -76,9 +79,18 @@ export default function SalidasManager(props:Props){
 }
 export function DeparturePanel({salidas,onSalidasChange,readOnly,currency,state}:Props&{state:ReturnType<typeof useDepartureDraft>}){
   const {month,setMonth,rangeStart,setRangeStart,rangeEnd,setRangeEnd,draft,setDraft,editingId,setEditingId,page,setPage,pageSize,setPageSize}=state;
-  const today = toIso(new Date());
+  const today = argentinaDateKey();
+  const {list} = state;
+  const change = (next: Salida[]) => {
+    list.setHistory(previous => [...previous, salidas]);
+    onSalidasChange(next);
+  };
 
   const datesByIso = useMemo(() => new Set(salidas.map((salida) => salida.fecha)), [salidas]);
+  const marked = useMemo(() => {
+    const selection = new Set(list.selected);
+    return new Set(salidas.filter(row => selection.has(row.id)).map(row => row.fecha));
+  }, [salidas, list.selected]);
   const sortedSalidas = useMemo(() => [...salidas].sort((a, b) => a.fecha.localeCompare(b.fecha)), [salidas]);
   const totalPages = Math.max(1, Math.ceil(sortedSalidas.length / pageSize));
   const currentPage = Math.min(page, totalPages);
@@ -141,7 +153,11 @@ export function DeparturePanel({salidas,onSalidasChange,readOnly,currency,state}
       toast.info('Todas las fechas del rango ya están cargadas o quedaron atrás.');
       return;
     }
-    onSalidasChange(next);
+    if (currency) {
+      change(next);
+      list.showRange(rangeStart, rangeEnd || rangeStart);
+      setMonth(parseIso(rangeStart.slice(0,7)));
+    } else onSalidasChange(next);
     setPage(1);
     setRangeStart('');
     setRangeEnd('');
@@ -210,10 +226,19 @@ export function DeparturePanel({salidas,onSalidasChange,readOnly,currency,state}
                 const selected = iso === rangeStart || iso === rangeEnd;
                 const inRange = Boolean(rangeStart && rangeEnd && iso >= rangeStart && iso <= rangeEnd);
                 const loaded = datesByIso.has(iso);
-                return <button key={iso} type="button" disabled={past} onClick={() => selectDate(iso)} className={`relative aspect-square rounded-md text-sm transition-colors ${past ? 'cursor-not-allowed text-gray-300' : 'text-gray-700 hover:bg-gray-100'} ${inRange ? 'bg-gray-100' : ''} ${selected ? 'bg-gray-900 text-white hover:bg-gray-800' : ''}`}>{date.getDate()}{loaded ? <span className={`absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full ${selected ? 'bg-white' : 'bg-[#0f766e]'}`} /> : null}</button>;
+                return <button key={iso} type="button" disabled={past} data-marked={marked.has(iso)}
+                  title={marked.has(iso) ? 'Seleccionada en Salidas configuradas' : undefined}
+                  onClick={() => selectDate(iso)} className={`relative aspect-square rounded-md text-sm transition-colors ${past ? 'cursor-not-allowed text-gray-300' : 'text-gray-700 hover:bg-gray-100'} ${inRange ? 'bg-gray-100' : ''} ${selected ? 'bg-gray-900 text-white hover:bg-gray-800' : ''}`}>{date.getDate()}{loaded ? <span className={`absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full ${selected ? 'bg-white' : 'bg-[#0f766e]'}`} /> : null}</button>;
               })}
             </div>
-            <div className="mt-4 flex gap-4 text-xs text-gray-500"><span><i className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-[#0f766e]" />Ya cargada</span><span><i className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-gray-300" />No disponible</span></div>
+            <div className="mt-4 flex flex-wrap items-center gap-4 text-xs text-gray-500"><span><i className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-[#0f766e]" />Ya cargada</span><span><i className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-gray-300" />No disponible</span>
+              {marked.size>0 && <span className="text-indigo-700">▣ Seleccionada en la lista</span>}
+              {currency && <button type="button" className="text-indigo-700 font-medium" onClick={()=>{
+                if (rangeStart) list.showRange(rangeStart, rangeEnd || rangeStart);
+                else list.showMonth(toIso(month).slice(0,7));
+                document.getElementById('configured-departures')?.scrollIntoView({block:'start'});
+              }}>{rangeStart ? 'Ver salidas del rango' : 'Ver salidas del mes'} ↓</button>}
+            </div>
           </div>
 
           <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
@@ -236,6 +261,12 @@ export function DeparturePanel({salidas,onSalidasChange,readOnly,currency,state}
         </div>
       )}
 
+      {currency ? <DepartureList rows={salidas} today={today} readOnly={!!readOnly} state={list}
+        change={change} undo={()=>{
+          const last = list.history.at(-1);
+          if (last) onSalidasChange(last);
+          list.setHistory(list.history.slice(0,-1));
+        }} moveCalendar={value=>setMonth(parseIso(value.slice(0,7)))} /> :
       <div className="border-t border-gray-200 pt-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -316,9 +347,7 @@ export function DeparturePanel({salidas,onSalidasChange,readOnly,currency,state}
             ) : null}
           </>
         )}
-      </div>
-      {currency&&<section className="pk-box"><header><div><h2>Configuración de salidas</h2><p>Control de fechas y precios.</p></div></header>
-        <div className="pk-metrics"><div><b>{salidas.length}</b><small>Fechas cargadas</small></div><div><b>{currency}</b><small>Moneda base</small></div></div></section>}
+      </div>}
     </div>
   );
 }

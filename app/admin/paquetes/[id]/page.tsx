@@ -103,6 +103,14 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
           );
           if (controller.signal.aborted) return;
           const data = syncPackageCategoryData(docSnap.data() as Paquete, catData);
+          // Las salidas importadas pueden carecer de un identificador único.
+          const seen = new Set<string>();
+          data.salidas = data.salidas?.map((row) => {
+            const id = row.id?.trim() || '';
+            const unique = id && !seen.has(id) ? id : `salida-${crypto.randomUUID()}`;
+            seen.add(unique);
+            return unique === row.id ? row : { ...row, id: unique };
+          });
           setCurrentPackage(data);
           setWasDestacado(data.destacado); // Guardar estado original
           setValue('titulo', data.titulo);
