@@ -1152,7 +1152,8 @@ test('liquidation cards and state filter stay in sync and clear alongside search
   await expect(reset).toHaveCount(0);
 });
 
-test('liquidation shows the hotel, providers and seller with correct amounts and recorded payments', async ({ page }) => {
+test('liquidation shows the hotel, providers and seller with correct amounts and recorded payments', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1050 });
   await page.goto('/e2e/admin-design?screen=finance');
   await page.getByRole('button', { name: 'Liquidaciones', exact: true }).click();
   const search = page.getByRole('searchbox', { name: 'Buscar en la lista' });
@@ -1173,14 +1174,23 @@ test('liquidation shows the hotel, providers and seller with correct amounts and
   const vendor = page.getByRole('region', { name: 'Vendedor de la reserva' });
   const provider = page.getByRole('region', { name: 'Proveedores de la reserva' });
   await expect(hotel).toContainText('Transferencia · 12%');
+  await expect(hotel.locator('.liquidation-amount')).toHaveText([/Por pagar al hotel: \$\s*16\.560/, /Por cobrar al hotel: \$\s*0$/]);
+  await expect(hotel).not.toContainText(/Compensado|a favor|Retenido|Entregado/);
   await expect(provider).toContainText('16.000 ARS por pasajero');
   await expect(provider).toContainText('Pago parcial');
+  await expect(provider.locator('article').first().locator('.liquidation-amount')).toHaveText([/Por pagar: \$\s*31\.000/, /Pagado: \$\s*1\.000/]);
   await expect(vendor).toContainText('5%');
-  await expect(vendor).toContainText('Fecha de pago:');
-  await expect(vendor.getByText('Por pagar', { exact: true }).locator('..')).toContainText('$ 0');
+  await expect(vendor.locator('.liquidation-amount')).toHaveText([/Pagado: \$\s*6\.900/]);
+  await expect(vendor.locator('.liquidation-amount')).toHaveAttribute('title', /· \d{2}\/\d{2}\/\d{4}/);
+  await page.getByRole('table').screenshot({ path: testInfo.outputPath('desglose.png') });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.locator('.liquidation-breakdown').screenshot({ path: testInfo.outputPath('desglose_movil.png') });
   await page.getByRole('button', { name: 'Ocultar desglose de la reserva DEMO-1001' }).click();
+  await search.fill('DEMO-1000');
+  await page.getByRole('button', { name: 'Ver desglose de la reserva DEMO-1000' }).click();
+  await expect(hotel.locator('.liquidation-status')).toHaveText('Por cobrar');
+  await expect(hotel.locator('[data-tone="receivable"]')).toContainText(/\$\s*43\.000/);
 
   await search.fill('DEMO-1031 costo de proveedor cargado');
   await expect(rows).toHaveCount(1);

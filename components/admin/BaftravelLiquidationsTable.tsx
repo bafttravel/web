@@ -13,15 +13,18 @@ import { providerRuleLabel } from '@/lib/operations/reservation-provider';
 const headings = ['Fecha de excursión', 'Reserva / pasajeros', 'Excursión / canal', 'Proveedores', 'Hotel', 'Vendedor', 'Venta neta', 'Resultado BAFT', 'Acciones'];
 const amountLabel = (value: number | null, money: (amount: number) => string) => value === null ? 'Por revisar' : money(value);
 type PaymentStatus = keyof typeof liquidationPaymentLabels;
-const statusIcons = { payable: ArrowUpRight, partial: CircleHalf, settled: CheckCircle, review: WarningCircle, waiting: Hourglass, service: Clock };
+const statusIcons = { payable: ArrowUpRight, receivable: ArrowDownLeft, partial: CircleHalf, settled: CheckCircle, review: WarningCircle, waiting: Hourglass, service: Clock };
+type Hotel = NonNullable<LiquidationReservation['hotel']>;
+type Seller = NonNullable<LiquidationReservation['vendor']>;
+type Provider = LiquidationReservation['providers'][number];
 
-function Status({ status, party }: { status: PaymentStatus; party: 'provider' | 'hotel' | 'vendor' }) {
+function Status({ status, party }: { status: PaymentStatus | 'receivable'; party?: 'provider' | 'hotel' | 'vendor' }) {
   const tone = status === 'waiting' && party === 'provider' ? 'service' : status;
   const Icon = statusIcons[tone];
   const waitingLabels = { provider: 'Servicio sin realizar', vendor: 'Pendiente de devengar', hotel: liquidationPaymentLabels.waiting };
   return <span className="liquidation-status" data-status={tone}>
     <Icon size={14} weight="bold" aria-hidden="true" />
-    {status === 'waiting' ? waitingLabels[party] : liquidationPaymentLabels[status]}
+    {status === 'receivable' ? 'Por cobrar' : status === 'waiting' && party ? waitingLabels[party] : liquidationPaymentLabels[status]}
   </span>;
 }
 
@@ -59,18 +62,39 @@ export function LiquidationTotals({ rows, money, state, onStateChange }: {
   </section>;
 }
 
-function HotelAmount({ direction, value }: { direction: 'payable' | 'receivable'; value: string }) {
-  const label = direction === 'payable' ? 'Por pagar al hotel' : 'Por cobrar al hotel';
-  const Icon = direction === 'payable' ? ArrowUpRight : ArrowDownLeft;
-  return <span className="liquidation-hotel-amount" data-tone={direction} title={`${label}: ${value}`}>
+type Money = (amount: number) => string;
+
+function Amount({ tone, label, value, date }: { tone: keyof typeof statusIcons; label: string; value: string; date?: string | null }) {
+  const Icon = statusIcons[tone];
+  const description = `${label}: ${value}${date ? ` · ${adminDateLabel(date)}` : ''}`;
+  return <span className="liquidation-amount" data-tone={tone} title={description}>
     <Icon size={15} weight="bold" aria-hidden="true" /><span className="sr-only">{label}: </span>{value}
   </span>;
 }
 
-function Values({ rows, money }: { rows: [string, number | null][]; money: (amount: number) => string }) {
-  return <dl className="liquidation-detail-values">
-    {rows.map(([label, amount]) => <div key={label}><dt>{label}</dt><dd>{amountLabel(amount, money)}</dd></div>)}
-  </dl>;
+function HotelBalances({ hotel, money }: { hotel: Hotel; money: Money }) {
+  return <>
+    <Amount tone={hotel.payable === null ? 'review' : 'payable'} label="Por pagar al hotel" value={amountLabel(hotel.payable, money)} />
+    <Amount tone={hotel.receivable === null ? 'review' : 'receivable'} label="Por cobrar al hotel" value={amountLabel(hotel.receivable, money)} />
+  </>;
+}
+
+function hotelBalanceStatus(hotel: Hotel) {
+  if (hotel.receivable === null) return 'review';
+  if (hotel.status === 'settled' && hotel.receivable > 0) return 'receivable';
+  return hotel.status;
+}
+
+function PartyAmounts({ item, money }: { item: Provider | Seller; money: Money }) {
+  const { status, paid, payable, paymentDate, amount } = item;
+  const showPaid = paid !== null && paid > 0;
+  const tone = status === 'waiting' && 'rule' in item ? 'service' : status === 'partial' ? 'payable' : status;
+  return <>
+    {status === 'review' && amount !== null && amount !== paid && <Amount tone="review" label="Importe por revisar" value={money(amount)} />}
+    {status !== 'review' && payable !== null && (payable > 0 || !showPaid) &&
+      <Amount tone={tone} label={status === 'waiting' ? 'Aún no habilitado' : status === 'settled' ? 'Saldo' : 'Por pagar'} value={money(payable)} />}
+    {showPaid && <Amount tone="settled" label="Pagado" value={money(paid)} date={paymentDate} />}
+  </>;
 }
 
 function ReservationSettlement({ row, money }: { row: LiquidationReservation; money: (amount: number) => string }) {
@@ -79,51 +103,38 @@ function ReservationSettlement({ row, money }: { row: LiquidationReservation; mo
 
   return <div className="liquidation-breakdown">
     <section aria-label="Proveedores de la reserva">
-      <h3><Handshake size={18} aria-hidden="true" /> Proveedores</h3>
+      <h3><Handshake size={18} aria-hidden="true" /> {providers.length === 1 ? 'Proveedor' : 'Proveedores'}</h3>
       {providers.length ? providers.map((provider) => <article key={provider.id}>
         <div className="liquidation-detail-party"><h4>{provider.name}</h4><Status status={provider.status} party="provider" /></div>
         <p>{providerRuleLabel(provider.rule)}</p>
-        <Values money={money} rows={[[ 'Costo acordado', provider.amount ], [ 'Pagado', provider.paid ], [ 'Por pagar', provider.payable ]]} />
-        {!!provider.paymentExcess && <p>Pago excedente por revisar: {money(provider.paymentExcess)}.</p>}
-        {provider.paymentDate && <p>Último pago: {adminDateLabel(provider.paymentDate)}</p>}
-      </article>) : <p>Sin proveedor registrado. El costo queda por revisar.</p>}
+        <div className="liquidation-balances">
+          <PartyAmounts item={provider} money={money} />
+          {!!provider.paymentExcess && <Amount tone="review" label="Pago excedente" value={money(provider.paymentExcess)} />}
+        </div>
+      </article>) : <Status status="review" party="provider" />}
     </section>
-    <section aria-label="Hotel de la reserva">
+    {hotel && <section aria-label="Hotel de la reserva">
       <h3><Buildings size={18} aria-hidden="true" /> Hotel</h3>
-      {hotel ? <article>
-        <div className="liquidation-detail-party"><h4>{hotel.name}</h4><Status status={hotel.status} party="hotel" /></div>
-        {hotel.rates.length ? <ul className="liquidation-rates">
-          {hotel.rates.map(({ method, rule, share }) => <li key={method}>
-            <strong>{moneyMethodLabels[method]}</strong> · {providerRuleLabel(rule)}
-            {share !== null && share !== paymentPartsTotal && ` · ${share / 100} % de la base`}
-          </li>)}
-        </ul> : <p>Condición de comisión sin informar.</p>}
-        <Values money={money} rows={[
-          ['Comisión del hotel', hotel.amount], ['Retenido por el hotel', hotel.retained],
-          ['Pagado por BAFT', hotel.paid], ['Compensado a favor del hotel', hotel.compensatedPayable],
-          ['Por pagar al hotel', hotel.payable], ['Cobrado por el hotel', hotel.collected],
-          ['Entregado a BAFT', hotel.received], ['Compensado a favor de BAFT', hotel.compensatedReceivable],
-          ['Por cobrar al hotel', hotel.receivable],
-        ]} />
-        {!!hotel.paymentExcess && <p>Pago excedente por revisar: {money(hotel.paymentExcess)}.</p>}
-        {!!hotel.receiptExcess && <p>Entrega excedente por revisar: {money(hotel.receiptExcess)}.</p>}
-        {hotel.paymentDate && <p>Último pago: {adminDateLabel(hotel.paymentDate)}</p>}
-        {hotel.receiptDate && <p>Última entrega a BAFT: {adminDateLabel(hotel.receiptDate)}</p>}
-      </article> : <p>Sin hotel vendedor vinculado.</p>}
-    </section>
-    <section aria-label="Vendedor de la reserva">
+      <article>
+        <div className="liquidation-detail-party"><h4>{hotel.name}</h4><Status status={hotelBalanceStatus(hotel)} party="hotel" /></div>
+        <p>{hotel.rates.map(({ method, rule, share }) =>
+          `${moneyMethodLabels[method]} · ${providerRuleLabel(rule)}${share !== null && share !== paymentPartsTotal ? ` (${share / 100}% de la base)` : ''}`
+        ).join(' / ') || 'Sin tarifa'}</p>
+        <div className="liquidation-balances">
+          <HotelBalances hotel={hotel} money={money} />
+          {!!hotel.paymentExcess && <Amount tone="review" label="Pago excedente" value={money(hotel.paymentExcess)} />}
+          {!!hotel.receiptExcess && <Amount tone="review" label="Cobro excedente" value={money(hotel.receiptExcess)} />}
+        </div>
+      </article>
+    </section>}
+    {vendor && <section aria-label="Vendedor de la reserva">
       <h3><UserCircle size={18} aria-hidden="true" /> Vendedor</h3>
-      {vendor ? <article>
+      <article>
         <div className="liquidation-detail-party"><h4>{vendor.name}</h4><Status status={vendor.status} party="vendor" /></div>
-        <p>{vendor.rate ? providerRuleLabel({ ...vendor.rate, currency: vendor.currency }) : 'Condición de comisión sin informar.'}
-          {vendor.currency && ` · ${vendor.currency}`}</p>
-        <Values money={vendorMoney} rows={[
-          ['Comisión del vendedor', vendor.amount], ['Pagado', vendor.paid],
-          [vendor.status === 'waiting' ? 'Pendiente de devengar' : 'Por pagar', vendor.payable],
-        ]} />
-        {vendor.paymentDate && <p>Fecha de pago: {adminDateLabel(vendor.paymentDate)}</p>}
-      </article> : <p>Sin vendedor vinculado.</p>}
-    </section>
+        <p>{vendor.rate ? `Comisión · ${providerRuleLabel({ ...vendor.rate, currency: vendor.currency })}` : 'Sin tarifa'}</p>
+        <div className="liquidation-balances"><PartyAmounts item={vendor} money={vendorMoney} /></div>
+      </article>
+    </section>}
   </div>;
 }
 
@@ -141,7 +152,8 @@ export default function BaftravelLiquidationsTable({ rows, money, emptyMessage, 
       <thead role="rowgroup"><tr role="row">{headings.map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
       <tbody role="rowgroup">
         {rows.map((row) => {
-          const { hotel, vendor, reservationId, reservationCode } = row;
+          const { hotel, vendor, providers, reservationId, reservationCode } = row;
+          const providerStatus = providers.every(p => p.status === providers[0]?.status) ? providers[0]?.status : undefined;
           const isOpen = expanded === reservationId;
           const detailId = `${prefix}-${reservationId}`;
           return <Fragment key={reservationId}>
@@ -153,21 +165,23 @@ export default function BaftravelLiquidationsTable({ rows, money, emptyMessage, 
               </td>
               <td role="cell" data-label="Excursión / canal"><strong>{row.excursion}</strong><p className="admin-cell-secondary">{salesChannelLabel(row.channel)}</p></td>
               <td role="cell" data-label="Proveedores">
-                <p>{row.providers.map(({ name }) => name).join(' · ') || 'Sin proveedor'}</p>
-                <strong className="admin-liquidation-amount">{amountLabel(row.providerCost, money)}</strong>
+                <p>{providers.map(({ name }) => name).join(' · ') || 'Sin proveedor'}</p>
+                {row.providerCost === null ? <Status status="review" party="provider" /> : <>
+                  <strong className="admin-liquidation-amount" title="Costo total de proveedores">{money(row.providerCost)}</strong>
+                  {providerStatus && <Status status={providerStatus} party="provider" />}
+                </>}
               </td>
               <td role="cell" data-label="Hotel">{hotel ? <>
                 <strong>{hotel.name}</strong>
-                <HotelAmount direction="payable" value={amountLabel(hotel.payable, money)} />
-                <HotelAmount direction="receivable" value={amountLabel(hotel.receivable, money)} />
+                <HotelBalances hotel={hotel} money={money} />
               </> : 'Sin hotel'}</td>
               <td role="cell" data-label="Vendedor">{vendor ? <>
                 <strong>{vendor.name}</strong>
-                <p className="admin-cell-secondary liquidation-vendor-amount">{amountLabel(vendor.amount, vendor.currency ? paymentMoneyFormatter(vendor.currency) : money)}</p>
+                <div><PartyAmounts item={vendor} money={vendor.currency ? paymentMoneyFormatter(vendor.currency) : money} /></div>
                 <Status status={vendor.status} party="vendor" />
               </> : 'Sin vendedor'}</td>
-              <td role="cell" data-label="Venta neta" className="admin-liquidation-amount">{amountLabel(row.total, money)}</td>
-              <td role="cell" data-label="Resultado BAFT" className="admin-liquidation-amount"><strong>{amountLabel(row.commission, money)}</strong>
+              <td role="cell" data-label="Venta neta" className="admin-liquidation-amount">{row.total === null ? <Status status="review" /> : money(row.total)}</td>
+              <td role="cell" data-label="Resultado BAFT" className="admin-liquidation-amount">{row.commission === null ? <Status status="review" /> : <strong>{money(row.commission)}</strong>}
                 {row.commissionReviewReason && <p className="admin-balance-review">{row.commissionReviewReason}</p>}
               </td>
               <td role="cell" data-label="Acciones"><div className="liquidation-row-actions">

@@ -845,36 +845,47 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
 .liquidation-reservation-row > td.admin-liquidation-amount { text-align: right; }
 .admin-baftravel-liquidation-table tbody .liquidation-reservation-row:is(:hover, [data-expanded='true']) { background: #f3f7ff; }
 .liquidation-reservation-row > td { overflow-wrap: anywhere; line-height: 1.4; border-bottom: 1px solid var(--admin-border); }
-.liquidation-reservation-row > td:first-child, .admin-baftravel-liquidation-table :is(.admin-liquidation-amount, .liquidation-hotel-amount, .liquidation-vendor-amount) { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.liquidation-reservation-row > td:first-child, .admin-baftravel-liquidation-table :is(.admin-liquidation-amount, .liquidation-amount) { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .admin-content .liquidation-reservation-row p { line-height: 1.4; margin-top: 2px; }
 .admin-content .liquidation-reservation-row .admin-balance-review { font-size: 12px; white-space: normal; color: #955000; }
 .liquidation-reservation-row strong { color: var(--admin-ink); font-weight: 650; }
-.liquidation-hotel-amount { display: flex; align-items: center; gap: 4px; margin-top: 3px; font-weight: 600; }
-.liquidation-hotel-amount[data-tone='payable'] { color: #bd283d; }
-.liquidation-hotel-amount[data-tone='receivable'] { color: #08724d; }
+.liquidation-reservation-row strong.admin-liquidation-amount { display: block; margin-top: 3px; }
+.liquidation-amount { display: flex; align-items: center; gap: 4px; font-weight: 650; }
+.liquidation-reservation-row .liquidation-amount { margin-top: 3px; }
+.liquidation-amount[data-tone='payable'] { color: #bd283d; }
+.liquidation-amount:is([data-tone='receivable'], [data-tone='settled']) { color: #08724d; }
+.liquidation-amount[data-tone='review'] { color: #955000; }
+.liquidation-amount[data-tone='waiting'] { color: #6533a4; }
+.liquidation-amount[data-tone='service'] { color: #49556b; }
 .liquidation-row-actions { display: flex; align-items: center; gap: 5px; }
 .liquidation-status { display: inline-flex; align-items: center; justify-self: start; gap: 5px; padding: 4px 8px; border-radius: 14px; font-size: 12px; line-height: 1.3; font-weight: 600; }
 .liquidation-status svg { flex: none; }
 .liquidation-status:not([data-status='waiting'], [data-status='service']) { white-space: nowrap; }
 .liquidation-reservation-row .liquidation-status { margin-top: 4px; }
 .liquidation-status[data-status='review'] { background: #fff0ce; color: #8b4c07; }
-.liquidation-status[data-status='settled'] { background: #dcf7ec; color: #096446; }
+.liquidation-status:is([data-status='settled'], [data-status='receivable']) { background: #dcf7ec; color: #096446; }
 .liquidation-status[data-status='partial'] { background: #e3efff; color: #184f9d; }
 .liquidation-status[data-status='payable'] { background: #ffe7ea; color: #ae2036; }
 .liquidation-status[data-status='waiting'] { background: #f0e9ff; color: #6533a4; }
 .liquidation-status[data-status='service'] { background: #edf0f5; color: #49556b; }
 .liquidation-expanded-row > td { background: var(--admin-canvas); }
-.liquidation-breakdown { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: 12px; padding: 2px; }
-.liquidation-breakdown > section { min-width: 0; padding: 12px; border: 1px solid var(--admin-border); border-radius: 9px; background: white; }
-.admin-content .liquidation-breakdown h3 { display: flex; align-items: center; gap: 7px; color: var(--admin-primary); }
-.liquidation-breakdown h3 svg { color: #32599b; }
-.liquidation-breakdown article { display: grid; gap: 6px; padding-top: 9px; margin-top: 9px; border-top: 1px solid var(--admin-border); overflow-wrap: anywhere; }
-.liquidation-detail-party { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; justify-content: space-between; }
-.liquidation-detail-party h4 { color: var(--admin-ink); font-weight: 650; }
-.liquidation-breakdown article > p, .liquidation-rates { color: var(--admin-muted); font-size: var(--admin-text-caption); }
-.liquidation-detail-values > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; padding-block: 4px; }
-.liquidation-detail-values > div:last-child { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--admin-border); font-weight: 600; }
-.liquidation-detail-values dd { color: var(--admin-ink); font-weight: 650; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.liquidation-breakdown { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); align-items: start; gap: 10px; }
+@media (prefers-reduced-motion: no-preference) {
+  .liquidation-breakdown { animation: liquidation-open 150ms ease-out; }
+  @keyframes liquidation-open { from { opacity: 0; transform: translateY(-4px); } }
+}
+.liquidation-breakdown > section { min-width: 0; padding: 12px 14px; border: 1px solid var(--admin-border); border-radius: 10px; background: white; }
+.admin-content .liquidation-breakdown h3 { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; color: #4c6285; font-size: 12px; font-weight: 550; }
+.liquidation-breakdown article { overflow-wrap: anywhere; }
+.liquidation-breakdown article + article { padding-top: 10px; margin-top: 10px; border-top: 1px solid var(--admin-border); }
+.liquidation-detail-party { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.liquidation-detail-party h4 { min-width: 0; color: var(--admin-ink); font-weight: 650; font-size: 14px; line-height: 1.35; }
+.liquidation-detail-party .liquidation-status { flex: none; max-width: 55%; }
+.admin-content .liquidation-breakdown article > p { margin-top: 2px; color: var(--admin-muted); font-size: var(--admin-text-caption); }
+.liquidation-balances { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 16px; margin-top: 7px; font-size: 16px; }
+.liquidation-balances:empty { display: none; }
+.liquidation-balances .liquidation-amount { line-height: 1.35; }
+.liquidation-balances svg { width: 17px; height: 17px; }
 @container baft-liquidations (min-width: 901px) and (max-width: 1220px) {
   .admin-baftravel-liquidation-table :is(th, td) { padding: 11px 7px; font-size: 13px; }
   .admin-content .liquidation-reservation-row > td[data-label='Proveedores'] p { font-size: 13px; }
