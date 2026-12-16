@@ -5,6 +5,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import type { Reservation } from '../components/landing-reserva/types.ts';
 import { reservationOperationLabels } from '../lib/admin/reservation-operation-labels.ts';
 import { normalizeSalesReservationCode, salesReservationCodeQuery, salesReservationCodeValues } from '../lib/admin/sales-search.ts';
+import { readSalesPage } from '../lib/admin/sales-list-server.ts';
 import { loadReservationCatalog, snapshotOperations } from '../lib/operations/server.ts';
 import { EMPTY_PACKAGE_OPERATIONS, EMPTY_RESERVATION_OPERATIONS } from '../lib/operations/types.ts';
 import { reservationBusinessStatus, reservationServiceExecuted } from '../lib/reservas/business-status.ts';
@@ -31,6 +32,69 @@ test('Ventas encuentra códigos de reserva con o sin ceros y acepta el prefijo d
   assert.deepEqual(salesReservationCodeValues('000138'), ['000138', '138', 138]);
   assert.deepEqual(salesReservationCodeValues('EXP-123A'), ['EXP-123A']);
   assert.deepEqual(salesReservationCodeValues('9007199254740993'), ['9007199254740993']);
+});
+
+test('Ventas encuentra la 000106 por salida, pago o realización aunque esté detrás de cientos de ventas', async () => {
+  const date = '2026-12-03';
+  const sale = { date, packageId: 'sur', status: 'reserved', amountTotal: 25000000, currency: 'ars', createdByAdmin: true };
+  const payment = { amount: sale.amountTotal, currency: 'ars', status: 'paid', movementType: 'payment' };
+  function doc(id: string, fields: Record<string, unknown>, payments: unknown[] = []) {
+    return {
+      id, data: () => fields, get: (key: string) => fields[key],
+      ref: { firestore: { runTransaction: async () => ({ docs: payments.map(data => ({ data: () => data })) }) } },
+    };
+  }
+  const reservations = [
+    ...Array.from({ length: 260 }, (_, i) => doc(`recent${i}`, { ...sale, createdAt: 500 - i })),
+    doc('target', { ...sale, createdAt: 100, serviceExecutedAt: 150, reservationCode: '000106',
+      selectedExtras: [{ label: 'Navegación' }] }, [payment]),
+    doc('cancelled', { ...sale, createdAt: 90, status: 'cancelled', serviceExecutedAt: 150 }, [payment]),
+    doc('other-day', { ...sale, date: '2026-12-04', createdAt: 80, serviceExecutedAt: 150 }, [payment]),
+  ];
+  function query(rows: typeof reservations) {
+    return {
+      where: (field: string, op: string, value: string | unknown[]) =>
+        query(rows.filter(row => op === 'in' ? (value as unknown[]).includes(row.get(field)) : row.get(field) === value)),
+      startAfter: (row: typeof reservations[number]) => query(rows.slice(rows.indexOf(row) + 1)),
+      limit: (size: number) => query(rows.slice(0, size)),
+      get: async () => ({ docs: rows, size: rows.length, empty: !rows.length }),
+    };
+  }
+  const orders = [doc('recent249', { items: [{ date }], status: 'pending', createdAt: 251 })];
+  const db = { collection: (name: string) => query(name === 'reservas' ? reservations : orders) } as unknown as Firestore;
+  const search = async (filters: Record<string, string>) => {
+    const page = await readSalesPage(db, new URLSearchParams({ desde: date, hasta: date, ...filters }));
+    assert.ok(!('error' in page));
+    return page;
+  };
+  for (const statuses of ['completed', 'realized', 'completed,realized']) {
+    const page = await search({ statuses });
+    assert.equal(page.total, 1);
+    assert.equal(page.nextCursor, null);
+    assert.deepEqual(page.sequence, [['reservation', 'target']]);
+    assert.equal(page.reservas[0].businessStatus, 'completed');
+  }
+  assert.equal((await search({ q: '106', statuses: 'completed', package: 'sur', extraName: 'navegacion', channel: 'admin' })).total, 1);
+  assert.equal((await search({ q: '106', statuses: 'reserved' })).total, 0);
+  assert.equal((await search({ q: '106', extras: 'without' })).total, 0);
+  assert.equal((await search({ q: '106', desde: '2026-12-04', hasta: '2026-12-04' })).total, 0);
+
+  // A reservation and an order with the same instant and ID straddle a page boundary.
+  const seen = new Set<string>();
+  let cursor = '';
+  do {
+    const page = await search({ limit: '25', cursor });
+    assert.equal(page.total, 262);
+    assert.equal(page.sequence.length, Math.min(25, page.total - seen.size));
+    for (const row of page.sequence) {
+      const key = row.join(':');
+      assert.ok(!seen.has(key));
+      seen.add(key);
+    }
+    cursor = page.nextCursor ?? '';
+  } while (cursor);
+  assert.equal(seen.size, 262);
+  assert.ok(seen.has('order:recent249') && seen.has('reservation:recent249'));
 });
 
 test('reserva manual permite fichas parciales, checkout exige identidad y deriva edad a la salida', () => {

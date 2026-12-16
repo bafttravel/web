@@ -1,10 +1,13 @@
 import type { Reservation } from '@/components/landing-reserva/types';
 import type { Order } from '@/types';
-import { reservationServiceExecuted } from '../reservas/business-status';
+import { reservationServiceExecuted } from '../reservas/business-status.ts';
 
-export function reservationSalesStatus(reservation: Reservation) {
-  const status = reservation.businessStatus ?? reservation.status;
-  return status !== 'cancelled' && reservationServiceExecuted(reservation) ? 'realized' : status;
+export const commercialSalesStatuses = ['pending', 'reserved', 'completed'] as const;
+export const activeSalesStatuses = [...commercialSalesStatuses, 'realized'] as const;
+export const salesStatuses = [...activeSalesStatuses, 'cancelled'] as const;
+
+export function isRealizedSale(reservation: Reservation) {
+  return reservation.status !== 'cancelled' && reservationServiceExecuted(reservation);
 }
 
 export function reservationSalesChannel(reservation: Reservation) {

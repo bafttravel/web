@@ -99,7 +99,7 @@ En **Correos → Revisar reservas** buscá por código o filtrá por **Hoy o ma�
 
 ## Ventas y conciliación
 
-Ventas pagina en el servidor. Código de reserva usa búsqueda exacta; nombres, emails y demás coincidencias parciales se revisan en tramos acotados. **Siguiente** sigue buscando si un tramo no tiene coincidencias. El resumen diario considera reservas activas con salida hoy en horario argentino, toma el total vigente de cada reserva y lo muestra por moneda.
+Ventas filtra todo el histórico antes de paginar y muestra el total de coincidencias. **Desde** y **Hasta** incluyen ambos días de excursión y se pueden usar por separado. El código de reserva busca coincidencias exactas, incluso canceladas si no se eligió un estado. El primer clic en un estado lo selecciona y los siguientes agregan o quitan opciones. Una venta **Confirmada** y **Realizada** aparece con cualquiera de esos estados y se cuenta una sola vez. **Limpiar fechas** conserva los demás filtros y **Limpiar filtros** vuelve a las ventas activas. El resumen diario considera reservas activas con salida hoy en horario argentino, toma el total vigente de cada reserva y lo muestra por moneda.
 
 El workflow `cron-wetravel-reconcile.yml` consulta Mercado Pago y WeeTravel cada diez minutos. Recorre los checkouts abiertos y revisa cobros completados en una lista separada. Recupera pagos aprobados con referencia, importe y moneda coincidentes; discrepancias, devoluciones y disputas detectadas por la consulta periódica aparecen en **Ventas → Conciliación de pagos** para revisión. **Marcar revisado** conserva el registro y no modifica importes. Los webhooks siguen procesando las notificaciones de cada pasarela.
 

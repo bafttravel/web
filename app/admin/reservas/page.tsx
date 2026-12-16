@@ -4,7 +4,7 @@ import { formatReservationExtras } from '@/lib/reservas/customer-extras';
 import { reservationOperationLabels } from '@/lib/admin/reservation-operation-labels';
 import { salesChannelLabel } from '@/lib/admin/sales-channels';
 import { salesReservationCodeQuery } from '@/lib/admin/sales-search';
-import { orderSalesStatus, type SalesDaySummary, type SalesReservation } from '@/lib/admin/sales-page';
+import { activeSalesStatuses, isRealizedSale, orderSalesStatus, type SalesDaySummary, type SalesReservation } from '@/lib/admin/sales-page';
 import { fractionDigitsForCents } from '@/lib/utils/currency';
 import AdminDatePicker from '@/components/admin/AdminDatePicker';
 import { adminDateLabel, adminDateTimeLabel } from '@/lib/admin/dates';
@@ -35,7 +35,6 @@ import {
   buildVentaStatuses,
   paymentMethodLabel,
 } from '@/lib/sales/status';
-import { reservationServiceExecuted } from '@/lib/reservas/business-status';
 import ReservationStatusBadge, { reservationDisplayStatusLabels, type ReservationDisplayStatus } from '@/components/admin/ReservationStatusBadge';
 
 import ProtectedRoute from '@/components/admin/ProtectedRoute';
@@ -97,8 +96,6 @@ function getUnitAmountFromReservation(r: Reservation): number | null {
 }
 
 const statusOptions = Object.entries(reservationDisplayStatusLabels) as Array<[ReservationDisplayStatus, string]>;
-const allStatuses = statusOptions.map(([status]) => status);
-const defaultStatuses = allStatuses.filter((status) => status !== 'cancelled');
 
 const paymentOptions = [
   { label: 'Todas', value: 'all' },
@@ -142,7 +139,7 @@ export default function ReservasPage() {
 
   const [paquetes, setPaquetes] = useState<Paquete[]>([]);
   const [today, setToday] = useState<SalesDaySummary | null>(null);
-  const [page, setPage] = useState<{ key: string; rows: SaleRow[]; next: string | null; error?: boolean } | null>(null);
+  const [page, setPage] = useState<{ key: string; rows: SaleRow[]; next: string | null; total: number; error?: boolean } | null>(null);
   const [pagination, setPagination] = useState<{ query: string; cursors: string[] }>({ query: '', cursors: [] });
   const [reload, setReload] = useState(0);
 
@@ -154,7 +151,7 @@ export default function ReservasPage() {
   const [extrasFilter, setExtrasFilter] = useState('all');
   const [extraName, setExtraName] = useState('');
   const [extraTerm, setExtraTerm] = useState('');
-  const [statusFilters, setStatusFilters] = useState<ReservationDisplayStatus[] | null>(null);
+  const [statusFilters, setStatusFilters] = useState<readonly ReservationDisplayStatus[] | null>(null);
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<(typeof paymentOptions)[number]['value']>('all');
 
   const [itemsPerPage, setItemsPerPage] = useState(10);
@@ -184,8 +181,9 @@ export default function ReservasPage() {
     return () => clearTimeout(timer);
   }, [searchInput, extraName]);
 
-  const defaultFilters = salesReservationCodeQuery(searchTerm) ? allStatuses : defaultStatuses;
-  const effectiveStatusFilters = statusFilters ?? defaultFilters;
+  const activeView = statusFilters === activeSalesStatuses || (statusFilters === null && !salesReservationCodeQuery(searchTerm));
+  const hasFilters = Boolean(searchInput || searchTerm || filterPackageId !== 'all' || departureFrom || departureTo ||
+    extrasFilter !== 'all' || extraName || extraTerm || paymentMethodFilter !== 'all' || !activeView);
   const params = new URLSearchParams({ q: searchTerm, package: filterPackageId, desde: departureFrom, hasta: departureTo, channel: paymentMethodFilter,
     extras: extrasFilter, extraName: extraTerm, limit: String(itemsPerPage) });
   if (statusFilters) params.set('statuses', statusFilters.join(','));
@@ -210,8 +208,8 @@ export default function ReservasPage() {
           signal,
         });
         if (!response.ok) throw new Error('No se pudieron cargar las ventas');
-        const { reservas, orders, sequence, nextCursor } = await response.json() as {
-          reservas: SalesReservation[]; orders: Order[]; sequence: Array<['reservation' | 'order', string]>; nextCursor: string | null;
+        const { reservas, orders, sequence, nextCursor, total } = await response.json() as {
+          reservas: SalesReservation[]; orders: Order[]; sequence: Array<['reservation' | 'order', string]>; nextCursor: string | null; total: number;
         };
         const entries = new Map<string, SaleRow>();
         for (const reservation of reservas) entries.set(`reservation:${reservation.id}`, { kind: 'reservation', id: reservation.id, reservation });
@@ -219,16 +217,21 @@ export default function ReservasPage() {
           people: order.items?.[0]?.people ?? order.items?.reduce((sum, item) => sum + (item.people ?? 0), 0) ?? 0,
           filterStatus: orderSalesStatus(order) });
         const rows = sequence.flatMap(([kind, id]) => entries.get(`${kind}:${id}`) ?? []);
-        if (!signal.aborted) setPage({ key: pageKey, rows, next: nextCursor });
+        if (signal.aborted) return;
+        if (cursor && !rows.length) {
+          setPagination((previous) => ({ query, cursors: previous.cursors.slice(0, -1) }));
+          return;
+        }
+        setPage({ key: pageKey, rows, next: nextCursor, total });
       } catch (error) {
         if (signal.aborted) return;
         console.error('Error cargando ventas:', error);
-        setPage({ key: pageKey, rows: [], next: null, error: true });
+        setPage({ key: pageKey, rows: [], next: null, total: 0, error: true });
       }
     };
     void load();
     return () => controller.abort();
-  }, [user, pageKey, reload]);
+  }, [user, pageKey, cursor, query, reload]);
 
   useEffect(() => {
     if (!user) return;
@@ -265,9 +268,23 @@ export default function ReservasPage() {
 
   const toggleStatus = (status: ReservationDisplayStatus) => {
     setStatusFilters((previous) => {
-      const current = previous ?? defaultFilters;
-      return current.includes(status) ? current.filter((value) => value !== status) : [...current, status];
+      if (!previous || previous === activeSalesStatuses) return [status];
+      if (!previous.includes(status)) return [...previous, status];
+      return previous.length === 1 ? null : previous.filter((value) => value !== status);
     });
+  };
+
+  const clearFilters = () => {
+    setSearchInput('');
+    setSearchTerm('');
+    setFilterPackageId('all');
+    setDepartureFrom('');
+    setDepartureTo('');
+    setExtrasFilter('all');
+    setExtraName('');
+    setExtraTerm('');
+    setStatusFilters(null);
+    setPaymentMethodFilter('all');
   };
 
   const toggleReservationSelection = (reservationId: string, checked: boolean) => {
@@ -660,20 +677,23 @@ export default function ReservasPage() {
           </section>
 
           <section aria-label="Filtros de ventas" className="admin-sales-filters rounded-2xl bg-white shadow-sm ring-1 ring-black/5 p-4 space-y-3">
-            <nav className="flex flex-wrap gap-2" aria-label="Vistas de reservas">
-              <Button type="button" variant="outline" aria-pressed={statusFilters === null || statusFilters === defaultStatuses}
-                onClick={() => setStatusFilters(defaultStatuses)}>Activas</Button>
+            <nav className="admin-reservation-filters flex flex-wrap gap-2" aria-label="Vistas de reservas">
+              <Button type="button" variant="outline" aria-pressed={activeView}
+                onClick={() => setStatusFilters(activeSalesStatuses)}>Activas</Button>
               <Button type="button" variant="outline" aria-pressed={statusFilters?.length === 1 && statusFilters[0] === 'cancelled'}
                 onClick={() => setStatusFilters(['cancelled'])}>Canceladas</Button>
               <Button asChild variant="outline"><Link href="/admin/auditoria?view=archives">Eliminadas</Link></Button>
-              {(departureFrom || departureTo) && (
-                <Button type="button" variant="ghost" className="ml-auto" onClick={() => {
+              <div className="ml-auto flex flex-wrap gap-2">
+                {(departureFrom || departureTo) && <Button type="button" variant="ghost" onClick={() => {
                   setDepartureFrom('');
                   setDepartureTo('');
                 }}>
                   <X aria-hidden="true" /> Limpiar fechas
+                </Button>}
+                <Button type="button" variant="outline" onClick={clearFilters} disabled={!hasFilters}>
+                  <X aria-hidden="true" /> Limpiar filtros
                 </Button>
-              )}
+              </div>
             </nav>
             <div className="admin-sales-fields">
               <div>
@@ -741,7 +761,7 @@ export default function ReservasPage() {
                 <Button
                   key={value}
                   variant="outline"
-                  aria-pressed={effectiveStatusFilters.includes(value)}
+                  aria-pressed={!activeView && !!statusFilters?.includes(value)}
                   size="sm"
                   className="text-xs rounded-full"
                   onClick={() => toggleStatus(value)}
@@ -770,6 +790,9 @@ export default function ReservasPage() {
           <section className="overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/5">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/5 px-4 py-3">
               <p className="text-sm text-gray-600" aria-live="polite">
+                {activePage && !activePage.error && <strong className="mr-3">
+                  {activePage.total} {activePage.total === 1 ? 'resultado' : 'resultados'}
+                </strong>}
                 {selectedReservationIds.size > 0
                   ? `${selectedReservationIds.size} reserva${selectedReservationIds.size === 1 ? '' : 's'} seleccionada${selectedReservationIds.size === 1 ? '' : 's'}`
                   : 'Seleccioná reservas para eliminarlas en lote'}
@@ -821,8 +844,7 @@ export default function ReservasPage() {
                     <TableCell colSpan={6} className="px-4 py-10 text-center text-gray-500" aria-live="polite">
                       {!activePage ? 'Buscando ventas…'
                         : activePage.error ? <Button variant="outline" onClick={() => setReload((value) => value + 1)}>No se pudieron cargar las ventas. Reintentar</Button>
-                        : activePage.next ? 'No hay coincidencias en este tramo. Podés seguir buscando en la página siguiente.'
-                        : 'No hay ventas para mostrar'}
+                        : hasFilters ? 'No hay ventas que coincidan con los filtros' : 'No hay ventas para mostrar'}
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -947,7 +969,7 @@ export default function ReservasPage() {
                                 {paymentLabel}
                               </Badge>
                                <ReservationStatusBadge status={r.businessStatus ?? r.status} />
-                               {reservationServiceExecuted(r) && <ReservationStatusBadge status="realized" />}
+                               {isRealizedSale(r) && <ReservationStatusBadge status="realized" />}
                                {r.referredBy?.vendorName && <Badge variant="outline" className="text-[11px]">Referido: {r.referredBy.vendorName}</Badge>}
                               <span className="text-[11px] text-gray-400 font-mono">
                                 {r.reservationCode || 'Sin código'}
@@ -1048,7 +1070,9 @@ export default function ReservasPage() {
             </div>
             <div className="flex items-center gap-2">
               <Button variant="outline" size="sm" disabled={!cursors.length} onClick={() => setPagination({ query, cursors: cursors.slice(0, -1) })}>Anterior</Button>
-              <span className="text-sm" aria-live="polite">Página {cursors.length + 1}</span>
+              <span className="text-sm" aria-live="polite">Página {cursors.length + 1}
+                {activePage && !activePage.error && ` de ${Math.max(1, Math.ceil(activePage.total / itemsPerPage))}`}
+              </span>
               <Button variant="outline" size="sm" disabled={!activePage?.next} onClick={() => {
                 if (activePage?.next) setPagination({ query, cursors: [...cursors, activePage.next] });
               }}>Siguiente</Button>
