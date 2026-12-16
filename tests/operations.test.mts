@@ -600,9 +600,11 @@ test('liquidations and Dashboard use registered supplier costs without requiring
   assert.equal(rows.get(valid.id)?.providerCost, 80000);
   assert.equal(rows.get(valid.id)?.commissionReviewReason, null);
   assert.equal(buildReport({ ...d, reservations: [valid] }, filters()).summary.margin, 10000);
-  assert.equal(rows.get(noCost.id)?.commission, null);
-  assert.equal(rows.get(noCost.id)?.commissionReviewReason, 'Sin costo de proveedor cargado');
-  assert.equal(rows.get(legacyNoCost.id)?.commissionReviewReason, 'Sin costo de proveedor cargado');
+  for (const reservation of [noCost, legacyNoCost]) {
+    assert.equal(rows.get(reservation.id)?.providerCost, 0);
+    assert.equal(rows.get(reservation.id)?.commission, 90000);
+    assert.equal(rows.get(reservation.id)?.commissionReviewReason, null);
+  }
   assert.equal(rows.get(zeroCost.id)?.commission, -10000);
   assert.equal(rows.get(zeroCost.id)?.providerCost, 100000);
   const provisional = buildBaftravelLiquidation({ ...d, reservations: [unconfirmedZero] }, 'ARS').reservations[0];
@@ -622,6 +624,42 @@ test('liquidations and Dashboard use registered supplier costs without requiring
   assert.equal(details[1].Margen, null);
   assert.equal(details[3]['Costo proveedores'], 100000);
   assert.equal(details[3]['Comisión de BAFT sobre la excursión'], 0);
+});
+
+test('liquidaciones descuenta solo las partes asignadas, independientemente del servicio y los pagos', async () => {
+  const d = data();
+  d.counterparties = [...commercialCatalog().parties.values()];
+  const reservation = d.reservations[0];
+  const operations = reservation.operations!;
+  operations.sellerHotelId = '';
+  operations.commissions = null;
+  const load = () => buildBaftravelLiquidation(d, 'ARS').reservations[0];
+  const waiting = load();
+  assert.equal(waiting.hotel, null);
+  assert.equal(waiting.providers[0].status, 'waiting');
+  assert.equal(waiting.commission, 20000);
+  assert.equal(summarizeBaftravelLiquidation([waiting]).payable, 0);
+  operations.serviceExecuted = true;
+  assert.equal(summarizeBaftravelLiquidation([load()]).payable, 80000);
+  assert.equal(load().commission, waiting.commission);
+  d.ledger.push(e('provider_payment', 80000));
+  assert.equal(load().providers[0].status, 'settled');
+  assert.equal(load().commission, waiting.commission);
+
+  d.ledger = [];
+  operations.providers = [];
+  assert.equal(load().commission, 100000);
+  reservation.referredBy = { vendorId: 'v1', vendorName: 'Vendedora', commissionAmount: 5000, commissionCurrency: 'ARS', payoutStatus: 'paid' };
+  const direct = load();
+  assert.equal(direct.commission, 95000);
+  assert.equal(direct.commissionNeedsReview, false);
+  const totals = summarizeBaftravelLiquidation([direct]);
+  assert.equal(totals.commission, 95000);
+  assert.equal(totals.needsReview, 0);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await baftravelLiquidationWorkbook([direct], { currency: 'ARS', period: 'Todos' }));
+  assert.equal(workbook.worksheets[0].getCell('I5').value, 0);
+  assert.equal(workbook.worksheets[0].getCell('J5').value, 950);
 });
 
 test('liquidation reconciles all counterparties without subtracting retained commission or paid amounts twice', async () => {

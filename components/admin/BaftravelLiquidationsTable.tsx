@@ -124,7 +124,7 @@ function ReservationSettlement({ row, money }: { row: LiquidationReservation; mo
           <PartyAmounts item={provider} money={money} />
           {!!provider.paymentExcess && <Amount tone="review" label="Pago excedente" value={money(provider.paymentExcess)} />}
         </div>
-      </article>) : <Status status="review" party="provider" />}
+      </article>) : <p>Sin proveedor</p>}
     </section>
     {hotel && <section aria-label="Hotel de la reserva">
       <h3><Buildings size={18} aria-hidden="true" /> Hotel</h3>
@@ -166,7 +166,8 @@ export default function BaftravelLiquidationsTable({ rows, money, emptyMessage, 
       <tbody role="rowgroup">
         {rows.map((row) => {
           const { hotel, vendor, providers, reservationId, reservationCode } = row;
-          const providerStatus = providers.every(p => p.status === providers[0]?.status) ? providers[0]?.status : undefined;
+          const providerStatus = providers[0]?.status;
+          const providerTone = providerStatus === 'settled' || providerStatus === 'review' ? providerStatus : 'payable';
           const isOpen = expanded === reservationId;
           const detailId = `${prefix}-${reservationId}`;
           return <Fragment key={reservationId}>
@@ -177,13 +178,14 @@ export default function BaftravelLiquidationsTable({ rows, money, emptyMessage, 
                 {row.pax.length > 1 && <p className="admin-cell-secondary">{row.pax.slice(1).join(', ')}</p>}
               </td>
               <td role="cell" data-label="Excursión / canal"><strong>{row.excursion}</strong><p className="admin-cell-secondary">{salesChannelLabel(row.channel)}</p></td>
-              <td role="cell" data-label="Proveedores">
-                <p>{providers.map(({ name }) => name).join(' · ') || 'Sin proveedor'}</p>
-                {row.providerCost === null ? <Status status="review" party="provider" /> : <>
-                  <strong className="admin-liquidation-amount" title="Costo total de proveedores">{money(row.providerCost)}</strong>
-                  {providerStatus && <Status status={providerStatus} party="provider" />}
-                </>}
-              </td>
+              <td role="cell" data-label="Proveedores">{providers.length ? <>
+                <p>{providers.map(({ name }) => name).join(' · ')}</p>
+                {row.providerCost === null ? <p className="admin-balance-review">Por revisar</p> :
+                  <strong className="admin-liquidation-amount liquidation-amount" data-tone={providerTone}
+                    title={`Costo total de proveedores · ${providerStatus === 'waiting' ? 'Servicio sin realizar' : liquidationPaymentLabels[providerStatus]}`}>
+                    {money(row.providerCost)}
+                  </strong>}
+              </> : 'Sin proveedor'}</td>
               <td role="cell" data-label="Hotel">{hotel ? <>
                 <strong>{hotel.name}</strong>
                 <HotelBalances hotel={hotel} money={money} />

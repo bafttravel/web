@@ -386,7 +386,10 @@ export function buildBaftravelLiquidation(data: ReportData, currency: string): B
           paymentExcess,
         };
       });
-      const providerCostIssue = finance.providerCostIssue ? providerCostIssueLabels[finance.providerCostIssue] : null;
+      // A liquidation only deducts assigned parties. An unresolved assignment still needs review.
+      const providerCostIssue = finance.providerCostIssue && finance.providerCostIssue !== 'missing'
+        ? providerCostIssueLabels[finance.providerCostIssue] : null;
+      const providerCost = providerCostIssue ? null : finance.providerCost;
       const total = reservationNetSale(reservation, payments);
       const commissionReviewReason = [
         providerCostIssue,
@@ -413,8 +416,8 @@ export function buildBaftravelLiquidation(data: ReportData, currency: string): B
         excursion: reservation.packageTitle ?? reservation.experienceTitle ?? 'Sin excursión',
         channel: reservation.operations?.channel ?? 'other',
         total,
-        providerCost: providerCostIssue ? null : finance.providerCost,
-        commission: commissionReviewReason || total === null ? null : total - finance.providerCost - (hotel?.amount ?? 0) - (vendor?.amount ?? 0),
+        providerCost,
+        commission: commissionReviewReason || total === null || providerCost === null ? null : total - providerCost - (hotel?.amount ?? 0) - (vendor?.amount ?? 0),
         commissionNeedsReview: !!commissionReviewReason,
         commissionReviewReason,
         providers, hotel, vendor,
