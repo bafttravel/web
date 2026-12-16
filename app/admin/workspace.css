@@ -688,11 +688,10 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
 .finance-detail-section details[open] > summary { border-bottom: 1px solid var(--admin-border); }
 .finance-detail-section details[open] > summary svg { transform: rotate(180deg); }
 .finance-detail-section-content { display: grid; gap: 10px; min-width: 0; padding: 12px; }
-.finance-detail-method-breakdown > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; }
 .finance-detail-records { display: grid; gap: 10px; }
 .finance-detail-record { display: grid; gap: 9px; min-width: 0; border: 1px solid var(--admin-border); border-radius: 10px; padding: 12px 14px; background: white; }
 .finance-detail-record-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 8px 14px; min-width: 0; overflow-wrap: anywhere; }
-.finance-detail-record-heading h4, .finance-detail-breakdown-group h4 { color: var(--admin-ink); font-weight: 600; }
+.finance-detail-record-heading h4 { color: var(--admin-ink); font-weight: 600; }
 .finance-detail-record-heading p, .finance-detail-caption { color: var(--admin-muted); font-size: var(--admin-text-caption); }
 .finance-detail-record-code { color: var(--admin-primary); font-size: var(--admin-text-caption); font-weight: 650; }
 .finance-detail-record-balances, .finance-detail-record-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 14px; }
@@ -708,11 +707,72 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
 .finance-detail-link { color: var(--admin-primary); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
 .finance-detail-review { border-radius: 7px; padding: 8px 10px; background: #fff7e6; color: #805320; font-size: var(--admin-text-caption); overflow-wrap: anywhere; }
 .finance-detail-empty { padding: 14px 0; color: var(--admin-muted); }
-.finance-detail-reservation { border-radius: 9px; padding: 12px 14px; background: var(--admin-canvas); }
-.finance-detail-reservation h3, .finance-detail-hotel-breakdown h3 { color: var(--admin-ink); font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
-.finance-detail-hotel-breakdown { border-top: 1px solid var(--admin-border); padding-top: 12px; }
-.finance-detail-breakdown-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.finance-detail-breakdown-group { display: grid; align-content: start; gap: 8px; border: 1px solid var(--admin-border); border-radius: 9px; padding: 12px 14px; }
+.finance-detail-identity, .finance-detail-reservation { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; overflow-wrap: anywhere; color: var(--admin-muted); }
+.finance-detail-identity h3 { color: var(--admin-primary); font-weight: 600; }
+.finance-detail-reservation { font-size: 13px; gap: 6px 12px; }
+.finance-detail-reservation > span, .settlement-totals dt, .settlement-balance dt, .settlement-party h4 {
+  display: flex; align-items: center; gap: 6px;
+}
+.finance-detail-reservation svg { width: 15px; height: 15px; flex: none; }
+.finance-detail-reservation button { margin-left: auto; cursor: pointer; }
+.reservation-settlement, .settlement-summary, .settlement-providers { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.reservation-settlement { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; color: var(--admin-ink); }
+.reservation-settlement h3 { font-size: 16px; font-weight: 650; }
+.reservation-settlement > h3 { margin: 6px 0 -3px; }
+.reservation-settlement [data-part='sale'] { --tone: #1f519e; --tint: #edf4ff; }
+.reservation-settlement [data-part='provider'] { --tone: #3573c7; }
+.reservation-settlement [data-part='hotel'] { --tone: #0a8b93; }
+.reservation-settlement [data-part='vendor'] { --tone: #c47a1d; }
+.reservation-settlement [data-part='result'] { --tone: #6641b8; --tint: #f1edff; }
+.reservation-settlement :is([data-part='loss'], [data-part='payable']) { --tone: #b2233d; --tint: #fff1f3; }
+.reservation-settlement [data-part='receivable'] { --tone: #08724d; --tint: #eaf8f2; }
+.settlement-totals, .settlement-balances { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
+.settlement-totals > div, .settlement-balance { padding: 12px; border-radius: 9px; color: var(--tone); background: var(--tint); }
+.settlement-totals dt { font-weight: 600; font-size: 13px; }
+.settlement-totals dd:first-of-type { margin-block: 5px 2px; font-weight: 700; font-size: clamp(18px, 2.5vw, 23px); line-height: 1.25; letter-spacing: -.025em; }
+.settlement-totals dd:last-child, .settlement-split header > span, .settlement-party > p:not(.finance-detail-review), .settlement-fields dt {
+  color: var(--admin-muted); font-size: var(--admin-text-caption);
+}
+.settlement-split, .settlement-party { padding: 14px 16px; border: 1px solid var(--admin-border); border-radius: 10px; }
+.settlement-split header, .settlement-party header, .settlement-balance { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; }
+.settlement-bar { display: flex; height: 12px; margin-top: 12px; border-radius: 6px; overflow: hidden; }
+.settlement-bar span, .settlement-shares dt::before { background: var(--tone); }
+.settlement-bar span + span { box-shadow: inset 2px 0 white; }
+.settlement-shares { margin-top: 8px; }
+.settlement-shares > div { display: grid; grid-template-columns: minmax(0, 1fr) 18% 26%; gap: 6px; padding-block: 4px; align-items: center; }
+.settlement-shares dt { display: flex; align-items: center; gap: 8px; }
+.settlement-shares dt::before { content: ''; width: 9px; height: 9px; flex: none; border-radius: 3px; }
+.settlement-shares dd { text-align: right; color: var(--admin-muted); }
+.settlement-shares dd:last-child { color: var(--admin-ink); font-weight: 600; }
+.settlement-shares > div:last-child { border-top: 1px solid var(--admin-border); padding-top: 8px; margin-top: 4px; font-weight: 650; color: var(--tone); }
+.settlement-shares > div:last-child dd { color: inherit; font-weight: inherit; }
+.settlement-gross, .settlement-loss { margin-top: 6px; font-size: 13px; color: var(--admin-muted); }
+.settlement-gross strong { color: var(--admin-primary); }
+.settlement-loss { color: #b2233d; }
+.settlement-split .finance-detail-review { margin-top: 8px; }
+.settlement-party { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
+.settlement-party h4 { font-weight: 650; }
+.settlement-party h4 svg { color: var(--tone); flex: none; }
+.settlement-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)); gap: 8px; margin-block: 6px; }
+.settlement-fields dd, .settlement-balance dd { font-weight: 650; }
+.settlement-balance { padding: 8px 10px; }
+.settlement-balance dt { font-size: 13px; font-weight: 550; }
+.settlement-balance dd { margin-left: auto; font-size: 16px; }
+.settlement-rates { color: var(--admin-muted); font-size: 13px; }
+.settlement-rates summary { padding-block: 4px; cursor: pointer; color: var(--admin-primary); font-weight: 500; }
+.settlement-price > div { display: flex; justify-content: space-between; gap: 8px; padding-block: 3px; }
+.settlement-price > div:last-child { border-top: 1px solid var(--admin-border); color: var(--admin-ink); font-weight: 650; }
+@media (max-width: 760px) {
+  .settlement-totals { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .settlement-totals > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .settlement-totals > div { padding: 10px; }
+  .settlement-balances { grid-auto-flow: row; }
+  .settlement-split, .settlement-party { padding: 12px; }
+  .settlement-shares > div { grid-template-columns: minmax(0, 1fr) 20% 31%; font-size: 13px; }
+  .settlement-shares dt { gap: 5px; }
+  .settlement-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .finance-detail-reservation button { margin-left: 0; }
+}
 .finance-edit-form, .finance-edit-fields, .finance-edit-allocation, .finance-edit-rule { display: grid; gap: 12px; min-width: 0; }
 .finance-edit-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 12px; border-radius: 9px; background: var(--admin-accent-soft); color: var(--admin-primary); }
 .finance-edit-heading > div { flex: 1 1 200px; min-width: 0; }
@@ -736,7 +796,6 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
   .finance-detail-amounts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .finance-detail-amounts > [data-tone='net'] { grid-column: 1 / -1; }
   .finance-detail-amount { padding: 10px; }
-  .finance-detail-breakdown-grid { grid-template-columns: 1fr; }
   .finance-account-sticky .finance-detail-amounts { gap: 5px; }
   .finance-account-sticky .finance-detail-amount { padding: 6px 8px; }
   .finance-account-sticky .finance-detail-amount > dd { font-size: var(--admin-text-body); }

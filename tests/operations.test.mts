@@ -746,10 +746,69 @@ test('finance detail reconciles a reservation with reversals, two-sided offsets 
   assert.equal(detail.hotel?.compensatedReceivable, 3000);
   assert.equal(detail.hotel?.payable, dashboard.find((row) => row.type === 'hotel')?.payable);
   assert.equal(detail.hotel?.receivable, dashboard.find((row) => row.type === 'hotel')?.receivable);
+  assert.equal(detail.settlement?.payable, 75000);
+  assert.equal(detail.settlement?.result, 10000);
+  assert.equal(detail.hotel?.receivable, 85000);
   const reversed = detail.movements.find((movement) => movement.id === 'provider-reversed');
   assert.equal(reversed?.reversal?.note, 'Movimiento duplicado');
   assert.equal(reversed?.receiptUrl, 'https://example.test/receipt.pdf');
   assert.equal(detail.movements.find((movement) => movement.offsetSide === 'payable')?.pairedReservationCode, 'BAFT-002');
+});
+
+test('el detalle separa el resultado de la venta de los saldos a pagar y cobrar', () => {
+  const reservation = r();
+  reservation.referredBy = { vendorId: 'v1', vendorName: 'Ana', commissionType: 'fixed', commissionValue: 50,
+    commissionAmount: 5000, commissionCurrency: 'ARS', payoutStatus: 'pending' };
+  const payments = [p(40000), p(60000, 'transfer')];
+  const ledger = [e('provider_payment', 50000)];
+  const load = () => buildFinanceReservationDetail({ reservation, payments, ledger });
+  const detail = load();
+  assert.equal(detail.settlement?.total, 100000);
+  assert.equal(detail.settlement?.result, 5000);
+  assert.equal(detail.providers[0].commission, 20000);
+  assert.equal(detail.providers[0].payable, 30000);
+  assert.equal(detail.hotel?.payable, 0);
+  assert.equal(detail.hotel?.receivable, 30000);
+  assert.equal(detail.referral?.payable, 5000);
+  assert.equal(detail.referral?.waiting, true);
+  assert.equal(detail.settlement?.payable, 35000);
+  assert.equal(detail.settlement?.partial, false);
+
+  reservation.referredBy.payoutStatus = 'paid';
+  ledger.push(e('hotel_receipt', 20000));
+  const updated = load();
+  assert.equal(updated.referral?.paid, 5000);
+  assert.equal(updated.settlement?.payable, 30000);
+  assert.equal(updated.hotel?.receivable, 10000);
+  assert.equal(updated.settlement?.result, detail.settlement?.result);
+
+  reservation.referredBy.commissionCurrency = 'USD';
+  const partial = load();
+  assert.equal(partial.referral?.paid, null);
+  assert.equal(partial.settlement?.partial, true);
+  assert.equal(partial.settlement?.payable, 30000);
+  assert.equal(partial.settlement?.result, null);
+  assert.match(partial.settlement?.review ?? '', /vendedor/);
+});
+
+test('el detalle omite participantes ausentes y conserva los ajustes de la venta neta', () => {
+  const reservation = r();
+  delete reservation.operations;
+  const payments = [p(100000), p(5000, 'cash', { movementType: 'discount' }), p(10000, 'cash', { movementType: 'refund', status: 'recorded' })];
+  const detail = buildFinanceReservationDetail({ reservation, payments, ledger: [] });
+  assert.equal(detail.hotel, null);
+  assert.equal(detail.referral, null);
+  assert.equal(detail.providers.length, 0);
+  assert.equal(detail.providerCostIssue, null);
+  assert.equal(detail.sale?.baseTotal, 100000);
+  assert.deepEqual(detail.sale?.adjustments, [{ label: 'Descuento', amount: -5000 }]);
+  assert.equal(detail.sale?.refunded, 10000);
+  assert.equal(detail.settlement?.total, 85000);
+  assert.equal(detail.settlement?.result, 85000);
+  assert.equal(detail.settlement?.payable, 0);
+  assert.equal(detail.settlement?.partial, false);
+  reservation.status = 'cancelled';
+  assert.equal(buildFinanceReservationDetail({ reservation, payments, ledger: [] }).settlement, null);
 });
 
 test('finance detail keeps archived evidence and marks passenger balances with unidentified currency for review', () => {
@@ -762,6 +821,7 @@ test('finance detail keeps archived evidence and marks passenger balances with u
   const archived = buildFinanceReservationDetail({ reservation, payments, ledger, archived: { deletedAt: '2026-11-20' } });
   assert.equal(archived.reservation?.archivedTotal, 100000);
   assert.equal(archived.sale, null);
+  assert.equal(archived.settlement, null);
   assert.equal(archived.hotel, null);
   assert.equal(archived.passengerMovements.length, 1);
   assert.equal(archived.movements.length, 1);

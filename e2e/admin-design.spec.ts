@@ -1052,7 +1052,8 @@ test('payment lists show the most recently created reservation or movement first
   await expect(rows.last()).toContainText('Saldado');
 });
 
-test('payment detail opens from every tab and highlights the movement selected in history', async ({ page }) => {
+test('payment detail opens from every tab and highlights the movement selected in history', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto('/e2e/admin-design?screen=finance');
   const sections = page.getByRole('navigation', { name: 'Secciones de pagos' });
   const search = page.getByRole('searchbox', { name: 'Buscar en la lista' });
@@ -1068,17 +1069,29 @@ test('payment detail opens from every tab and highlights the movement selected i
     const trigger = page.getByRole('button', { name: 'Ver detalle de la reserva DEMO-1001', exact: true }).first();
     await trigger.click();
     await expect(dialog.getByRole('heading', { name: 'Reserva · DEMO-1001' })).toBeVisible();
-    if (hotelTrigger) await dialog.getByText('Cobros del pasajero', { exact: true }).click();
+    const summary = dialog.getByRole('region', { name: 'Resumen económico' });
+    await expect(summary.locator('.settlement-totals dd:first-of-type')).toHaveText([
+      /\$\s*138\.000$/, /\$\s*121\.560$/, /\$\s*0$/, /\$\s*8\.540$/,
+    ]);
+    await expect(summary).toContainText('6,19% de la venta neta');
+    await expect(summary).toContainText('23,19% sobre la base de la excursión');
+    await expect(summary.locator('.settlement-bar span')).toHaveCount(4);
+    if (view === 'Liquidaciones') await dialog.screenshot({ path: testInfo.outputPath('liquidacion-reserva.png') });
+    await dialog.getByText('Cobros del pasajero', { exact: true }).click();
     await expect(dialog.getByRole('region', { name: 'Cobros del pasajero' })).toContainText('Recibió: BAFT');
-    if (view !== 'Proveedores') await dialog.getByText('Proveedores', { exact: true }).click();
     await expect(dialog.getByRole('region', { name: 'Proveedores', exact: true })).toContainText('Navegaciones del Sur');
     await expect(dialog.getByRole('region', { name: 'Proveedores', exact: true })).toContainText(/Comisión de BAFT\s*32\.000 ARS/);
-    await expect(dialog.getByRole('region', { name: 'Hotel · Patagonia Suites' })).toContainText('Saldo por pagar al hotel');
+    await expect(dialog.getByRole('region', { name: 'Proveedores', exact: true })).toContainText(/Saldo por pagar al proveedor\s*105\.000 ARS/);
+    await expect(dialog.getByRole('region', { name: 'Hotel · Patagonia Suites' })).toContainText(/Saldo por pagar al hotel\s*16\.560 ARS/);
+    await expect(dialog.getByRole('region', { name: 'Comisión de vendedor' })).toContainText(/Saldo por pagar al vendedor\s*0 ARS/);
     await expect(dialog.getByRole('link', { name: 'Abrir reserva' })).toHaveAttribute('href', '/admin/ventas/fixture-r1');
     if (hotelTrigger) {
       await expect(page.getByRole('dialog')).toHaveCount(1);
       await dialog.getByRole('button', { name: 'Volver a la cuenta' }).click();
       await expect(dialog.getByRole('region', { name: 'Cuenta de Patagonia Suites' })).toBeVisible();
+      await dialog.getByRole('listitem').filter({ hasText: 'DEMO-1001' }).getByRole('button', { name: 'Ver cobros del pasajero' }).click();
+      await expect(dialog.getByText('Cobrado neto')).toBeInViewport();
+      await dialog.getByRole('button', { name: 'Volver a la cuenta' }).click();
     }
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
@@ -1090,6 +1103,9 @@ test('payment detail opens from every tab and highlights the movement selected i
   await sections.getByRole('button', { name: 'Proveedores', exact: true }).click();
   await search.fill('DEMO-1001');
   await providerRow(page).getByRole('button', { name: 'Ver detalle de la reserva DEMO-1001' }).click();
+  await expect(dialog.getByText('6,19% de la venta neta')).toBeInViewport();
+  expect(await dialog.locator('.finance-detail-scroll').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await dialog.screenshot({ path: testInfo.outputPath('liquidacion-reserva-mobile.png') });
   await dialog.getByRole('button', { name: 'Ir al movimiento seleccionado' }).click();
   const selected = dialog.locator('[aria-current="true"]');
   await expect(selected).toBeFocused();
@@ -1100,6 +1116,18 @@ test('payment detail opens from every tab and highlights the movement selected i
   await dialog.getByRole('button', { name: 'Cerrar' }).click();
   await expect(dialog).toBeHidden();
   await expect(search).toHaveValue('DEMO-1001');
+  await sections.getByRole('button', { name: 'Liquidaciones', exact: true }).click();
+  await search.fill('DEMO-1031');
+  await page.getByRole('button', { name: 'Ver detalle de la reserva DEMO-1031' }).click();
+  await expect(dialog.getByRole('region', { name: 'Resumen económico' })).toContainText(/\$\s*117\.440/);
+  await expect(dialog.getByRole('region', { name: 'Proveedores', exact: true })).toHaveCount(0);
+  await expect(dialog.getByText('Costo del proveedor')).toHaveCount(0);
+  await expect(dialog.getByText('Parcial · faltan saldos')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cerrar' }).click();
+  await search.fill('DEMO-1002');
+  await page.getByRole('button', { name: 'Ver detalle de la reserva DEMO-1002' }).click();
+  await expect(dialog.locator('.settlement-totals [data-part="loss"]')).toContainText(/-\$\s*12\.720/);
+  await expect(dialog.locator('.settlement-bar')).toHaveCount(0);
 });
 
 test('liquidation cards and state filter stay in sync and clear alongside search and hotel', async ({ page }, testInfo) => {

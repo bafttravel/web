@@ -5,7 +5,7 @@ import { reservationBusinessStatus, reservationStatusLabels } from '../reservas/
 import { computeVentaFinance, normalizeFinanceMovementType } from '../sales/finance.ts';
 import { commissionPaymentMethod, isCashPayment, providerCostIssueLabels, recordedPaymentCollector, reservationFinancials, type BusinessReservation } from './calculations.ts';
 import { currencyCode } from './currency.ts';
-import { effectiveLedger, providerPaymentsTotal, sortFinanceRecordsByCreation } from './finance.ts';
+import { effectiveLedger, reservationLiquidation, sortFinanceRecordsByCreation } from './finance.ts';
 import type { LedgerEntry, PaymentRecord } from './types';
 
 export type FinanceDetailReservation = BusinessReservation & {
@@ -96,20 +96,29 @@ export function buildFinanceReservationDetail({
     : null;
   const active = effectiveLedger(ledger);
   const knownProviderNames = new Map((ops?.providers ?? []).map((provider) => [provider.providerId, provider.name]));
-  const cancelledWithoutService = reservation?.status === 'cancelled' && finance?.serviceExecuted === false;
-  const providers = reservation && finance ? finance.providers.map((provider) => {
-    const paid = currency ? providerPaymentsTotal(active, reservation.id, provider.providerId, currency) : null;
-    const cost = cancelledWithoutService ? 0 : provider.amount;
-    return {
-      id: provider.providerId, name: provider.name || 'Proveedor sin nombre', cost,
-      commission: cancelledWithoutService ? 0 : provider.commission,
-      rateOrigin: rateOrigins?.providers.get(provider.providerId),
-      paid,
-      payable: cost === null || paid === null || !finance.moneyComplete ? null : Math.max(0, cost - paid),
-      paymentExcess: cost === null || paid === null || !finance.moneyComplete ? null : Math.max(0, paid - cost),
-      servicePending: !cancelledWithoutService && !finance.serviceExecuted,
-    };
-  }) : [];
+  const liquidation = reservation && finance && sale
+    ? reservationLiquidation(reservation, finance, sale, active, currency, partyNames, partyNames) : null;
+  const cancelled = reservation?.status === 'cancelled';
+  const cancelledWithoutService = cancelled && !finance?.serviceExecuted;
+  const providers = (liquidation?.providers ?? []).map(provider => ({
+    id: provider.id, name: provider.name, rule: provider.rule,
+    cost: cancelledWithoutService ? 0 : provider.amount,
+    commission: cancelledWithoutService ? 0 : provider.commission,
+    rateOrigin: rateOrigins?.providers.get(provider.id),
+    paid: provider.paid,
+    payable: cancelledWithoutService ? 0 : provider.payable,
+    paymentExcess: cancelledWithoutService ? provider.paid : provider.paymentExcess ?? null,
+    servicePending: !cancelledWithoutService && !finance?.serviceExecuted,
+  }));
+  const hotel = liquidation?.hotel;
+  const vendor = liquidation?.vendor;
+  const validVendor = finance?.vendorComplete && !cancelled && reservation?.referredBy?.payoutStatus !== 'cancelled';
+  const amountsDue = [
+    ...providers.map(provider => provider.payable),
+    ...(hotel ? [hotel.payable] : []),
+    ...(vendor ? [validVendor ? vendor.payable : null] : []),
+  ];
+  const knownDue = amountsDue.filter(value => value !== null);
 
   return {
     reservation: reservation ? {
@@ -121,17 +130,30 @@ export function buildFinanceReservationDetail({
       archivedTotal: archived && Number.isFinite(reservation.amountTotal) ? reservation.amountTotal : null,
     } : null,
     archived,
+    settlement: liquidation && finance && !cancelled ? {
+      total: liquidation.total, result: liquidation.commission, review: liquidation.commissionReviewReason,
+      base: finance.base, providerCost: liquidation.providerCost,
+      payable: amountsDue.length && !knownDue.length ? null : knownDue.reduce((sum, value) => sum + value, 0),
+      partial: knownDue.length !== amountsDue.length,
+      estimate: reservation?.status === 'pending',
+    } : null,
     sale: sale ? {
+      baseTotal: passengerNeedsReview ? null : sale.baseTotal,
+      adjustments: passengerNeedsReview ? [] : sale.priceMovements.map(({ kind, amount }) => ({ label: passengerMovementLabels[kind], amount })),
       billedTotal: passengerNeedsReview ? null : sale.billedTotal,
+      refunded: passengerNeedsReview ? null : sale.refunded,
       totalPaid: passengerNeedsReview ? null : sale.totalPaid,
       balance: passengerNeedsReview ? null : sale.balance,
       pendingAmount: sale.pendingAmount, paidViaReservaFallback: sale.paidViaReservaFallback,
     } : null,
     providers,
-    providerCostIssue: finance?.providerCostIssue ? providerCostIssueLabels[finance.providerCostIssue] : null,
+    providerCostIssue: providers.length && finance?.providerCostIssue ? providerCostIssueLabels[finance.providerCostIssue] : null,
     referral: reservation?.referredBy ? {
       name: reservation.referredBy.vendorName || 'Vendedor sin nombre',
       amount: finance?.vendorComplete === false ? null : finance?.vendorCommission ?? reservation.referredBy.commissionAmount,
+      rate: vendor?.rate, paid: validVendor ? vendor?.paid ?? null : null,
+      payable: validVendor ? vendor?.payable ?? null : null,
+      waiting: vendor?.status === 'waiting',
       currency: currencyCode(reservation.referredBy.commissionCurrency), status: referralStatus(reservation.referredBy.payoutStatus).label,
       paidAt: reservation.referredBy.payoutAt,
     } : null,
@@ -140,21 +162,18 @@ export function buildFinanceReservationDetail({
         const { href, label } = attachmentPreviewInfo({ name, url, type: typeof type === 'string' ? type : undefined });
         return { id, name: name || 'Archivo adjunto', href, label };
       }),
-    hotel: seller && finance ? {
+    hotel: seller && finance && hotel ? {
       name: seller, commissionMethod: ops?.commissionMethod || null,
       rateOrigin: rateOrigins?.hotel,
       commissionEditable: !!currency && reservation?.status !== 'cancelled',
       commissionParts: finance.commissionBreakdown,
+      rates: hotel.rates,
       rules: ops?.commissions ?? null,
-      commission: finance.commissionComplete ? finance.hotelCommission : null,
-      retained: finance.hotelPaymentProvisional || finance.hotelReceiptReview ? null : finance.hotelCommissionRetained,
-      collected: finance.hotelReceiptReview ? null : finance.collectedByHotel,
-      paid: currency ? finance.hotelPaidInMoney : null, received: currency ? finance.hotelReceivedInMoney : null,
-      compensatedPayable: finance.hotelPayableOffset, compensatedReceivable: finance.hotelReceivableOffset,
-      payable: finance.hotelPaymentProvisional ? null : finance.hotelPayable,
-      receivable: finance.hotelReceiptReview ? null : finance.hotelReceivable,
-      paymentExcess: finance.hotelPaymentProvisional ? null : finance.hotelPaymentExcess,
-      receiptExcess: finance.hotelReceiptReview ? null : finance.hotelReceiptExcess,
+      commission: hotel.amount, retained: hotel.retained, collected: hotel.collected,
+      paid: currency ? hotel.paid : null, received: currency ? hotel.received : null,
+      compensatedPayable: hotel.compensatedPayable, compensatedReceivable: hotel.compensatedReceivable,
+      payable: hotel.payable, receivable: hotel.receivable,
+      paymentExcess: hotel.paymentExcess ?? null, receiptExcess: hotel.receiptExcess ?? null,
     } : null,
     passengerMovements: sortFinanceRecordsByCreation(payments).map((payment) => {
       const type = normalizeFinanceMovementType(payment);
