@@ -158,7 +158,7 @@ export async function snapshotOperations(
       const party = parties.get(p.providerId);
       if (!party || party.kind !== 'provider') throw new Error('Revisá el proveedor configurado para esta excursión.');
       if (!party.active && !allowInactive.includes(p.providerId)) throw new Error(`${party.name} está inactivo`);
-      return { ...p, name: party.name, rateBasis: 'baft_commission' as const, rateSource: 'catalog' as const,
+      return { ...p, name: party.name, rateBasis: 'baft_commission_net_sale' as const, rateSource: 'catalog' as const,
         zeroCostConfirmed: p.rule?.value === 0 && packageOps?.costsComplete === true };
     }),
     costsComplete: preserveProviders?.costsComplete ?? (Boolean(providerRules.length) && (packageOps?.costsComplete ?? false)),

@@ -46,7 +46,7 @@ function currentProviders(reservation: BusinessReservation, ledger: LedgerEntry[
     const rule = valid ? commissionRuleSchema.safeParse(configured.get(providerId)).data ?? null : null;
     return {
       providerId, name: party?.name || previous.find(p => p.providerId === providerId)?.name || 'Proveedor sin nombre',
-      rule, rateBasis: 'baft_commission', rateSource: 'catalog',
+      rule, rateBasis: 'baft_commission_net_sale', rateSource: 'catalog',
       zeroCostConfirmed: rule?.value === 0 && excursion?.costsComplete === true,
       ...(conflict ? { needsReconciliation: true } : {}),
     };

@@ -1120,23 +1120,25 @@ test('payment detail opens from every tab and highlights the movement selected i
   await expect(dialog.locator('.settlement-bar')).toHaveCount(0);
 });
 
-test('liquidation and mobile detail separate extras from BAFT earnings and supplier costs', async ({ page }) => {
+test('liquidation and mobile detail pay all extras to the supplier without increasing BAFT earnings', async ({ page }) => {
   await page.goto('/e2e/admin-design?screen=finance&legacy=extras');
   await page.getByRole('button', { name: 'Liquidaciones', exact: true }).click();
   await page.getByRole('searchbox', { name: 'Buscar en la lista' }).fill('DEMO-1006');
   const row = page.getByRole('table').locator('tbody tr');
-  await expect(row.locator('[data-label="Venta neta"]')).toContainText(/Adicionales sin margen: \$\s*1\.200\.000/);
+  await expect(row.locator('[data-label="Venta neta"]')).toContainText(/Adicionales para el proveedor: \$\s*1\.200\.000/);
+  await expect(row.locator('[data-label="Proveedores"] [data-tone="payable"]')).toContainText(/\$\s*2\.880\.000/);
   await expect(row.locator('[data-label="Resultado BAFT"]')).toHaveText(/\$\s*210\.000$/);
   await expect(page.getByRole('article', { name: 'Resultado BAFT' }).locator('strong')).toHaveText(/\$\s*210\.000$/);
   await page.setViewportSize({ width: 390, height: 844 });
   await row.getByRole('button', { name: 'Ver detalle de la reserva DEMO-1006' }).click();
   const summary = page.getByRole('region', { name: 'Resumen económico' });
   await expect(summary.locator('.settlement-totals dd:first-of-type')).toHaveText([
-    /\$\s*3\.300\.000$/, /\$\s*1\.680\.000$/, /\$\s*3\.090\.000$/, /\$\s*210\.000$/,
+    /\$\s*3\.300\.000$/, /\$\s*2\.880\.000$/, /\$\s*3\.090\.000$/, /\$\s*210\.000$/,
   ]);
   await expect(summary).toContainText('6,36% de la venta neta');
-  await expect(summary.locator('.settlement-shares [data-part="extras"]')).toContainText('36,36%');
-  await expect(summary.locator('.settlement-bar span')).toHaveCount(4);
+  await expect(summary.locator('.settlement-shares [data-part="provider"]')).toContainText('87,27%');
+  await expect(summary).toContainText(/incluye \$\s*1\.200\.000 de adicionales sin margen/);
+  await expect(summary.locator('.settlement-bar span')).toHaveCount(3);
   expect(await summary.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 

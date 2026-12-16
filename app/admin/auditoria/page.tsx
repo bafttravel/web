@@ -52,7 +52,7 @@ const fieldLabels: Record<string, string> = {
   selectedExtras: 'Adicionales', snapshotId: 'Identificador de la copia', nextAttemptAt: 'Próximo intento',
   superadministrador: 'Superadministrador',
   eventoOrigen: 'Evento de origen', registroOrigen: 'Registro de origen', revisión: 'Por revisar',
-  costoProveedor: 'Costo del proveedor', comisiónBAFT: 'Comisión bruta de BAFT', pagadoProveedor: 'Pagado al proveedor',
+  criterioProveedor: 'Cálculo del proveedor', costoProveedor: 'Costo del proveedor', comisiónBAFT: 'Comisión bruta de BAFT', pagadoProveedor: 'Pagado al proveedor',
   pendienteProveedor: 'Pendiente al proveedor', excedenteProveedor: 'Excedente del proveedor',
   comisiónHotel: 'Comisión del hotel', pagarHotel: 'Por pagar al hotel', cobrarHotel: 'Por cobrar al hotel',
   resultadoBAFT: 'Resultado BAFT', condicionesHotel: 'Tarifas del hotel', actualizadasPorRevisar: 'Actualizadas por revisar',

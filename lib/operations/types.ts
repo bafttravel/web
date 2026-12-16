@@ -66,8 +66,8 @@ export type ReservationOperations = Omit<ReservationOperationsInput, 'providerId
   providers: Array<{
     providerId: string; name: string; rule: CommissionRule | null; zeroCostConfirmed?: boolean; rateSource?: 'catalog' | 'manual';
     needsReconciliation?: boolean;
-    /** Unmarked snapshots predate the inversion. Used for the historical before/after comparison. */
-    rateBasis?: 'baft_commission';
+    /** Audit only: unmarked = provider rate; baft_commission = payout from the excursion base. */
+    rateBasis?: 'baft_commission' | 'baft_commission_net_sale';
   }>;
   costsComplete: boolean;
   version: 1;
