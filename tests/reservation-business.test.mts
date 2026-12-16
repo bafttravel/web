@@ -34,23 +34,14 @@ test('Ventas encuentra códigos de reserva con o sin ceros y acepta el prefijo d
   assert.deepEqual(salesReservationCodeValues('9007199254740993'), ['9007199254740993']);
 });
 
-test('Ventas encuentra la 000106 por salida, pago o realización aunque esté detrás de cientos de ventas', async () => {
-  const date = '2026-12-03';
-  const sale = { date, packageId: 'sur', status: 'reserved', amountTotal: 25000000, currency: 'ars', createdByAdmin: true };
-  const payment = { amount: sale.amountTotal, currency: 'ars', status: 'paid', movementType: 'payment' };
-  function doc(id: string, fields: Record<string, unknown>, payments: unknown[] = []) {
-    return {
-      id, data: () => fields, get: (key: string) => fields[key],
-      ref: { firestore: { runTransaction: async () => ({ docs: payments.map(data => ({ data: () => data })) }) } },
-    };
-  }
-  const reservations = [
-    ...Array.from({ length: 260 }, (_, i) => doc(`recent${i}`, { ...sale, createdAt: 500 - i })),
-    doc('target', { ...sale, createdAt: 100, serviceExecutedAt: 150, reservationCode: '000106',
-      selectedExtras: [{ label: 'Navegación' }] }, [payment]),
-    doc('cancelled', { ...sale, createdAt: 90, status: 'cancelled', serviceExecutedAt: 150 }, [payment]),
-    doc('other-day', { ...sale, date: '2026-12-04', createdAt: 80, serviceExecutedAt: 150 }, [payment]),
-  ];
+function saleDoc(id: string, fields: Record<string, unknown>, payments: unknown[] = []) {
+  return {
+    id, data: () => fields, get: (key: string) => fields[key],
+    ref: { firestore: { runTransaction: async () => ({ docs: payments.map(data => ({ data: () => data })) }) } },
+  };
+}
+
+function salesDb(reservations: ReturnType<typeof saleDoc>[], orders: ReturnType<typeof saleDoc>[] = []) {
   function query(rows: typeof reservations) {
     return {
       where: (field: string, op: string, value: string | unknown[]) =>
@@ -60,8 +51,20 @@ test('Ventas encuentra la 000106 por salida, pago o realización aunque esté de
       get: async () => ({ docs: rows, size: rows.length, empty: !rows.length }),
     };
   }
-  const orders = [doc('recent249', { items: [{ date }], status: 'pending', createdAt: 251 })];
-  const db = { collection: (name: string) => query(name === 'reservas' ? reservations : orders) } as unknown as Firestore;
+  return { collection: (name: string) => query(name === 'reservas' ? reservations : orders) } as unknown as Firestore;
+}
+
+test('Ventas encuentra la 000106 por salida, pago o realización aunque esté detrás de cientos de ventas', async () => {
+  const date = '2026-12-03';
+  const sale = { date, packageId: 'sur', status: 'reserved', amountTotal: 25000000, currency: 'ars', createdByAdmin: true };
+  const payment = { amount: sale.amountTotal, currency: 'ars', status: 'paid', movementType: 'payment' };
+  const db = salesDb([
+    ...Array.from({ length: 260 }, (_, i) => saleDoc(`recent${i}`, { ...sale, createdAt: 500 - i })),
+    saleDoc('target', { ...sale, createdAt: 100, serviceExecutedAt: 150, reservationCode: '000106',
+      selectedExtras: [{ label: 'Navegación' }] }, [payment]),
+    saleDoc('cancelled', { ...sale, createdAt: 90, status: 'cancelled', serviceExecutedAt: 150 }, [payment]),
+    saleDoc('other-day', { ...sale, date: '2026-12-04', createdAt: 80, serviceExecutedAt: 150 }, [payment]),
+  ], [saleDoc('recent249', { items: [{ date }], status: 'pending', createdAt: 251 })]);
   const search = async (filters: Record<string, string>) => {
     const page = await readSalesPage(db, new URLSearchParams({ desde: date, hasta: date, ...filters }));
     assert.ok(!('error' in page));
@@ -76,7 +79,10 @@ test('Ventas encuentra la 000106 por salida, pago o realización aunque esté de
   }
   assert.equal((await search({ q: '106', statuses: 'completed', package: 'sur', extraName: 'navegacion', channel: 'admin' })).total, 1);
   assert.equal((await search({ q: '106', statuses: 'reserved' })).total, 0);
-  assert.equal((await search({ q: '106', extras: 'without' })).total, 0);
+  assert.deepEqual((await search({ q: '106', extras: 'without' })).sequence, [['reservation', 'recent106']]);
+  assert.equal((await search({ q: '#106', extras: 'without' })).total, 0);
+  assert.equal((await search({ q: '106' })).total, 2);
+  assert.deepEqual((await search({ q: '#000106' })).sequence, [['reservation', 'target']]);
   assert.equal((await search({ q: '106', desde: '2026-12-04', hasta: '2026-12-04' })).total, 0);
 
   // A reservation and an order with the same instant and ID straddle a page boundary.
@@ -95,6 +101,52 @@ test('Ventas encuentra la 000106 por salida, pago o realización aunque esté de
   } while (cursor);
   assert.equal(seen.size, 262);
   assert.ok(seen.has('order:recent249') && seen.has('reservation:recent249'));
+});
+
+test('Ventas combina términos de cliente, pasajeros, operación y cobros sin depender del orden o las tildes', async () => {
+  const db = salesDb([saleDoc('venta', {
+    reservationCode: '000106', customerName: 'José Pérez', customerPhone: '+54 9 (11) 2345-6789',
+    customerEmail: 'jose@prueba.test', customerDocument: '36.532.881', passengerDetails: [{ firstName: 'Inés', lastName: 'Ruiz', document: 'AB-1489' }],
+    operations: { sellerHotelId: 'h', sellerHotelName: 'Los Álamos', pickupHotelName: 'Austral', channel: 'whatsapp',
+      providers: [{ name: 'Navegantes' }], serviceExecuted: true },
+    referredBy: { vendorName: 'Lucía Santos' }, packageTitle: 'Safari Azul', selectedExtras: [{ label: 'Traslado' }],
+    status: 'reserved', amountTotal: 20000000, currency: 'ars', date: '2026-12-03', createdAt: '2026-12-03T01:30:00Z',
+  }, [
+    { amount: 5000000, status: 'paid', movementType: 'adjustment', currency: 'ars' },
+    { amount: 25000000, status: 'paid', method: 'card', currency: 'ars' },
+  ])], [saleDoc('order', { items: [{ packageTitle: 'Glaciar' }], customer: { name: 'Ángel', phone: '451-5484' },
+    amountTotal: 432100, status: 'pending', currency: 'ars' })]);
+  for (const q of ['PEREZ safar', 'jose@prueba 36532881', 'ines ab1489 JOSE', '1123456789',
+    'austral navega alamos lucia', 'traslado WhatsApp', '03/12/2026 02/12/2026', 'confirmada realizada tarjeta',
+    '250000', '$ 250.000,00 ars']) {
+    assert.deepEqual((await readSalesPage(db, new URLSearchParams({ q }))).sequence, [['reservation', 'venta']], q);
+  }
+  assert.deepEqual((await readSalesPage(db, new URLSearchParams({ q: 'angel 4515484 glaciar' }))).sequence, [['order', 'order']]);
+  assert.equal((await readSalesPage(db, new URLSearchParams({ q: 'safari 200000' }))).total, 0);
+  assert.equal((await readSalesPage(db, new URLSearchParams({ q: 'angel perez' }))).total, 0);
+});
+
+test('Ventas ordena todo el resultado antes de paginar y usa el importe ajustado visible', async () => {
+  const rows = Array.from({ length: 12 }, (_, i) => saleDoc(`r${i + 1}`, {
+    packageTitle: `Paseo ${12 - i}`, customerName: i === 0 ? 'Álvaro' : `Cliente ${i}`, reservationCode: String(i + 1),
+    date: `2026-12-${String(12 - i).padStart(2, '0')}`, createdAt: i + 1, currency: 'ars', amountTotal: (i + 1) * 100, status: 'reserved',
+  }, i === 0 ? [{ amount: 3000, status: 'paid', movementType: 'adjustment', currency: 'ars' }] : []));
+  const db = salesDb([...rows.reverse(), saleDoc('missing', { date: 'sin-fecha', status: 'reserved' })]);
+  const forward = Array.from({ length: 12 }, (_, i) => `r${i + 1}`);
+  for (const sort of ['package', 'customer', 'code', 'date', 'createdAt', 'amount']) {
+    for (const direction of ['asc', 'desc']) {
+      const params = new URLSearchParams({ sort, direction, limit: '10' });
+      const first = await readSalesPage(db, params);
+      assert.ok(first.nextCursor);
+      params.set('cursor', first.nextCursor);
+      const second = await readSalesPage(db, params);
+      assert.equal(second.nextCursor, null);
+      const expected = sort === 'amount' ? [...forward.slice(1), 'r1'] : [...forward];
+      if (['package', 'date'].includes(sort)) expected.reverse();
+      if (direction === 'desc') expected.reverse();
+      assert.deepEqual([...first.sequence!, ...second.sequence!].map(([, id]) => id), [...expected, 'missing'], `${sort} ${direction}`);
+    }
+  }
 });
 
 test('reserva manual permite fichas parciales, checkout exige identidad y deriva edad a la salida', () => {

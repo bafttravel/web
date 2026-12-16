@@ -3,8 +3,7 @@ import { formatReservationExtras } from '@/lib/reservas/customer-extras';
 
 import { reservationOperationLabels } from '@/lib/admin/reservation-operation-labels';
 import { salesChannelLabel } from '@/lib/admin/sales-channels';
-import { salesReservationCodeQuery } from '@/lib/admin/sales-search';
-import { activeSalesStatuses, isRealizedSale, orderSalesStatus, type SalesDaySummary, type SalesReservation } from '@/lib/admin/sales-page';
+import { activeSalesStatuses, defaultSalesSort, isRealizedSale, orderSalesStatus, orderStatusLabel, type SalesDaySummary, type SalesReservation, type SalesSort } from '@/lib/admin/sales-page';
 import { fractionDigitsForCents } from '@/lib/utils/currency';
 import AdminDatePicker from '@/components/admin/AdminDatePicker';
 import { adminDateLabel, adminDateTimeLabel } from '@/lib/admin/dates';
@@ -13,6 +12,9 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Ban,
   Calendar,
   Copy,
@@ -113,25 +115,33 @@ type DialogState =
 type SaleRow = { kind: 'reservation'; id: string; reservation: SalesReservation } |
   { kind: 'order'; id: string; order: Order; people: number; filterStatus: ReservationStatus };
 
-function getOrderCommercialStatusLabel(order: Order): string {
-  switch (order.status) {
-    case 'paid':
-      return 'Pago aprobado';
-    case 'pending':
-      return 'Pago pendiente';
-    case 'failed':
-      return 'Pago fallido';
-    case 'cancelled':
-      return 'Cancelada';
-    case 'expired':
-      return 'Expirada';
-    case 'needs_review':
-      return 'Revisión manual';
-    case 'checkout_started':
-      return 'Checkout iniciado';
-    default:
-      return 'Creada';
-  }
+const sortLabels = {
+  package: 'Paquete', code: 'Código', customer: 'Cliente', date: 'Fecha', createdAt: 'Compra', amount: 'Monto',
+};
+
+function SalesSortHeader({ fields, sorting, onSort }: {
+  fields: SalesSort['sort'][]; sorting: SalesSort; onSort: (sorting: SalesSort) => void;
+}) {
+  const current = fields.includes(sorting.sort);
+  return (
+    <TableHead scope="col" aria-sort={current ? (sorting.direction === 'asc' ? 'ascending' : 'descending') : undefined}>
+      <div className="admin-sales-sort">
+        {fields.map(sort => {
+          const active = sorting.sort === sort;
+          const direction = active && sorting.direction === 'asc' ? 'desc' : 'asc';
+          const Icon = !active ? ArrowUpDown : sorting.direction === 'asc' ? ArrowUp : ArrowDown;
+          const label = sort === 'date' ? 'fecha de excursión' : sort === 'createdAt' ? 'fecha de compra' : sortLabels[sort].toLowerCase();
+          const action = `Ordenar por ${label}, ${direction === 'asc' ? 'ascendente' : 'descendente'}`;
+          return (
+            <button key={sort} type="button" aria-label={action} title={action} aria-pressed={active}
+              onClick={() => onSort({ sort, direction })}>
+              {sortLabels[sort]} <Icon size={15} aria-hidden="true" />
+            </button>
+          );
+        })}
+      </div>
+    </TableHead>
+  );
 }
 
 export default function ReservasPage() {
@@ -155,6 +165,7 @@ export default function ReservasPage() {
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<(typeof paymentOptions)[number]['value']>('all');
 
   const [itemsPerPage, setItemsPerPage] = useState(10);
+  const [sorting, setSorting] = useState<SalesSort>(defaultSalesSort);
 
   const [dialog, setDialog] = useState<DialogState>({ type: 'none' });
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
@@ -181,11 +192,11 @@ export default function ReservasPage() {
     return () => clearTimeout(timer);
   }, [searchInput, extraName]);
 
-  const activeView = statusFilters === activeSalesStatuses || (statusFilters === null && !salesReservationCodeQuery(searchTerm));
+  const activeView = statusFilters === activeSalesStatuses || (statusFilters === null && !searchTerm.trim().startsWith('#'));
   const hasFilters = Boolean(searchInput || searchTerm || filterPackageId !== 'all' || departureFrom || departureTo ||
     extrasFilter !== 'all' || extraName || extraTerm || paymentMethodFilter !== 'all' || !activeView);
   const params = new URLSearchParams({ q: searchTerm, package: filterPackageId, desde: departureFrom, hasta: departureTo, channel: paymentMethodFilter,
-    extras: extrasFilter, extraName: extraTerm, limit: String(itemsPerPage) });
+    extras: extrasFilter, extraName: extraTerm, limit: String(itemsPerPage), ...sorting });
   if (statusFilters) params.set('statuses', statusFilters.join(','));
   const query = params.toString();
   const cursors = pagination.query === query ? pagination.cursors : [];
@@ -703,8 +714,10 @@ export default function ReservasPage() {
                   <Input
                     id="sales-search"
                     type="search"
-                    aria-label="Buscar ventas por código, nombre, email, paquete o ID"
-                    placeholder="Código, nombre o email…"
+                    aria-label="Buscar ventas por cliente, pasajero, código, excursión, importe u otros datos"
+                    title="Combiná palabras para buscar. Usá #000106 para buscar un código exacto."
+                    placeholder="Cliente, código, teléfono…"
+                    maxLength={200}
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
                     className="[&::-webkit-search-cancel-button]:hidden"
@@ -831,10 +844,10 @@ export default function ReservasPage() {
                       onCheckedChange={(checked) => togglePageSelection(checked === true)}
                     />
                   </TableHead>
-                  <TableHead className="px-4">Paquete</TableHead>
-                  <TableHead>Cliente</TableHead>
-                  <TableHead>Fecha</TableHead>
-                  <TableHead>Monto</TableHead>
+                  <SalesSortHeader fields={['package', 'code']} sorting={sorting} onSort={setSorting} />
+                  <SalesSortHeader fields={['customer']} sorting={sorting} onSort={setSorting} />
+                  <SalesSortHeader fields={['date', 'createdAt']} sorting={sorting} onSort={setSorting} />
+                  <SalesSortHeader fields={['amount']} sorting={sorting} onSort={setSorting} />
                   <TableHead className="w-[220px] px-4 text-center">Acciones</TableHead>
                 </TableRow>
               </TableHeader>
@@ -869,7 +882,7 @@ export default function ReservasPage() {
                                    Orden
                                  </Badge>
                                  <Badge variant="outline" className="admin-reservation-status" data-reservation-status={sale.filterStatus}>
-                                   {getOrderCommercialStatusLabel(order)}
+                                   {orderStatusLabel(order)}
                                  </Badge>
                                 <span className="text-[11px] text-gray-400 font-mono">{order.id}</span>
                               </div>

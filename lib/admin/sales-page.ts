@@ -5,6 +5,9 @@ import { reservationServiceExecuted } from '../reservas/business-status.ts';
 export const commercialSalesStatuses = ['pending', 'reserved', 'completed'] as const;
 export const activeSalesStatuses = [...commercialSalesStatuses, 'realized'] as const;
 export const salesStatuses = [...activeSalesStatuses, 'cancelled'] as const;
+export const salesSortFields = ['package', 'code', 'customer', 'date', 'createdAt', 'amount'] as const;
+export type SalesSort = { sort: typeof salesSortFields[number]; direction: 'asc' | 'desc' };
+export const defaultSalesSort: SalesSort = { sort: 'createdAt', direction: 'desc' };
 
 export function isRealizedSale(reservation: Reservation) {
   return reservation.status !== 'cancelled' && reservationServiceExecuted(reservation);
@@ -18,6 +21,19 @@ export function orderSalesStatus(order: Order) {
   if (order.status === 'paid') return 'completed';
   if (order.status === 'failed' || order.status === 'cancelled' || order.status === 'expired') return 'cancelled';
   return 'pending';
+}
+
+export function orderStatusLabel(order: Order) {
+  switch (order.status) {
+    case 'paid': return 'Pago aprobado';
+    case 'pending': return 'Pago pendiente';
+    case 'failed': return 'Pago fallido';
+    case 'cancelled': return 'Cancelada';
+    case 'expired': return 'Expirada';
+    case 'needs_review': return 'Revisión manual';
+    case 'checkout_started': return 'Checkout iniciado';
+    default: return 'Creada';
+  }
 }
 
 export type SalesDaySummary = {

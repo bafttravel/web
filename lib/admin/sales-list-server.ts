@@ -1,4 +1,4 @@
-import { Timestamp, type Firestore, type Query, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
+import { FieldPath, type Firestore, type Query, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import type { Reservation } from '@/components/landing-reserva/types';
 import type { Order } from '@/types';
@@ -6,49 +6,84 @@ import { reservationBusinessStatus } from '../reservas/business-status.ts';
 import { formatReservationExtras } from '../reservas/customer-extras.ts';
 import { computeVentaFinance, type VentaFinance } from '../sales/finance.ts';
 import { reservationPaymentsAt } from '../sales/reservation-payments-server.ts';
-import { dateOnly, matchesDepartureRange } from './dates.ts';
-import { activeSalesStatuses, commercialSalesStatuses, isRealizedSale, orderSalesStatus, reservationSalesChannel, salesStatuses, type SalesReservation } from './sales-page.ts';
+import { adminCreationTime, dateOnly, matchesDepartureRange } from './dates.ts';
+import { activeSalesStatuses, commercialSalesStatuses, defaultSalesSort, isRealizedSale, orderSalesStatus, reservationSalesChannel, salesSortFields, salesStatuses, type SalesReservation, type SalesSort } from './sales-page.ts';
+import { createSalesSearch } from './sales-match.ts';
 import { matchesSalesExtras, normalizeSalesReservationCode, salesExtrasFilters, salesReservationCodeQuery, salesReservationCodeValues } from './sales-search.ts';
 
-const cursorDate = z.union([z.tuple([z.number().int().min(-62135596800).max(253402300799), z.number().int().min(0).max(999999999)]), z.string(), z.number(), z.null()]);
-const cursorSchema = z.object({
+const sortSchema = z.object({ sort: z.enum(salesSortFields), direction: z.enum(['asc', 'desc']) });
+const cursorSchema = sortSchema.extend({
   collection: z.enum(['reservas', 'orders']),
-  position: z.tuple([cursorDate, z.string().min(1).max(1500).regex(/^[^/]+$/)]),
+  id: z.string().min(1).max(1500).regex(/^[^/]+$/),
+  createdAt: z.number().nullable(),
+  value: z.union([z.string(), z.number()]).nullable(),
 });
 type Cursor = z.infer<typeof cursorSchema>;
 type Entry = Cursor & { doc: QueryDocumentSnapshot; finance?: VentaFinance };
 const batchSize = 24;
+const collator = new Intl.Collator('es-AR', { numeric: true, sensitivity: 'base' });
 
-function entry(collection: Cursor['collection'], doc: QueryDocumentSnapshot): Entry {
-  const date = doc.get('createdAt');
-  const sortDate = date instanceof Timestamp ? [date.seconds, date.nanoseconds] as [number, number] :
-    typeof date === 'number' || typeof date === 'string' ? date : null;
-  return { collection, doc, position: [sortDate, doc.id] };
+function entry(collection: Cursor['collection'], doc: QueryDocumentSnapshot, sort: SalesSort): Entry {
+  const createdAt = adminCreationTime(doc.get('createdAt')) ?? null;
+  return { ...sort, collection, doc, id: doc.id, createdAt, value: createdAt };
 }
 
-function dateType(date: Cursor['position'][0]) {
-  if (typeof date === 'string') return 3;
-  if (Array.isArray(date)) return 2;
-  return typeof date === 'number' ? 1 : 0;
+function sortValue(item: Entry, row: Reservation | Order, total: number | null) {
+  const order = 'items' in row;
+  switch (item.sort) {
+    case 'createdAt': return item.createdAt;
+    case 'customer': return (order ? row.customer?.name : row.customerName)?.trim() || null;
+    case 'package': return (order ? row.items?.[0]?.packageTitle : row.packageTitle || row.experienceTitle)?.trim() || null;
+    case 'code': return order ? null : String(row.reservationCode ?? '').trim() || null;
+    case 'amount': return Number.isSafeInteger(total) ? total : null;
+    case 'date': {
+      const date = order ? row.items?.[0]?.date : row.date;
+      return dateOnly(date) ? date : null;
+    }
+  }
 }
 
-// A single stable position across both collections, even for simultaneous purchases.
-function newest(a: Cursor, b: Cursor) {
-  const [left, leftId] = a.position;
-  const [right, rightId] = b.position;
-  const typeOrder = dateType(right) - dateType(left);
-  if (typeOrder) return typeOrder;
-  const dateOrder = Array.isArray(left) && Array.isArray(right) ? right[0] - left[0] || right[1] - left[1]
-    : typeof left === 'string' && typeof right === 'string' ? Buffer.compare(Buffer.from(right), Buffer.from(left))
-    : typeof left === 'number' && typeof right === 'number' ? right - left : 0;
-  return dateOrder || Buffer.compare(Buffer.from(rightId), Buffer.from(leftId)) ||
+// Missing data stays last in either direction. The cursor uses the same tie-breakers as the list.
+function compareSales(a: Cursor, b: Cursor) {
+  if ((a.value === null) !== (b.value === null)) return a.value === null ? 1 : -1;
+  const order = typeof a.value === 'number' && typeof b.value === 'number' ? a.value - b.value
+    : collator.compare(String(a.value), String(b.value));
+  return (a.direction === 'asc' ? order : -order) ||
+    (b.createdAt ?? Number.MIN_SAFE_INTEGER) - (a.createdAt ?? Number.MIN_SAFE_INTEGER) ||
+    Buffer.compare(Buffer.from(b.id), Buffer.from(a.id)) ||
     (a.collection === b.collection ? 0 : a.collection === 'reservas' ? -1 : 1);
 }
 
-export async function saleFinance(doc: QueryDocumentSnapshot) {
+function financeFromPayments(doc: QueryDocumentSnapshot, payments: QueryDocumentSnapshot[]) {
   const data = doc.data() as Parameters<typeof computeVentaFinance>[0];
-  const payments = await reservationPaymentsAt(doc);
-  return computeVentaFinance(data, payments.docs.map((payment) => payment.data()) as Parameters<typeof computeVentaFinance>[1]);
+  return computeVentaFinance(data, payments.map((payment) => payment.data()) as Parameters<typeof computeVentaFinance>[1]);
+}
+
+export async function saleFinance(doc: QueryDocumentSnapshot) {
+  return financeFromPayments(doc, (await reservationPaymentsAt(doc)).docs);
+}
+
+// For consecutive reservation IDs, fetch the batch's movements at the same read time.
+// The last reservation's children sort after the upper bound, so read them separately.
+async function batchPayments(db: Firestore, docs: QueryDocumentSnapshot[]) {
+  const first = docs[0];
+  const last = docs[docs.length - 1];
+  const query = db.collectionGroup('payments').orderBy(FieldPath.documentId())
+    .startAfter(first.ref).endBefore(last.ref)
+    .select('amount', 'currency', 'status', 'method', 'movementType', 'includedInTotal', 'correctedBy');
+  const [payments, tail] = await Promise.all([
+    db.runTransaction(tx => tx.get(query), { readOnly: true, readTime: first.readTime }),
+    reservationPaymentsAt(last),
+  ]);
+  const groups = new Map<string, QueryDocumentSnapshot[]>([[last.id, tail.docs]]);
+  for (const payment of payments.docs) {
+    const parent = payment.ref.parent.parent;
+    if (parent?.parent.path !== 'reservas') continue;
+    const rows = groups.get(parent.id) ?? [];
+    rows.push(payment);
+    groups.set(parent.id, rows);
+  }
+  return groups;
 }
 
 export function verifiedTotal(stored: unknown, finance: VentaFinance) {
@@ -82,13 +117,22 @@ function hasExtras(reservation: Reservation, finance?: VentaFinance, labels = fo
 export async function readSalesPage(db: Firestore, params: URLSearchParams) {
   const search = (params.get('q') ?? '').trim().toLowerCase().slice(0, 200);
   const rawCode = params.get('code');
-  const code = rawCode === null ? salesReservationCodeQuery(search) : normalizeSalesReservationCode(rawCode);
+  const exactOnly = rawCode !== null || search.startsWith('#');
+  const code = rawCode !== null ? normalizeSalesReservationCode(rawCode) : exactOnly ? salesReservationCodeQuery(search) : null;
   if (rawCode !== null && !code) return { error: 'Código de reserva inválido' };
+  const matcher = exactOnly ? null : createSalesSearch(search);
+  const sorting = sortSchema.safeParse({
+    sort: params.get('sort') ?? defaultSalesSort.sort,
+    direction: params.get('direction') ?? defaultSalesSort.direction,
+  });
+  if (!sorting.success) return { error: 'Orden de ventas inválido' };
+  const sort = sorting.data;
   let cursor: Cursor | undefined;
   try {
     const raw = params.get('cursor');
     if (raw && raw.length > 14000) throw new Error('Cursor demasiado largo');
     if (raw) cursor = cursorSchema.parse(JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')));
+    if (cursor && (cursor.sort !== sort.sort || cursor.direction !== sort.direction)) return { error: 'El orden de la página cambió' };
   } catch {
     return { error: 'Página inválida' };
   }
@@ -111,13 +155,10 @@ export async function readSalesPage(db: Firestore, params: URLSearchParams) {
   const matches = (row: { packageId?: string; date?: string; channel?: string }) =>
     (packageId === 'all' || row.packageId === packageId) && (channel === 'all' || row.channel === channel) &&
     (!date || row.date === date) && matchesDepartureRange(row.date, from, to);
-  const matchesText = (fields: unknown[]) => !search || fields.filter(Boolean).join(' ').toLowerCase().includes(search);
-  const exact = code ? await db.collection('reservas').where('reservationCode', 'in', salesReservationCodeValues(code)).get() : null;
-  const exactOnly = rawCode !== null || Boolean(exact?.size) || search.startsWith('#');
   const allowed = new Set(selected.data.length ? selected.data : exactOnly ? salesStatuses : activeSalesStatuses);
   const commercial = commercialSalesStatuses.filter(status => allowed.has(status));
 
-  async function matchesEntry(item: Entry) {
+  function matchesEntry(item: Entry) {
     const { collection, doc } = item;
     if (collection === 'orders') {
       const order = doc.data() as Order;
@@ -126,47 +167,65 @@ export async function readSalesPage(db: Firestore, params: URLSearchParams) {
           !matches({ packageId: first?.packageId, date: first?.date, channel: 'mercadopago' })) return false;
       const labels = (order.items ?? []).flatMap((line) => formatReservationExtras(line.selectedExtras));
       const extrasPresent = labels.length > 0 || !!order.items?.some((line) => (line.extrasTotalAmount ?? 0) > 0);
+      item.value = sortValue(item, order, order.amountTotal);
       return matchesSalesExtras(extrasFilter, extraName, labels, extrasPresent) &&
-        matchesText([doc.id, order.customer?.name, order.customer?.email, order.payment?.paymentId,
-          order.payment?.externalReference, first?.packageTitle, first?.holdId, ...labels]);
+        (!matcher || matcher.order(doc.id, order, labels));
     }
     const reservation = doc.data() as Reservation;
     if (!matches({ packageId: reservation.packageId || reservation.experienceId, date: reservation.date, channel: reservationSalesChannel(reservation) })) return false;
     const labels = formatReservationExtras(reservation.selectedExtras);
-    if (!exactOnly && !matchesText([reservation.reservationCode, doc.id, reservation.customerName, reservation.customerEmail,
-      reservation.packageTitle, reservation.experienceTitle, reservation.mercadoPagoPaymentId, reservation.referredBy?.vendorName, ...labels])) return false;
     if (extraName && !matchesSalesExtras('all', extraName, labels, labels.length > 0)) return false;
+    const match = matcher?.reservation(doc.id, reservation, labels);
+    if (match === false) return false;
 
-    // Read movements only when they determine a match or the row is on the requested page.
-    if (reservation.status === 'cancelled') {
-      if (!allowed.has('cancelled')) return false;
-    } else if (commercial.length !== commercialSalesStatuses.length && !(allowed.has('realized') && isRealizedSale(reservation))) {
-      if (!commercial.length) return false;
-      item.finance = await saleFinance(doc);
-      if (!allowed.has(reservationBusinessStatus(reservation, item.finance))) return false;
+    const cancelled = reservation.status === 'cancelled';
+    if (cancelled && !allowed.has('cancelled')) return false;
+    const checkStatus = !cancelled && commercial.length !== commercialSalesStatuses.length &&
+      !(allowed.has('realized') && isRealizedSale(reservation));
+    if (checkStatus && !commercial.length) return false;
+    const storedExtras = hasExtras(reservation, undefined, labels);
+    if (storedExtras && extrasFilter === 'without') return false;
+    const checkExtras = extrasFilter !== 'all' && !storedExtras;
+    if (!checkStatus && !checkExtras && typeof match !== 'function' && item.sort !== 'amount') {
+      item.value = sortValue(item, reservation, null);
+      return true;
     }
-    if (extrasFilter === 'all') return true;
-    if (!hasExtras(reservation, item.finance, labels)) item.finance ??= await saleFinance(doc);
-    return matchesSalesExtras(extrasFilter, '', labels, hasExtras(reservation, item.finance, labels));
+    return (finance: VentaFinance) => {
+      if (checkStatus && !allowed.has(reservationBusinessStatus(reservation, finance))) return false;
+      if (checkExtras && !matchesSalesExtras(extrasFilter, '', labels, hasExtras(reservation, finance, labels))) return false;
+      const total = verifiedTotal(reservation.amountTotal, finance);
+      if (typeof match === 'function' && !match(finance, total)) return false;
+      item.value = sortValue(item, reservation, total);
+      return true;
+    };
   }
 
   // Count every match, retaining just the requested page and one lookahead row.
   let total = 0;
   const page: Entry[] = [];
   async function collect(collection: Cursor['collection'], docs: QueryDocumentSnapshot[]) {
-    for (let i = 0; i < docs.length; i += batchSize) {
-      const items = docs.slice(i, i + batchSize).map(doc => entry(collection, doc));
-      const included = await Promise.all(items.map(matchesEntry));
-      items.forEach((item, index) => {
-        if (!included[index]) return;
-        total++;
-        if (!cursor || newest(item, cursor) > 0) page.push(item);
-      });
-      page.sort(newest);
-      if (page.length > size + 1) page.length = size + 1;
+    const candidates = docs.map(doc => {
+      const item = entry(collection, doc, sort);
+      return { item, match: matchesEntry(item) };
+    });
+    const deferred = candidates.filter(candidate => typeof candidate.match === 'function');
+    const contiguous = collection === 'reservas' && !exactOnly && !date && !from && !to;
+    const payments = contiguous && deferred.length > batchSize ? await batchPayments(db, docs) : null;
+    for (let i = 0; i < deferred.length; i += batchSize) {
+      await Promise.all(deferred.slice(i, i + batchSize).map(async ({ item }) => {
+        item.finance = payments ? financeFromPayments(item.doc, payments.get(item.id) ?? []) : await saleFinance(item.doc);
+      }));
     }
+    for (const { item, match } of candidates) {
+      if (typeof match === 'function' ? !match(item.finance!) : !match) continue;
+      total++;
+      if (!cursor || compareSales(item, cursor) > 0) page.push(item);
+    }
+    page.sort(compareSales);
+    if (page.length > size + 1) page.length = size + 1;
   }
   if (exactOnly) {
+    const exact = code ? await db.collection('reservas').where('reservationCode', 'in', salesReservationCodeValues(code)).get() : null;
     await collect('reservas', exact?.docs ?? []);
   } else {
     for await (const docs of batches(departureQuery(db, date, from, to))) await collect('reservas', docs);
@@ -178,7 +237,7 @@ export async function readSalesPage(db: Firestore, params: URLSearchParams) {
   const hasMore = page.length > size;
   if (hasMore) page.pop();
   const last = page.at(-1);
-  const nextCursor = hasMore && last ? Buffer.from(JSON.stringify({ collection: last.collection, position: last.position })).toString('base64url') : null;
+  const nextCursor = hasMore && last ? Buffer.from(JSON.stringify(cursorSchema.parse(last))).toString('base64url') : null;
   const reservas: SalesReservation[] = [];
   const orders: Order[] = [];
   const sequence: Array<['reservation' | 'order', string]> = [];
