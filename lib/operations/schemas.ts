@@ -12,7 +12,7 @@ export const commissionRuleSchema = z.object({
 }).refine((r) => r.type !== 'percent' || r.value <= 100, 'El porcentaje no puede superar 100');
 export const reservationProviderRateSchema = z.object({
   providerId: z.string().min(1).max(128).refine((id) => !id.includes('/')),
-  source: z.enum(['current', 'manual']),
+  source: z.literal('current'),
   rule: commissionRuleSchema,
   confirmZero: z.boolean(),
   expected: z.string().max(16000),

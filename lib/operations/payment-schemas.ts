@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { commissionRuleSchema, currencySchema, dateOnlySchema } from './schemas.ts';
+import { currencySchema, dateOnlySchema } from './schemas.ts';
 import { MAX_PROVIDER_BATCH_SIZE } from './provider-payments.ts';
 import { MAX_HOTEL_BATCH_SIZE } from './hotel-accounts.ts';
 import { moneyMethods, paymentPartsTotal } from './payment-allocation.ts';
@@ -11,7 +11,7 @@ const moneyMethod = z.enum(moneyMethods);
 const paymentParts = z.array(z.object({ method: moneyMethod, amount })).min(1).max(moneyMethods.length)
   .refine((parts) => new Set(parts.map(({ method }) => method)).size === parts.length && parts.reduce((sum, part) => sum + part.amount, 0) <= 999999999999);
 const commissionParts = z.array(z.object({
-  method: moneyMethod, share: z.number().int().positive().max(paymentPartsTotal), rule: commissionRuleSchema.nullable(),
+  method: moneyMethod, share: z.number().int().positive().max(paymentPartsTotal), rule: z.null(),
 })).min(1).max(moneyMethods.length).refine((parts) => parts.reduce((sum, part) => sum + part.share, 0) === paymentPartsTotal &&
   new Set(parts.map(({ method }) => method)).size === parts.length, 'Los medios deben ser distintos y sumar el 100 %.');
 

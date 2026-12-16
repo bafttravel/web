@@ -5,8 +5,11 @@ import { guardAdmin } from '@/lib/vendor-admin';
 import { packageOperationsSchema } from '@/lib/operations/schemas';
 import { EMPTY_PACKAGE_OPERATIONS } from '@/lib/operations/types';
 import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
+import { enqueueCommercialSync } from '@/lib/operations/commercial-sync-server';
+import { processCommercialChanges } from '@/lib/operations/commercial-sync-after';
 
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 export async function GET(request: Request) {
   const guard = await guardAdmin(request); if (guard instanceof NextResponse) return guard;
   const id = new URL(request.url).searchParams.get('id');
@@ -67,11 +70,13 @@ export async function POST(request: Request) {
         delete after.tarifaEspecialFechaLimite;
       }
       const actor = auditActor(request, guard.user);
+      const eventId = enqueueCommercialSync(guard.db, tx, 'excursion', ref.id, actor);
       appendAuditEvent(guard.db, tx, actor, {
         module: 'excursions', action: existing.exists ? 'update' : 'create', recordId: ref.id, label: String(publicData.titulo ?? before?.titulo ?? ref.id),
         before: existing.exists ? { ...before, operations: previousOperations.data() } : null, after,
-      });
+      }, eventId);
     });
+    processCommercialChanges(guard.db);
     return NextResponse.json({ id: ref.id });
   } catch (e) { return NextResponse.json({ error: e instanceof Error ? e.message : 'No se pudo guardar la excursión' }, { status: 400 }); }
 }

@@ -25,7 +25,7 @@ function dateLabel(value: unknown) {
   return time === undefined ? null : new Date(time).toISOString();
 }
 function normal(value: string) { return value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('es'); }
-const searchableChanges = new Set(['reservationId', 'reservationCode', 'paymentId', 'orderId']);
+const searchableChanges = new Set(['reservationId', 'reservationCode', 'paymentId', 'orderId', 'registroOrigen', 'eventoOrigen', 'excursión']);
 function matchesEvent(data: DocumentData, search: string) {
   const changes: AuditChange[] = Array.isArray(data.changes) ? data.changes : [];
   const identifiers = changes.filter((change) => searchableChanges.has(change?.field)).map(({ after }) => after);
@@ -136,14 +136,20 @@ export async function GET(request: Request) {
       const row = record.data();
       const isLive = live.docs.length > 0;
       const source = isLive ? record.ref : deletionArchiveSource(record.ref, row);
-      const [saved, payments, ledger] = await Promise.all([
+      const [saved, payments, ledger, audits] = await Promise.all([
         !isLive && source.path !== record.ref.path ? source.get() : null,
         source.collection('payments').get(),
         db.collection('operationsLedger').where('reservationId', '==', record.id).get(),
+        events.where('recordId', '==', record.id).get(),
       ]);
       const original = isLive ? row : saved?.get('reservation') ?? row.financialSnapshot ?? {};
       const label = [original.reservationCode || code, original.customerName].filter(Boolean).join(' · ');
       const list: AuditEvent[] = [];
+      for (const event of audits.docs) {
+        const data = event.data();
+        if (data.module !== 'commissions') continue;
+        list.push({ ...data, id: event.id, recordedAt: dateLabel(data.recordedAt) } as AuditEvent);
+      }
       const history: DocumentData[] = Array.isArray(original.statusHistory) ? original.statusHistory.filter(Boolean) : [];
       for (const [index, event] of history.entries()) {
         list.push({ id: `history-${index}`, recordId: record.id, label, module: 'reservations', action: event.status === 'cancelled' ? 'cancel' : index === 0 ? 'create' : 'update',
@@ -207,7 +213,7 @@ export async function GET(request: Request) {
         if (!search || normal([archive.id, archive.code, archive.customer, archive.excursion].join(' ')).includes(search)) rows.push(archive);
       } else if ((!moduleFilter || data.module === moduleFilter) && (!action || data.action === action) &&
         (!actor || normal(`${text(data.actor?.email)} ${text(data.actor?.uid)} ${text(data.actor?.role)}`).includes(actor)) &&
-        (!search || matchesEvent(data, search))) {
+        (!search || normal(doc.id).includes(search) || matchesEvent(data, search))) {
         rows.push(auditRow(doc));
       }
     }

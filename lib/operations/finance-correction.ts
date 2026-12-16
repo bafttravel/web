@@ -6,7 +6,7 @@ import { canCorrectLedgerMovement, canCorrectPassengerMovement, type FinanceDeta
 import { effectiveLedger, hotelMovementLimit, providerPaymentsTotal } from './finance.ts';
 import { moneyMethodLabels } from './payment-allocation.ts';
 import type { FinancialCorrection } from './payment-schemas.ts';
-import type { HotelCommissions, LedgerEntry } from './types';
+import type { LedgerEntry } from './types';
 
 type FinanceState = ReturnType<typeof reservationFinancials>;
 type FinancialRecords = { reservation: FinanceDetailReservation; payments: FinanceDetailPayment[]; ledger: LedgerEntry[] };
@@ -31,7 +31,7 @@ function balances(records: FinancialRecords, finance: FinanceState, providerId?:
   };
 }
 
-export function planFinancialCorrection(records: FinancialRecords, input: FinancialCorrection, now: Date, currentRules?: HotelCommissions) {
+export function planFinancialCorrection(records: FinancialRecords, input: FinancialCorrection, now: Date) {
   const { reservation, payments, ledger } = records;
   const { edit, reason, requestId } = input;
   const currency = currencyCode(reservation.currency);
@@ -49,14 +49,14 @@ export function planFinancialCorrection(records: FinancialRecords, input: Financ
   if (edit.kind === 'commission') {
     const ops = reservation.operations;
     if (!ops?.sellerHotelId || reservation.status === 'cancelled') throw new Error('Esta reserva no admite cambios en la comisión del hotel.');
-    const hotelCommissionParts = edit.parts.map(({ method, share, rule }) => {
-      const applied = rule ?? commissionRuleForMethod(currentRules ?? {}, method);
-      if (!applied) throw new Error(`No hay una comisión vigente para ${moneyMethodLabels[method]}. Definí una para esta reserva.`);
+    const hotelCommissionParts = edit.parts.map(({ method, share }) => {
+      const applied = commissionRuleForMethod(ops.commissions ?? {}, method);
+      if (!applied) throw new Error(`No hay una comisión vigente para ${moneyMethodLabels[method]}. Revisá la excursión o el hotel.`);
       if (applied.type !== 'percent' && currencyCode(applied.currency) !== currency) throw new Error('El importe fijo debe estar en la moneda de la reserva.');
       return { method, share, rule: applied };
     });
     next.reservation = { ...reservation, operations: {
-      ...ops, hotelCommissionParts, hotelCommissionPartsSource: edit.parts.some(({ rule }) => !!rule) ? 'manual' : 'catalog',
+      ...ops, hotelCommissionParts, hotelCommissionPartsSource: 'catalog',
     } };
     previousAmount = beforeFinance.commissionComplete ? beforeFinance.hotelCommission : null;
     newAmount = null;

@@ -6,7 +6,7 @@ import { guardAdmin } from '@/lib/vendor-admin';
 import { reservationOperationsSchema, reservationProviderRateSchema } from '@/lib/operations/schemas';
 import { loadReservationCatalog, readCommercialCatalogs, snapshotOperations } from '@/lib/operations/server';
 import { EMPTY_RESERVATION_OPERATIONS } from '@/lib/operations/types';
-import type { LedgerEntry, PackageOperations, PaymentRecord, ReservationOperations } from '@/lib/operations/types';
+import type { LedgerEntry, PaymentRecord, ReservationOperations } from '@/lib/operations/types';
 import { reservationServiceExecuted } from '@/lib/reservas/business-status';
 import { assignedProviderSplit, type BusinessReservation } from '@/lib/operations/calculations';
 import { effectiveLedger, validateReservationProviderRate } from '@/lib/operations/finance';
@@ -66,8 +66,17 @@ export async function PATCH(request: Request) {
         if (correction.get('fingerprint') !== fingerprint) throw new Error('La corrección ya se registró con otros datos.');
         return { operations: current.operations as ReservationOperations };
       }
-      const packageId = String(current.packageId || current.experienceId || '');
-      const previous = current.operations as ReservationOperations | undefined;
+      const stored = { ...current, id: reservationId } as BusinessReservation;
+      const [catalogFor, ledger, payments] = await Promise.all([
+        readCommercialCatalogs(guard.db, tx, [stored], [input?.sellerHotelId ?? '', input?.pickupHotelId ?? '']),
+        tx.get(guard.db.collection('operationsLedger').where('reservationId', '==', reservationId)),
+        tx.get(ref.collection('payments')),
+      ]);
+      const entries = ledger.docs.map((doc) => ({ ...doc.data(), id: doc.id, reservationId })) as LedgerEntry[];
+      const records = payments.docs.map((doc) => ({ ...doc.data(), id: doc.id, reservationId })) as PaymentRecord[];
+      const catalog = catalogFor(stored);
+      const priced = liveCommercialRates(stored, entries, catalog);
+      const previous = priced.operations;
       const previousProviders = previous?.providers ?? [];
       const providerChanged = Boolean(providerId && (previousProviders.length !== 1 || previousProviders[0]?.providerId !== providerId));
       const resolvingAlternatives = previousProviders.length > 1 && previousProviders.some((p) => p.providerId === providerId)
@@ -81,14 +90,6 @@ export async function PATCH(request: Request) {
         : !previousProviders.some((provider) => provider.providerId === providerRate.providerId))) {
         throw new Error('La tarifa debe corresponder al proveedor de esta reserva.');
       }
-      const [packageOps, ledger, payments] = await Promise.all([
-        packageId ? tx.get(guard.db.collection('packageOperations').doc(packageId)) : null,
-        tx.get(guard.db.collection('operationsLedger').where('reservationId', '==', reservationId)),
-        tx.get(ref.collection('payments')),
-      ]);
-      const entries = ledger.docs.map((doc) => ({ ...doc.data(), id: doc.id, reservationId })) as LedgerEntry[];
-      const records = payments.docs.map((doc) => ({ ...doc.data(), id: doc.id, reservationId })) as PaymentRecord[];
-      const stored = { ...current, id: reservationId } as BusinessReservation;
       const active = effectiveLedger(entries);
       const serviceExecuted = reservationServiceExecuted({ status: current.status, createdByAdmin: current.createdByAdmin,
         serviceExecutedAt: current.serviceExecutedAt, operations: previous, statusHistory: current.statusHistory });
@@ -108,7 +109,7 @@ export async function PATCH(request: Request) {
       const readCatalogProvider = providerChanged || useCurrentRate;
       const next = input || readCatalogProvider ? await snapshotOperations({
         ...(input ?? EMPTY_RESERVATION_OPERATIONS), providerId: useCurrentRate ? providerRate.providerId : providerId,
-      }, packageOps?.data() as PackageOperations | undefined, {
+      }, catalog.excursion, {
         db: guard.db, tx, selectProvider: readCatalogProvider,
         allowInactive: previous ? [previous.pickupHotelId] : [],
         previousSeller: input ? previous : undefined,
@@ -130,13 +131,11 @@ export async function PATCH(request: Request) {
         const { base, cost, currency } = validateReservationProviderRate(stored, records, entries, providerId, rule, resolvingAlternatives);
         const oldRate = previousProviders.length === 1 ? previousProviders[0].rule : undefined;
         const previousCost = assignedProviderSplit(previous, base, stored.people, currency).amount;
-        // A zero confirmed only on this reservation is a local agreement, not a catalog confirmation.
-        const fromCatalog = useCurrentRate && (rule.value !== 0 || next?.costsComplete);
-        const provider = { ...selected, rule, rateBasis: 'baft_commission' as const, zeroCostConfirmed: rule.value === 0, rateSource: fromCatalog ? 'catalog' as const : 'manual' as const };
-        providers = providers.map((item) => item.providerId === providerId ? provider : item);
+        if (!rule.value && !next?.costsComplete) throw new Error('Confirmá la comisión cero en la excursión.');
+        providers = providers.map((item) => item.providerId === providerId ? selected : item);
         const before = oldRate && Number.isFinite(oldRate.value) ? `${providerRuleLabel(oldRate)} (proveedor: ${moneyLabel(previousCost, currency)})` : 'Sin tarifa anterior';
         const after = `${providerRuleLabel(rule)} (proveedor: ${moneyLabel(cost, currency)})`;
-        providerNote = [providerNote, `Comisión de BAFT con ${provider.name}: ${before} → ${after}${fromCatalog ? ' (tarifa vigente de la excursión)' : ''}.`].filter(Boolean).join(' ');
+        providerNote = [providerNote, `Comisión de BAFT con ${selected.name}: ${before} → ${after} (tarifa vigente de la excursión).`].filter(Boolean).join(' ');
       }
       const savedOperations = input && next ? {
         ...next, serviceExecuted, automaticEmails: true,
@@ -149,13 +148,11 @@ export async function PATCH(request: Request) {
         ...(previous?.pickupHotelId === next.pickupHotelId ? { pickupAddress: input.pickupAddress } : {}),
       } : previous ?? next;
       if (!savedOperations) throw new Error('No se pudieron determinar los datos operativos de la reserva.');
-      const operations: ReservationOperations = { ...savedOperations, providers, costsComplete };
+      const operations = liveCommercialRates({ ...stored, operations: { ...savedOperations, providers, costsComplete } }, entries, catalog).operations;
       let correctionPreview: ReturnType<typeof planSellerCorrection>['preview'] | undefined;
       if (sellerChanged) {
-        const catalog = await readCommercialCatalogs(guard.db, tx, [stored]);
-        const priced = liveCommercialRates(stored, entries, catalog(stored));
         const { changes, preview } = planSellerCorrection(priced, operations, records, entries, sellerCorrection?.collectors ?? []);
-        const versions = [snapshot, ...payments.docs, ...ledger.docs, ...(packageOps ? [packageOps] : [])].map((doc) =>
+        const versions = [snapshot, ...payments.docs, ...ledger.docs].map((doc) =>
           [doc.ref.path, doc.updateTime?.seconds, doc.updateTime?.nanoseconds]);
         const expected = digest([fingerprint, versions, operations, preview, changes]);
         if (sellerCorrection && !receipt) return { preview: { ...preview, expected } };
@@ -188,7 +185,7 @@ export async function PATCH(request: Request) {
       });
       appendAuditEvent(guard.db, tx, actor, {
         module: 'reservations', action: 'update', recordId: reservationId, label: current.reservationCode || reservationId,
-        before: correctionPreview ? { ...previous, saldoHotel: correctionPreview.before } : previous,
+        before: correctionPreview ? { ...stored.operations, saldoHotel: correctionPreview.before } : stored.operations,
         after: correctionPreview ? { ...operations, saldoHotel: correctionPreview.after, motivo: 'Corrección de vendedor' } : operations,
       });
       return { operations };

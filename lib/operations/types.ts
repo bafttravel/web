@@ -9,11 +9,12 @@ export type CommissionRule = {
   currency: MoneyCurrency;
 };
 export type CommissionPaymentMethod = 'cash' | 'transfer' | 'card';
-export type HotelCommissionPart = { method: CommissionPaymentMethod; share: number; rule: CommissionRule };
+export type HotelCommissionPart = { method: CommissionPaymentMethod; share: number; rule: CommissionRule | null };
 export type HotelCommissions = {
   cash?: CommissionRule;
   deposit?: CommissionRule;
-  creditCard?: CommissionRule;
+  /** Explicit null means the directory contained an invalid card rule; never fall back to a deposit. */
+  creditCard?: CommissionRule | null;
   /** Legacy combined bank rule; used only when a newer rule is missing. */
   bank?: CommissionRule;
 };
@@ -63,7 +64,8 @@ export type ReservationOperations = Omit<ReservationOperationsInput, 'providerId
   hotelCommissionParts?: HotelCommissionPart[];
   hotelCommissionPartsSource?: 'catalog' | 'manual';
   providers: Array<{
-    providerId: string; name: string; rule: CommissionRule; zeroCostConfirmed?: boolean; rateSource?: 'catalog' | 'manual';
+    providerId: string; name: string; rule: CommissionRule | null; zeroCostConfirmed?: boolean; rateSource?: 'catalog' | 'manual';
+    needsReconciliation?: boolean;
     /** Unmarked snapshots predate the inversion. Used for the historical before/after comparison. */
     rateBasis?: 'baft_commission';
   }>;

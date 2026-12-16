@@ -20,7 +20,8 @@ import { EMPTY_RESERVATION_OPERATIONS, type Counterparty, type LedgerEntry, type
 import ExcelJS from 'exceljs';
 import { paymentMethodLabel } from '../lib/operations/labels.ts';
 import { currencyCode, currencyWarning, moneyLabel, moneyTotalsLabel } from '../lib/operations/currency.ts';
-import { liveCommercialRates, planHistoricalRates, type CommercialCatalog } from '../lib/operations/commercial-rates.ts';
+import { liveCommercialRates, type CommercialCatalog } from '../lib/operations/commercial-rates.ts';
+import { commercialImpact, commercialUpdateForSource } from '../lib/operations/commercial-sync-server.ts';
 import { planSellerCorrection } from '../lib/operations/seller-correction.ts';
 
 const r = (): BusinessReservation => ({ id: 'r1', packageId: 'p1', packageTitle: 'Glaciares', date: '2026-11-05', createdAt: '2026-11-01', people: 2, amountTotal: 100000, baseSubtotalAmount: 100000, currency: 'ars', status: 'reserved', customerName: 'Ana Pérez', customerEmail: 'ana@example.test', customerCountry: 'Argentina', customerBirthDate: '1990-11-06', passengerDetails: [{ firstName: 'Juan', lastName: 'Pérez', nationality: 'Chile', birthDate: '2010-01-01' }], operations: { ...EMPTY_RESERVATION_OPERATIONS, sellerHotelId: 'h1', commissionMethod: 'cash', sellerHotelName: 'Hotel 1', pickupHotelName: '', version: 1, commissions: { cash: { type: 'percent', value: 10, currency: 'ARS' }, bank: { type: 'percent', value: 20, currency: 'ARS' } }, providers: [{ providerId: 's1', name: 'Guía', rule: { type: 'per_person', value: 100, currency: 'ARS' } }], costsComplete: true } });
@@ -81,7 +82,7 @@ test('seller correction distinguishes active hotel settlements and verifies the 
   assert.equal(sameReceiver.preview.issue, null);
 });
 
-test('open reservations inherit excursion and hotel rates, while settlements freeze only the relevant counterparty', () => {
+test('hotel and excursion rates stay live after settlement', () => {
   const reservation = r();
   const catalog = commercialCatalog();
   const passenger = [p(100000, 'transfer')];
@@ -93,9 +94,9 @@ test('open reservations inherit excursion and hotel rates, while settlements fre
   assert.equal(reservationFinancials(liveCommercialRates(reservation, [], catalog), passenger).hotelCommission, 15000);
 
   const ledger = [e('hotel_payment', 3000)];
-  const lockedHotel = reservationFinancials(liveCommercialRates(reservation, ledger, catalog), passenger, ledger);
-  assert.equal(lockedHotel.hotelPayable, 7000);
-  assert.equal(lockedHotel.providers[0].amount, 84000);
+  const updated = reservationFinancials(liveCommercialRates(reservation, ledger, catalog), passenger, ledger);
+  assert.equal(updated.hotelPayable, 12000);
+  assert.equal(updated.providers[0].amount, 84000);
 });
 
 test('historical recalculation supplies missing rules and preserves recorded payments, offsets and excesses', () => {
@@ -106,11 +107,11 @@ test('historical recalculation supplies missing rules and preserves recorded pay
   const ledger = [e('hotel_payment', 14000), e('offset', 1000, { offsetSide: 'payable' }), e('provider_payment', 9000)];
   const originalMovements = structuredClone(ledger);
   const catalog = commercialCatalog();
-  const plan = planHistoricalRates(reservation, passenger, ledger, catalog, false);
-  assert.equal(plan.rows[0].before?.amount, null);
-  assert.deepEqual(plan.rows[0].after, { amount: 12000, paid: 14000, received: 0, payable: 0, receivable: 0, excess: 3000, receiptExcess: 0 });
-  assert.deepEqual(plan.rows[1].after, { amount: 84000, paid: 9000, payable: 75000, excess: 0 });
-  const updated = { ...reservation, operations: plan.operations };
+  const updated = liveCommercialRates(reservation, ledger, catalog);
+  const impact = commercialImpact(updated, passenger, ledger, new Map());
+  assert.equal(impact.comisiónHotel, 12000);
+  assert.equal(impact.excedentePagoHotel, 3000);
+  assert.equal(impact.pendienteProveedor, 75000);
   const report = { ...data(), reservations: [updated], payments: passenger, ledger, counterparties: [...catalog.parties.values()] };
   const dashboard = buildFinancialDashboard(report, 'ARS');
   assert.equal(dashboard.obligations[0].paymentExcess, 3000);
@@ -119,28 +120,74 @@ test('historical recalculation supplies missing rules and preserves recorded pay
   assert.equal(buildBaftravelLiquidation(report, 'ARS').reservations[0].hotel?.paymentExcess, 3000);
   assert.equal(buildFinanceReservationDetail({ reservation: updated, payments: passenger, ledger }).hotel?.paymentExcess, 3000);
   assert.deepEqual(ledger, originalMovements);
-  assert.equal(planHistoricalRates(updated, passenger, ledger, catalog, false).operations, undefined);
+  assert.deepEqual(liveCommercialRates(updated, ledger, catalog), updated);
 });
 
-test('historical recalculation replaces manual provider rates but keeps custom hotel rules unless requested', () => {
+test('catalog replaces manual rates and names, preserving shares, pickup instructions and paid recipients', () => {
   const reservation = r();
   reservation.operations!.hotelCommissionParts = [{ method: 'cash', share: 10000, rule: { type: 'percent', value: 7, currency: 'ARS' } }];
   reservation.operations!.providers[0].rateSource = 'manual';
   const catalog = commercialCatalog();
-  const review = planHistoricalRates(reservation, [], [], catalog, false);
-  assert.equal(review.operations?.providers[0].rateSource, 'catalog');
-  assert.equal(review.operations?.hotelCommissionParts?.[0].rule.value, 7);
-  assert.ok(review.rows[0].review?.includes('particular'));
-  const replacement = planHistoricalRates(reservation, [], [], catalog, true);
-  assert.equal(replacement.operations?.hotelCommissionParts?.[0].rule.value, 12);
+  catalog.parties.get('h1')!.name = 'Hotel nuevo';
+  catalog.parties.get('s1')!.name = 'Guía actualizado';
+  reservation.operations!.pickupHotelId = 'h1';
+  reservation.operations!.pickupAddress = 'Entrada lateral';
+  const replacement = liveCommercialRates(reservation, [e('hotel_payment', 500)], catalog);
+  assert.equal(replacement.operations?.hotelCommissionParts?.[0].rule?.value, 12);
   assert.equal(replacement.operations?.providers[0].rateSource, 'catalog');
-
+  assert.equal(replacement.operations?.providers[0].name, 'Guía actualizado');
+  assert.equal(replacement.operations?.sellerHotelName, 'Hotel nuevo');
+  assert.equal(replacement.operations?.pickupHotelName, 'Hotel nuevo');
+  assert.equal(replacement.operations?.pickupAddress, 'Entrada lateral');
   const foreignPayment = e('provider_payment', 1000, { currency: 'USD' });
-  const incompatible = planHistoricalRates(reservation, [], [foreignPayment], catalog, true);
-  assert.equal(incompatible.operations?.providers[0].rateSource, 'manual');
-  assert.ok(incompatible.rows.some(({ review: message }) => message?.includes('moneda')));
-  const unassigned = { ...reservation, operations: { ...reservation.operations!, providers: [] } };
-  assert.ok(planHistoricalRates(unassigned, [], [], catalog, false).rows.some(({ review: message }) => message?.includes('proveedor asignado')));
+  const incompatible = liveCommercialRates(reservation, [foreignPayment], catalog);
+  assert.equal(reservationFinancials(incompatible, [], [foreignPayment]).providerCostIssue, 'reconciliation');
+  catalog.excursion!.hotels = [];
+  catalog.parties.get('h1')!.commissions = {};
+  const incomplete = liveCommercialRates(replacement, [], catalog);
+  assert.equal(incomplete.operations?.hotelCommissionParts?.[0].rule, null);
+  assert.equal(reservationFinancials(incomplete, []).commissionComplete, false);
+});
+
+test('overlapping hotel and provider jobs only attribute the corresponding directory changes to each admin', () => {
+  const catalog = commercialCatalog();
+  const saved = liveCommercialRates(r(), [], catalog);
+  catalog.parties.get('h1')!.name = 'Otro nombre de hotel';
+  catalog.parties.get('s1')!.name = 'Otro nombre de proveedor';
+  catalog.excursion!.hotels = [];
+  const live = liveCommercialRates(saved, [], catalog);
+  const hotel = { source: 'hotel', sourceId: 'h1' } as const;
+  const provider = { source: 'provider', sourceId: 's1' } as const;
+  const a = commercialUpdateForSource(hotel, saved, live);
+  const b = commercialUpdateForSource(provider, saved, live);
+  assert.deepEqual(a.operations?.providers, saved.operations?.providers);
+  assert.deepEqual(b.operations?.commissions, saved.operations?.commissions);
+  assert.equal(b.operations?.sellerHotelName, saved.operations?.sellerHotelName);
+  assert.deepEqual(commercialUpdateForSource(provider, a, live), live);
+  assert.deepEqual(commercialUpdateForSource(hotel, b, live), live);
+});
+
+test('a unique replacement applies to old sales unless a real payment needs reconciliation', () => {
+  const reservation = r();
+  const catalog = commercialCatalog();
+  catalog.excursion!.providers[0].providerId = 's2';
+  catalog.parties = new Map([...catalog.parties, ['s2', { ...catalog.parties.get('s1')!, id: 's2', name: 'Guía nuevo' }]]);
+  const paid = e('provider_payment', 40000);
+  const disputed = liveCommercialRates(reservation, [paid], catalog);
+  assert.equal(disputed.operations?.providers[0].providerId, 's1');
+  assert.equal(disputed.operations?.providers[0].rule, null);
+  const finance = reservationFinancials(disputed, [], [paid]);
+  assert.throws(() => providerPaymentLimit(disputed, finance, [paid], 's1', 'ARS'), /Conciliá/);
+  assert.deepEqual(liveCommercialRates(disputed, [paid], catalog), disputed);
+  const reversed = e('reversal', 40000, { reversalOf: paid.id });
+  for (const row of [reservation, { ...reservation, operations: undefined }, { ...reservation, status: 'cancelled' }]) {
+    const current = liveCommercialRates(row, [paid, reversed], catalog);
+    assert.equal(current.operations?.providers[0].providerId, 's2');
+    assert.equal(current.operations?.providers[0].name, 'Guía nuevo');
+  }
+  catalog.excursion!.providers = [];
+  assert.deepEqual(liveCommercialRates(reservation, [], catalog).operations?.providers, []);
+  assert.equal(liveCommercialRates(reservation, [], { parties: catalog.parties }).operations?.providers[0].rule, null);
 });
 
 test('recalcular proveedores invierte una tarifa idéntica una sola vez y muestra excedentes sin modificar los pagos', () => {
@@ -151,21 +198,19 @@ test('recalcular proveedores invierte una tarifa idéntica una sola vez y muestr
   catalog.excursion!.providers[0].rule = provider.rule;
   const ledger = [e('provider_payment', 90000)];
   const original = structuredClone(ledger);
-  const plan = planHistoricalRates(reservation, [], ledger, catalog, false, 'providers');
-  assert.equal(plan.rows.length, 1);
-  assert.equal(plan.rows[0].before?.amount, 20000);
-  assert.equal(plan.rows[0].baftCommission, 20000);
-  assert.deepEqual(plan.rows[0].after, { amount: 80000, paid: 90000, payable: 0, excess: 10000 });
-  assert.deepEqual(plan.operations?.commissions, reservation.operations?.commissions);
-  assert.notEqual(providerRatesRevision(plan.operations), providerRatesRevision(reservation.operations));
-  const updated = { ...reservation, operations: plan.operations };
-  assert.equal(planHistoricalRates(updated, [], ledger, catalog, false, 'providers').operations, undefined);
-  assert.equal(planHistoricalRates(reservation, [], ledger, catalog, true, 'hotels').operations?.providers[0].rateBasis, undefined);
+  const updated = liveCommercialRates(reservation, ledger, catalog);
+  const impact = (row: BusinessReservation) => commercialImpact(row, [], ledger, new Map());
+  assert.equal(impact(reservation).costoProveedor, 20000);
+  assert.equal(impact(updated).comisiónBAFT, 20000);
+  assert.equal(impact(updated).costoProveedor, 80000);
+  assert.equal(impact(updated).excedenteProveedor, 10000);
+  assert.notEqual(providerRatesRevision(updated.operations), providerRatesRevision(reservation.operations));
+  assert.deepEqual(liveCommercialRates(updated, ledger, catalog), updated);
   assert.deepEqual(ledger, original);
   catalog.excursion!.providers[0].rule = { ...provider.rule, value: 15 };
-  const next = planHistoricalRates(updated, [], ledger, catalog, false, 'providers');
-  assert.equal(next.rows[0].before?.amount, 80000);
-  assert.equal(next.rows[0].after?.amount, 85000);
+  const next = liveCommercialRates(updated, ledger, catalog);
+  assert.equal(impact(next).costoProveedor, 85000);
+  assert.equal(impact(next).excedenteProveedor, 5000);
 });
 
 test('BAFT retiene la comisión y el proveedor recibe el resto de la base, sin duplicar centavos ni generar saldos negativos', () => {
@@ -192,7 +237,7 @@ test('BAFT retiene la comisión y el proveedor recibe el resto de la base, sin d
   provider.rule = { type: 'per_booking', value: 1000, currency: 'ARS' };
   assert.equal(split().providerCostIssue, 'excessive');
   assert.equal(split().providers[0].amount, null);
-  assert.throws(() => validateReservationProviderRate(reservation, [], [], 's1', provider.rule), /supera/);
+  assert.throws(() => validateReservationProviderRate(reservation, [], [], 's1', provider.rule!), /supera/);
 });
 
 test('si hay varios proveedores, la deuda queda en revisión hasta elegir uno', () => {
@@ -208,9 +253,12 @@ test('si hay varios proveedores, la deuda queda en revisión hasta elegir uno', 
   const dashboard = buildFinancialDashboard(d, 'ARS');
   assert.equal(dashboard.totals.providers, 0);
   assert.deepEqual(buildProviderPaymentRows(dashboard.obligations, [], d.reservations, [], 'ARS').map(row => row.status), ['review', 'review']);
-  const plan = planHistoricalRates(reservation, [], [], commercialCatalog(), true, 'providers');
-  assert.equal(plan.operations, undefined);
-  assert.match(plan.rows[0].review!, /único proveedor/);
+  const catalog = commercialCatalog();
+  catalog.excursion!.providers.push({ ...catalog.excursion!.providers[0], providerId: 's2' });
+  const projected = liveCommercialRates(reservation, [], catalog);
+  assert.equal(reservationFinancials(projected, []).providerCostIssue, 'multiple');
+  assert.equal(liveCommercialRates(r(), [], catalog).operations?.providers.length, 1);
+  assert.equal(liveCommercialRates<BusinessReservation>({ ...r(), operations: undefined }, [], catalog).operations?.providers.length, 2);
 });
 
 test('una comisión cero nueva necesita confirmación del catálogo aunque la reserva tenga una confirmación anterior', () => {
@@ -220,12 +268,8 @@ test('una comisión cero nueva necesita confirmación del catálogo aunque la re
   catalog.excursion!.costsComplete = false;
   const live = () => reservationFinancials(liveCommercialRates(reservation, [], catalog), []);
   assert.equal(live().providerCostIssue, 'unconfirmed');
-  const plan = () => planHistoricalRates(reservation, [], [], catalog, false, 'providers');
-  assert.equal(plan().operations, undefined);
-  assert.match(plan().rows[0].review!, /sin confirmar/);
   catalog.excursion!.costsComplete = true;
   assert.equal(live().providerCost, 100000);
-  assert.equal(plan().rows[0].after?.amount, 100000);
 });
 
 test('finance lists order by creation, preserving excursion and movement dates separately', () => {
@@ -472,7 +516,8 @@ test('provider rate corrections use the reservation cost base and cannot reduce 
   const expected = providerRatesRevision(reservation.operations);
   const zero = { providerId: 's1', rule: { ...rule, value: 0 }, source: 'manual', confirmZero: false, expected };
   assert.equal(reservationProviderRateSchema.safeParse(zero).success, false);
-  assert.equal(reservationProviderRateSchema.safeParse({ ...zero, confirmZero: true }).success, true);
+  assert.equal(reservationProviderRateSchema.safeParse({ ...zero, confirmZero: true }).success, false);
+  assert.equal(reservationProviderRateSchema.safeParse({ ...zero, source: 'current', confirmZero: true }).success, true);
   reservation.operations!.providers[0].rule = zero.rule;
   assert.notEqual(providerRatesRevision(reservation.operations), expected);
   reservation.operations!.costsComplete = false;
@@ -484,7 +529,7 @@ test('provider rate corrections use the reservation cost base and cannot reduce 
 
 test('hotel batch rejects a changed balance atomically and retries without duplicate movements', async () => {
   const records = new Map<string, object>([
-    ['counterparties/h1', { kind: 'hotel', name: 'Hotel 1' }],
+    ['counterparties/h1', { kind: 'hotel', name: 'Hotel 1', commissions: r().operations!.commissions }],
     ['reservas/r1', { ...r(), reservationCode: 'BAFT-01' }],
     ['reservas/r2', { ...r(), id: 'r2', reservationCode: 'BAFT-02' }],
     ['reservas/r1/payments/p1', p(100000)], ['reservas/r2/payments/p2', p(60000, 'cash', { reservationId: 'r2' })],
@@ -561,9 +606,9 @@ test('hotel batch rejects a changed balance atomically and retries without dupli
   const open = { ...input, requestId: crypto.randomUUID(), items: [{ reservationId: 'r3', amount: 1000, expectedBalance: 90000 }] };
   await assert.rejects(post(open), /BAFT-03.*El saldo cambió/);
   await post({ ...open, items: [{ ...open.items[0], expectedBalance: 85000 }] });
-  assert.equal((records.get('reservas/r3') as BusinessReservation).operations?.commissions?.cash?.value, 15);
   records.set('counterparties/h1', { kind: 'hotel', name: 'Hotel 1', commissions: { cash: { type: 'percent', value: 25, currency: 'ARS' } } });
-  await post({ ...open, requestId: crypto.randomUUID(), items: [{ ...open.items[0], expectedBalance: 84000 }] });
+  await assert.rejects(post({ ...open, requestId: crypto.randomUUID(), items: [{ ...open.items[0], expectedBalance: 84000 }] }), /El saldo cambió/);
+  await post({ ...open, requestId: crypto.randomUUID(), items: [{ ...open.items[0], expectedBalance: 74000 }] });
 });
 
 test('a split payment preserves cents across payment methods and reservation totals', () => {
@@ -598,9 +643,10 @@ test('financial corrections split real movements without changing the original o
   assert.throws(() => planFinancialCorrection({ reservation, payments: [payment], ledger: [e('hotel_receipt', 75000)] }, passenger, now), /por encima del saldo/);
   assert.throws(() => planFinancialCorrection({ reservation, payments: [{ ...payment, source: 'mercadopago' }], ledger: [] }, passenger, now), /no admite correcciones/);
 
+  reservation.operations!.commissions!.deposit = { type: 'per_booking', value: 40, currency: 'ARS' };
   const commission: FinancialCorrection = { ...correction, edit: { kind: 'commission', parts: [
-    { method: 'cash', share: 5000, rule: { type: 'percent', value: 10, currency: 'ARS' } },
-    { method: 'transfer', share: 5000, rule: { type: 'per_booking', value: 40, currency: 'ARS' } },
+    { method: 'cash', share: 5000, rule: null },
+    { method: 'transfer', share: 5000, rule: null },
   ] } };
   const split = planFinancialCorrection({ reservation, payments: [payment], ledger: [] }, commission, now);
   assert.deepEqual(split.preview.commission.map(({ amount }) => amount), [5000, 2000]);
@@ -621,14 +667,14 @@ test('liquidations and Dashboard use registered supplier costs without requiring
   legacyNoCost.operations!.providers = [];
   const zeroCost = r();
   zeroCost.id = 'zero-cost';
-  zeroCost.operations!.providers[0].rule.value = 0;
+  zeroCost.operations!.providers[0].rule!.value = 0;
   const unconfirmedZero = r();
   unconfirmedZero.id = 'unconfirmed-zero';
-  unconfirmedZero.operations!.providers[0].rule.value = 0;
+  unconfirmedZero.operations!.providers[0].rule!.value = 0;
   unconfirmedZero.operations!.costsComplete = false;
   const foreignCost = r();
   foreignCost.id = 'foreign-cost';
-  foreignCost.operations!.providers[0].rule.currency = 'USD';
+  foreignCost.operations!.providers[0].rule!.currency = 'USD';
   const unidentifiedCurrency = r();
   unidentifiedCurrency.id = 'unknown-currency';
   d.reservations = [valid, noCost, legacyNoCost, zeroCost, foreignCost, unidentifiedCurrency];

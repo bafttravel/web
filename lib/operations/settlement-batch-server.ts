@@ -8,7 +8,7 @@ import { appendAuditEvent } from '../admin/audit-server.ts';
 import type { AuditActor } from '../admin/audit';
 import type { PaymentPart } from './payment-allocation';
 import { readCommercialCatalogs } from './server.ts';
-import { liveCommercialRates, settlementRateFields } from './commercial-rates.ts';
+import { liveCommercialRates } from './commercial-rates.ts';
 
 type Batch = {
   requestId: string; kind: 'provider_payment' | HotelMoneyMovement; currency: string;
@@ -90,9 +90,7 @@ export async function recordSettlementBatch(db: Firestore, recordedBy: string, b
     }
     // Both individual and batch payments update the parent, so concurrent writes revalidate balances.
     for (const ref of reservations) {
-      const rateFields = settlementRateFields(storedReservations.get(ref.id)!, byReservation.get(ref.id)!.reservation, kind,
-        items.filter((item) => item.reservationId === ref.id).map((item) => item.counterpartyId));
-      tx.update(ref, { ...rateFields, financeVersion: FieldValue.increment(1) });
+      tx.update(ref, { financeVersion: FieldValue.increment(1) });
     }
   });
 }

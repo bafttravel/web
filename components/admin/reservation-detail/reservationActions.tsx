@@ -199,7 +199,7 @@ export function reservationActions(state: LoadedReservation) {
       if (!rate.success) {
         toast.error(
           providerRate.rule.value === 0 && !providerRate.confirmZero
-            ? 'Confirmá que BAFT no retiene comisión'
+            ? 'Confirmá la comisión cero en la excursión'
             : 'Ingresá una comisión válida para BAFT'
         );
         return;

@@ -3,7 +3,7 @@ import { argentinaDateKey } from '../lib/admin/dates';
 import { shiftDay } from '../lib/admin/mailbox';
 
 test('new administrative reads never disclose business data without authentication', async ({ request }) => {
-  for (const path of ['/api/admin/reportes', '/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/detalle?reserva=test', '/api/admin/finanzas/recalculo', '/api/admin/counterparties', '/api/admin/package-operations?id=test', '/api/admin/emails?view=queue', '/api/admin/emails/monitor', '/api/admin/auditoria', '/api/admin/auditoria?archive=test']) {
+  for (const path of ['/api/admin/reportes', '/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/detalle?reserva=test', '/api/cron/commercial-sync', '/api/admin/counterparties', '/api/admin/package-operations?id=test', '/api/admin/emails?view=queue', '/api/admin/emails/monitor', '/api/admin/auditoria', '/api/admin/auditoria?archive=test']) {
     const response = await request.get(path);
     expect([401, 403, 500]).toContain(response.status());
     const body = await response.json();
@@ -17,7 +17,7 @@ test('new administrative reads never disclose business data without authenticati
   }
 });
 test('administrative writes reject unauthenticated requests before executing mutations', async ({ request }) => {
-  for (const path of ['/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/pagos-proveedores', '/api/admin/finanzas/pagos-hoteles', '/api/admin/finanzas/recalculo', '/api/admin/reservation-payments', '/api/admin/counterparties', '/api/admin/package-operations', '/api/admin/comprobantes', '/api/admin/emails', '/api/admin/emails/monitor', '/api/admin/auditoria', '/api/admin/auditoria/sesion', '/api/admin/catalogos']) {
+  for (const path of ['/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/pagos-proveedores', '/api/admin/finanzas/pagos-hoteles', '/api/cron/commercial-sync', '/api/admin/reservation-payments', '/api/admin/counterparties', '/api/admin/package-operations', '/api/admin/comprobantes', '/api/admin/emails', '/api/admin/emails/monitor', '/api/admin/auditoria', '/api/admin/auditoria/sesion', '/api/admin/catalogos']) {
     const response = await request.post(path, { data: {} });
     expect([401, 403, 500]).toContain(response.status());
     expect((await response.json()).error).toBeTruthy();
@@ -332,9 +332,7 @@ test('la cuenta superadministradora entra a Administración después de verifica
     await page.unroute('**/api/admin/emails?*');
   });
 
-  await test.step('Pagos muestra el impacto histórico antes de aplicar una corrección', async () => {
-    const batch = { ids: ['r1'], revision: 'a'.repeat(64) };
-    let applied = false;
+  await test.step('Pagos actualiza los saldos sin intervención manual', async () => {
     let releasePayments!: () => void;
     let pending = new Promise<void>(resolve => { releasePayments = resolve; });
     await page.route('**/api/admin/finanzas?currency=*', async (route) => {
@@ -343,19 +341,6 @@ test('la cuenta superadministradora entra a Administración después de verifica
         obligations: [], balances: [], totals: { payable: 0, receivable: 0, providers: 0 }, currency: 'ARS',
         reservations: [], counterparties: [], ledger: [], hotelCurrencyReview: [],
       } });
-    });
-    await page.route('**/api/admin/finanzas/recalculo*', (route) => {
-      if (route.request().method() === 'POST') {
-        expect(route.request().postDataJSON()).toEqual({ ...batch, scope: 'providers', replaceCustom: false, reason: 'Corrección de tarifas' });
-        applied = true;
-        return route.fulfill({ json: { applied: 1 } });
-      }
-      return route.fulfill({ json: { batch, cursor: null, scanned: 2, rows: [
-        { id: 'r1:provider', reservationId: 'r1', code: 'BAFT-01', excursion: 'Glaciares', party: 'Proveedor Sur', date: '2026-11-05', currency: 'ARS', baftCommission: 2000,
-          before: { amount: 10000, paid: 10000, payable: 0 }, after: { amount: 8000, paid: 10000, payable: 0, excess: 2000 } },
-        { id: 'r2:currency', reservationId: 'r2', code: 'BAFT-02', excursion: 'Glaciares', party: 'Reserva', date: '', currency: '',
-          review: 'Moneda de reserva inválida o ausente.' },
-      ] } });
     });
     await page.getByRole('link', { name: 'Pagos', exact: true }).click();
     const skeleton = page.locator('.admin-payment-skeleton');
@@ -410,19 +395,7 @@ test('la cuenta superadministradora entra a Administración después de verifica
       await reload;
       await review.getByRole('button', { name: 'Cerrar', exact: true }).click();
     });
-    await page.getByRole('button', { name: 'Recalcular tarifas históricas' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Recalcular comisiones y costos históricos' });
-    await expect(dialog.getByRole('combobox')).toHaveValue('providers');
-    await dialog.getByRole('button', { name: 'Generar vista previa' }).click();
-    await expect(dialog.getByText('Pago excedente', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('Comisión de BAFT', { exact: true })).toBeVisible();
-    await expect(dialog.getByText('Moneda de reserva inválida o ausente.', { exact: false })).toBeVisible();
-    await expect(dialog.getByRole('button', { name: 'Aplicar a 1 reserva' })).toBeDisabled();
-    expect(applied).toBe(false);
-    await dialog.getByLabel('Motivo de la corrección').fill('Corrección de tarifas');
-    await dialog.getByRole('button', { name: 'Aplicar a 1 reserva' }).click();
-    await expect(dialog.getByText('Recálculo aplicado.', { exact: false })).toBeVisible();
-    expect(applied).toBe(true);
+    await expect(page.getByRole('button', { name: /Recalcular tarifas/ })).toHaveCount(0);
   });
 
   await test.step('Ventas permite corregir BAFT por un hotel sin perder la seña', async () => {

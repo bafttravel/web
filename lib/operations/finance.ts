@@ -174,12 +174,12 @@ type LiquidationPayment = {
   status: keyof typeof liquidationPaymentLabels;
   paymentDate: string | null;
 };
-type LiquidationProvider = LiquidationPayment & { id: string; name: string; rule: CommissionRule; amount: number | null; commission: number | null; paymentExcess?: number };
+type LiquidationProvider = LiquidationPayment & { id: string; name: string; rule: CommissionRule | null; amount: number | null; commission: number | null; paymentExcess?: number };
 type LiquidationHotel = LiquidationPayment & {
   name: string; amount: number | null; retained: number | null; collected: number | null; received: number | null;
   receivable: number | null; compensatedPayable: number | null; compensatedReceivable: number | null; receiptDate: string | null;
   paymentExcess?: number; receiptExcess?: number;
-  rates: Array<{ method: CommissionPaymentMethod; rule: CommissionRule; share: number | null }>;
+  rates: Array<{ method: CommissionPaymentMethod; rule: CommissionRule | null; share: number | null }>;
 };
 type LiquidationVendor = LiquidationPayment & {
   id: string; name: string; currency: string; amount: number | null;

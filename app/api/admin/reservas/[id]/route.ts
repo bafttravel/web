@@ -7,6 +7,7 @@ import { shortReservationStatusUrl } from '@/lib/reservas/status-link';
 import { legacyBaseUnitAmountAt, reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
 import type { PackageOperations } from '@/lib/operations/types';
+import { currentSales } from '@/lib/operations/server';
 
 export const runtime = 'nodejs';
 
@@ -38,18 +39,19 @@ export async function GET(request: Request, { params }: RouteContext) {
         return null;
       })
       : null;
-    const [payments, settings, statusLink, legacyBaseUnitAmount] = await Promise.all([
+    const [payments, settings, statusLink, legacyBaseUnitAmount, [priced]] = await Promise.all([
       includePayments ? reservationPaymentsAt(snapshot) : null,
       checkSchedule && typeof packageId === 'string' && packageId && !packageId.includes('/')
         ? guard.db.collection('packageOperations').doc(packageId).get() : null,
       shareLink,
       includePayments ? legacyBaseUnitAmountAt(snapshot) : null,
+      currentSales(guard.db, [{ ...reservation, id: snapshot.id }]),
     ]);
     const serviceDueAt = checkSchedule
       ? serviceCompletionDueAt(service, settings?.data() as PackageOperations | undefined)
       : null;
     return NextResponse.json(
-      { reservation: serializeFirestoreData({ ...reservation, id: snapshot.id, ...(legacyBaseUnitAmount !== null && { legacyBaseUnitAmount }) }),
+      { reservation: serializeFirestoreData({ ...priced, ...(legacyBaseUnitAmount !== null && { legacyBaseUnitAmount }) }),
         ...(payments ? { payments: serializeFirestoreData(payments.docs.map((doc) => ({ ...doc.data(), id: doc.id }))), serviceDueAt, statusLink } : {}) },
       { headers: { 'Cache-Control': 'private, no-store' } },
     );

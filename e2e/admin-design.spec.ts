@@ -210,7 +210,7 @@ test('detalle de venta: viaje con revisión, comprobantes, descarte y cancelaci�
   expect(changes.at(-1)).toBe('cancelación');
 });
 
-test('reservation operations preview replacement, current and custom supplier rates', async ({ page }) => {
+test('reservation operations preview replacement and use current supplier rates automatically', async ({ page }) => {
   await page.route('**/api/admin/reservation-operations?*', (route) => {
     expect(route.request().headers().authorization).toBe('Bearer test-only');
     return route.fulfill({ json: { sellerHotelIds: null, providers: [
@@ -227,22 +227,12 @@ test('reservation operations preview replacement, current and custom supplier ra
   await expect(replacement).toContainText('8.000');
   await page.getByRole('button', { name: 'Conservar la asignación actual' }).click();
   const assigned = page.getByRole('group', { name: 'Tarifa · Guía local' });
-  await assigned.getByRole('button', { name: 'Usar tarifa vigente' }).click();
-  await expect(assigned).toContainText(/BAFT retiene: \$\s*10\.500,50/);
-  await expect(assigned).toContainText(/Nuevo costo: \$\s*189\.499,50/);
-  await assigned.getByRole('button', { name: 'Editar tarifa para esta reserva' }).click();
-  const amount = assigned.getByLabel('Comisión de BAFT con Guía local: valor');
-  await expect(amount).toHaveValue('5250.25');
-  await amount.clear();
-  await expect(assigned).toContainText('Nuevo costo: Por completar');
-  await amount.fill('0');
-  await expect(assigned.getByRole('checkbox', { name: /Confirmo que BAFT no retiene comisión/ })).not.toBeChecked();
-  await expect(assigned).toContainText(/Nuevo costo: \$\s*200\.000/);
-  await assigned.getByRole('button', { name: 'Conservar tarifa guardada' }).click();
-  await expect(amount).toHaveCount(0);
+  await expect(assigned).toContainText('Comisión vigente:');
+  await expect(assigned).toContainText('Costo del proveedor:');
+  await expect(assigned.getByRole('button')).toHaveCount(0);
   await page.getByLabel('Estado de prueba').selectOption({ label: 'Realizada' });
   await expect(field).toBeDisabled();
-  await expect(assigned.getByRole('button', { name: 'Editar tarifa para esta reserva' })).toBeEnabled();
+  await expect(assigned).toContainText('Comisión vigente:');
   await page.getByLabel('Estado de prueba').selectOption({ label: 'Cancelada' });
   await expect(assigned.getByRole('button', { name: 'Editar tarifa para esta reserva' })).toHaveCount(0);
 });
@@ -1607,10 +1597,8 @@ test('financial detail keeps hotel filters when returning and exposes commission
   await dialog.getByRole('button', { name: 'Editar comisión', exact: true }).click();
   await dialog.getByLabel('Medios para calcular la comisión').selectOption('split');
   await expect(dialog.getByLabel('Parte de la base (%)').first()).toHaveValue('50');
-  await dialog.getByLabel('Condición en transferencia', { exact: true }).selectOption('custom');
-  const fixed = dialog.getByLabel('Comisión en transferencia: tipo', { exact: true });
-  await fixed.selectOption('per_booking');
-  await dialog.getByLabel('Comisión en transferencia: valor', { exact: true }).fill('5000');
+  await expect(dialog.getByText(/Comisión vigente:/)).toHaveCount(2);
+  await expect(dialog.getByLabel('Condición en transferencia', { exact: true })).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: 'Revisar cambios' })).toBeDisabled();
   await dialog.getByLabel('Motivo de la corrección').fill('Comisión corregida');
   await expect(dialog.getByRole('button', { name: 'Revisar cambios' })).toBeEnabled();

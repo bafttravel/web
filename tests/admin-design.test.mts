@@ -9,9 +9,9 @@ import { createPaymentSearch } from '../lib/admin/payment-search.ts';
 import { fileSizeLabel, fileRejectionLabel, RECEIPT_MAX_SIZE, RECEIPT_ACCEPT } from '../lib/admin/files.ts';
 import { salesChannels, salesChannelLabel } from '../lib/admin/sales-channels.ts';
 import { isResendSenderConfigurationError, isValidResendSender, normalizeEmailSender } from '../lib/resend.ts';
-import { auditActor, auditChanges } from '../lib/admin/audit-server.ts';
+import { appendAuditEvent, auditActor, auditChanges } from '../lib/admin/audit-server.ts';
 import { archiveReservation, restoreArchivedReservation } from '../lib/admin/reservation-deletion.ts';
-import type { Firestore } from 'firebase-admin/firestore';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { matchesSalesExtras } from '../lib/admin/sales-search.ts';
 
 test('Ventas filters extras by presence and by name, including zero-priced and unlabelled extras', () => {
@@ -42,6 +42,24 @@ test('audit keeps actual diffs, hides credentials and ignores an untrusted forwa
   });
   assert.doesNotMatch(JSON.stringify(changes), /private-dni|another-dni|old-secret|new-secret|old-token|new-token|updatedAt|signature|(?:private|other)-(?:passenger-document|passport)/);
   assert.ok(changes.some(({ field, after }) => field === 'receiptUrl' && after === 'https://storage.example.test/b'));
+});
+
+test('excursion audit keeps the responsible admin and a tariff change at the end of a large directory', () => {
+  const actor = auditActor(new Request('https://admin.example.test'), { uid: 'u1', email: 'admin@example.test' });
+  const before = { operations: { hotels: Array.from({ length: 300 }, (_, i) => ({
+    hotelId: `h${i}`, cash: { type: 'percent', value: 10, currency: 'ARS' },
+  })) } };
+  const after = structuredClone(before);
+  after.operations.hotels[299].cash.value = 15;
+  const db = { collection: () => ({ doc: (id: string) => id }) } as unknown as Firestore;
+  const saved: Array<{ id: string; actor: typeof actor; changes: ReturnType<typeof auditChanges> }> = [];
+  const tx = { create: (id: string, data: Omit<typeof saved[number], 'id'>) => saved.push({ ...data, id }) } as unknown as Transaction;
+  appendAuditEvent(db, tx, actor, { module: 'excursions', action: 'update', recordId: 'p1', before, after }, 'origin');
+  assert.equal(saved[0].id, 'origin');
+  assert.equal(saved[0].actor.uid, 'u1');
+  assert.equal(saved[0].changes.length, 1);
+  assert.match(JSON.stringify(saved[0].changes[0].before), /"value":10/);
+  assert.match(JSON.stringify(saved[0].changes[0].after), /"value":15/);
 });
 
 test('reservation archive restores the same record, status, payments and history', async () => {

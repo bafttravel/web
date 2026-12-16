@@ -55,10 +55,29 @@ export function auditChanges(before: object | null = null, after: object | null 
     }).slice(0, 45);
 }
 
+// Excursions support 300 hotels. Keep each commercial array below the general
+// audit sanitizer's 20-item limit, including changes near the end of the list.
+function excursionChanges(before?: object | null, after?: object | null) {
+  function split(value?: object | null) {
+    const { operations, ...product } = (value ?? {}) as { operations?: Record<string, unknown> };
+    const fields: Record<string, unknown> = {};
+    for (const [key, data] of Object.entries(operations ?? {})) {
+      if (technicalField.test(key)) continue;
+      if (!Array.isArray(data)) fields[`operations.${key}`] = data;
+      else for (let i = 0; i < data.length; i += 20) fields[`operations.${key}.${i + 1}`] = data.slice(i, i + 20);
+    }
+    return { fields, product };
+  }
+  const previous = split(before);
+  const current = split(after);
+  return [...auditChanges(previous.fields, current.fields), ...auditChanges(previous.product, current.product)];
+}
+
 function eventData(actor: AuditActor, input: AuditEventInput) {
   const { before, after, ...event } = input;
   return { ...event, label: event.label?.slice(0, 180) || event.recordId, actor,
-    changes: auditChanges(before, after), recordedAt: FieldValue.serverTimestamp() };
+    changes: input.module === 'excursions' ? excursionChanges(before, after) : auditChanges(before, after),
+    recordedAt: FieldValue.serverTimestamp() };
 }
 
 export function appendAuditEvent(db: Firestore, tx: Transaction | WriteBatch, actor: AuditActor, input: AuditEventInput, eventId?: string) {

@@ -8,10 +8,7 @@ import { buildFinanceReservationDetail, type FinanceDetailPayment, type FinanceD
 import type { LedgerEntry } from '@/lib/operations/types';
 import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 import { financialCorrectionSchema } from '@/lib/operations/payment-schemas';
-import { commissionRuleSchema } from '@/lib/operations/schemas';
 import { planFinancialCorrection } from '@/lib/operations/finance-correction';
-import { resolveHotelCommissions } from '@/lib/operations/hotel-commissions';
-import type { Counterparty, PackageOperations } from '@/lib/operations/types';
 import { commercialRateOrigins, liveCommercialRates } from '@/lib/operations/commercial-rates';
 import { readCommercialCatalogs } from '@/lib/operations/server';
 
@@ -58,23 +55,8 @@ export async function PATCH(request: Request) {
       const ledgerRows = movements.docs.map((doc) => ({ ...doc.data(), id: doc.id })) as LedgerEntry[];
       const catalogFor = await readCommercialCatalogs(db, tx, [stored]);
       const reservation = liveCommercialRates(stored, ledgerRows, catalogFor(stored));
-      let currentRules: Counterparty['commissions'] | undefined;
-      if (input.edit.kind === 'commission' && input.edit.parts.some(({ rule }) => !rule)) {
-        const hotelId = reservation.operations?.sellerHotelId;
-        const packageId = reservation.packageId || reservation.experienceId;
-        const [hotel, packageOps] = await Promise.all([
-          validId(hotelId) ? tx.get(db.collection('counterparties').doc(hotelId)) : null,
-          validId(packageId) ? tx.get(db.collection('packageOperations').doc(packageId)) : null,
-        ]);
-        const directory = hotel?.data() as Counterparty | undefined;
-        const override = (packageOps?.data() as PackageOperations | undefined)?.hotels?.find((row) => row.hotelId === hotelId);
-        currentRules = resolveHotelCommissions(directory?.kind === 'hotel' ? directory.commissions : undefined, override);
-        for (const key of ['cash', 'deposit', 'creditCard'] as const) {
-          if (!commissionRuleSchema.safeParse(currentRules[key]).success) delete currentRules[key];
-        }
-      }
       const now = new Date();
-      const operation = planFinancialCorrection({ reservation, payments: paymentRows, ledger: ledgerRows }, input, now, currentRules);
+      const operation = planFinancialCorrection({ reservation, payments: paymentRows, ledger: ledgerRows }, input, now);
       const versions = [snapshot, ...paymentDocs.docs, ...movements.docs].map((doc) =>
         [doc.ref.path, doc.updateTime?.seconds, doc.updateTime?.nanoseconds]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
       const expected = digest([actor.uid, input.reservationId, input.requestId, input.edit, versions, operation.preview]);
@@ -169,10 +151,12 @@ export async function GET(request: Request) {
       const relatedCodes = new Map([...pairedDocs, ...pairedArchives].map((doc) => [doc.id, String(doc.data()?.reservationCode || doc.id)]));
       const partyNames = new Map(partyDocs.map((doc) => [doc.id, String(doc.data()?.name ?? '')]));
       const payments = (paymentDocs?.docs ?? []).map((doc) => ({ ...doc.data(), id: doc.id, reservationId })) as FinanceDetailPayment[];
-      const catalog = reservation && live?.exists ? (await readCommercialCatalogs(db, tx, [reservation]))(reservation) : null;
+      const catalog = reservation && live?.exists ? (await readCommercialCatalogs(db, tx, [reservation], partyIds))(reservation) : null;
+      const priced = reservation && catalog ? liveCommercialRates(reservation, ledger, catalog) : reservation;
+      for (const [id, party] of catalog?.parties ?? []) partyNames.set(id, party.name);
       return buildFinanceReservationDetail({
-        reservation: reservation && catalog ? liveCommercialRates(reservation, ledger, catalog) : reservation,
-        rateOrigins: reservation && catalog ? commercialRateOrigins(reservation, ledger, catalog) : undefined,
+        reservation: priced,
+        rateOrigins: priced && catalog ? commercialRateOrigins(priced) : undefined,
         payments, ledger, relatedCodes, partyNames,
         archived: archivedDoc ? { deletedAt: archivedDoc.deletedAt, deletedBy: archivedDoc.deletedBy } : null,
       });

@@ -34,7 +34,7 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
     <header className="admin-excursion-operations-heading">
       <div>
         <h2>Operación y costos</h2>
-        <p>Definí las comisiones de hoteles y de BAFT y la hora de servicio.</p>
+        <p>Los cambios de comisión se aplican a todas las ventas de esta excursión, incluidas las ya liquidadas. Quedan registrados en Auditoría.</p>
       </div>
       <span>Ventas usa la lista vigente de hoteles incluidos</span>
     </header>

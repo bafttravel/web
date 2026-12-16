@@ -6,5 +6,8 @@
     }
   },
   "regions": ["gru1"],
-  "crons": [{ "path": "/api/cron/email", "schedule": "0 11 * * *" }]
+  "crons": [
+    { "path": "/api/cron/email", "schedule": "0 11 * * *" },
+    { "path": "/api/cron/commercial-sync", "schedule": "0 8 * * *" }
+  ]
 }

@@ -8,6 +8,7 @@ import { matchesSalesExtras, normalizeSalesReservationCode, salesExtrasFilters, 
 import { orderSalesStatus, reservationSalesChannel, reservationSalesStatus, type SalesDaySummary, type SalesReservation } from '@/lib/admin/sales-page';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
 import { adminDb } from '@/lib/firebaseAdmin';
+import { currentSales } from '@/lib/operations/server';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { reservationBusinessStatus } from '@/lib/reservas/business-status';
 import { reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
@@ -214,7 +215,7 @@ export async function GET(request: Request) {
     }
     const hasMore = !exhausted.reservas || !exhausted.orders || buffers.reservas.length > 0 || buffers.orders.length > 0;
     return NextResponse.json(serializeFirestoreData({
-      ok: true, reservas, orders, sequence,
+      ok: true, reservas: await currentSales(db, reservas), orders, sequence,
       nextCursor: hasMore ? Buffer.from(JSON.stringify(cursor)).toString('base64url') : null,
     }), { headers });
   } catch (error) {

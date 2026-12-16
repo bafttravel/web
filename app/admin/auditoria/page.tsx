@@ -41,6 +41,7 @@ const serviceNames: Record<string, string> = {
   mercadopago: 'Mercado Pago', wetravel: 'WeTravel', resend: 'Resend',
   'email-dispatch': 'Despacho automático de correos', 'reservation-workflow': 'Automatización de reservas',
   'reservation-commission': 'Cálculo automático de comisiones',
+  'commercial-sync': 'Sincronización comercial automática',
 };
 const fieldLabels: Record<string, string> = {
   status: 'Estado', reservationId: 'Identificador de la reserva', reservationCode: 'Código de reserva',
@@ -50,6 +51,11 @@ const fieldLabels: Record<string, string> = {
   customerDocument: 'Documento del cliente', passengerDetails: 'Datos de los pasajeros',
   selectedExtras: 'Adicionales', snapshotId: 'Identificador de la copia', nextAttemptAt: 'Próximo intento',
   superadministrador: 'Superadministrador',
+  eventoOrigen: 'Evento de origen', registroOrigen: 'Registro de origen', revisión: 'Por revisar',
+  costoProveedor: 'Costo del proveedor', comisiónBAFT: 'Comisión bruta de BAFT', pagadoProveedor: 'Pagado al proveedor',
+  pendienteProveedor: 'Pendiente al proveedor', excedenteProveedor: 'Excedente del proveedor',
+  comisiónHotel: 'Comisión del hotel', pagarHotel: 'Por pagar al hotel', cobrarHotel: 'Por cobrar al hotel',
+  resultadoBAFT: 'Resultado BAFT', condicionesHotel: 'Tarifas del hotel', actualizadasPorRevisar: 'Actualizadas por revisar',
 };
 function actorName(actor: AuditEvent['actor']) {
   return actor.email ?? (actor.uid && actor.role === 'system' ? serviceNames[actor.uid] || actor.uid : actor.uid)
@@ -194,15 +200,20 @@ function AuditWorkspace() {
           <DialogDescription>Registro de auditoría de solo lectura.</DialogDescription></DialogHeader>
         {selection?.type === 'event' && <div className="space-y-3">
           <p><strong>{auditModules[selection.data.module]} · {auditActions[selection.data.action]}</strong> · {selection.data.label}</p>
-          {historical && <p>Historial original de la reserva. Los datos no guardados en ese momento figuran como no registrados.</p>}
+          {historical && selection.data.module === 'reservations' && <p>Historial original de la reserva. Los datos no guardados en ese momento figuran como no registrados.</p>}
           <dl className="grid gap-2 text-sm sm:grid-cols-2">
             <div><dt>Identificador</dt><dd className="break-all">{selection.data.recordId}</dd></div>
             <div><dt>Hora exacta (UTC)</dt><dd>{selection.data.recordedAt ?? '—'}</dd></div>
             <div><dt>Usuario</dt><dd className="break-all">{actorName(selection.data.actor)}</dd></div>
+            <div><dt>UID del usuario</dt><dd className="break-all">{selection.data.actor.uid ?? 'No registrado'}</dd></div>
+            <div><dt>Evento</dt><dd className="break-all">{selection.data.id}</dd></div>
             <div><dt>Rol</dt><dd>{{ superAdmin: 'Superadministrador', admin: 'Administrador', vendor: 'Vendedor', system: 'Sistema', unknown: 'No registrado' }[selection.data.actor.role]}</dd></div>
             <div><dt>IP</dt><dd>{selection.data.actor.ip ?? 'No registrada'}</dd></div>
             <div><dt>Navegador informado</dt><dd className="break-all">{selection.data.actor.browser ?? 'No registrado'}</dd></div>
           </dl>
+          {selection.data.module === 'commissions' && selection.data.changes.map(({ field, after }) =>
+            field === 'eventoOrigen' && typeof after === 'string' && <Button key={field} type="button" variant="outline" disabled={detailLoading}
+              onClick={() => void open(after, 'event')}>Ver cambio de origen</Button>)}
           {selection.data.changes.length > 0 && <ul className="space-y-2">{selection.data.changes.map((change) => <li key={change.field} className="rounded-lg bg-slate-50 p-3">
             <strong>{fieldLabels[change.field] ?? change.field}</strong><div className="grid gap-2 sm:grid-cols-2">
               <div><small>Antes</small><pre className="whitespace-pre-wrap break-all text-sm">{displayValue(change.before)}</pre></div>

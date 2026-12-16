@@ -10,6 +10,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  commercial-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sincronizar condiciones comerciales y retomar lotes pendientes
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          test -n "$APP_URL"
+          test -n "$CRON_SECRET"
+          for attempt in {1..5}; do
+            result=$(curl --fail-with-body --silent --show-error --retry 2 --max-time 70 \
+              -X POST "${APP_URL%/}/api/cron/commercial-sync" -H "Authorization: Bearer ${CRON_SECRET}")
+            echo "$result"
+            jq -e '.ok == true' <<< "$result" >/dev/null
+            if ! jq -e '.hasMore == true' <<< "$result" >/dev/null; then
+              break
+            fi
+          done
   complete-services:
     runs-on: ubuntu-latest
     steps:

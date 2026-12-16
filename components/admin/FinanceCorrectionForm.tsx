@@ -15,28 +15,27 @@ import { paymentMethodLabel } from '@/lib/operations/labels';
 import { providerRuleLabel } from '@/lib/operations/reservation-provider';
 import { parseHotelSettlementAmount } from '@/lib/operations/hotel-accounts';
 import { moneyMethodLabels, moneyMethods, paymentPartsTotal } from '@/lib/operations/payment-allocation';
-import { commissionRuleSchema, currencySchema } from '@/lib/operations/schemas';
+import { currencySchema } from '@/lib/operations/schemas';
 import type { FinancialCorrection } from '@/lib/operations/payment-schemas';
-import type { CommissionPaymentMethod, CommissionRule, MoneyCurrency } from '@/lib/operations/types';
+import type { CommissionPaymentMethod } from '@/lib/operations/types';
 import AdminDatePicker from './AdminDatePicker';
 import AdminFilePicker from './AdminFilePicker';
-import CommissionRuleEditor from './CommissionRuleEditor';
 import PaymentAllocationFields, { paymentAllocation, singlePayment } from './PaymentAllocationFields';
 
 type Ledger = FinanceReservationDetail['movements'][number];
 type Passenger = FinanceReservationDetail['passengerMovements'][number];
 type Hotel = NonNullable<FinanceReservationDetail['hotel']>;
 export type FinanceEditTarget = { kind: 'commission'; hotel: Hotel } | { kind: 'ledger'; movement: Ledger } | { kind: 'passenger'; movement: Passenger };
-type CommissionLine = { method: CommissionPaymentMethod; share: string; rule: CommissionRule | null };
+type CommissionLine = { method: CommissionPaymentMethod; share: string };
 
 function initialCommission(hotel: Hotel): CommissionLine[] {
-  if (hotel.commissionParts.length) return hotel.commissionParts.map(({ method, share, rule }) => ({ method, share: String(share / 100), rule }));
+  if (hotel.commissionParts.length) return hotel.commissionParts.map(({ method, share }) => ({ method, share: String(share / 100) }));
   const method = hotel.commissionMethod || 'cash';
-  return [{ method, share: '100', rule: commissionRuleForMethod(hotel.rules ?? {}, method) ?? null }];
+  return [{ method, share: '100' }];
 }
 
-function CommissionFields({ rows, onChange, currency, hotel }: {
-  rows: CommissionLine[]; onChange: (rows: CommissionLine[]) => void; currency: MoneyCurrency; hotel: Hotel;
+function CommissionFields({ rows, onChange, hotel }: {
+  rows: CommissionLine[]; onChange: (rows: CommissionLine[]) => void; hotel: Hotel;
 }) {
   const unused = moneyMethods.filter((method) => !rows.some((row) => row.method === method));
   const changeRow = (index: number, next: CommissionLine) => onChange(rows.map((row, i) => i === index ? next : row));
@@ -45,7 +44,7 @@ function CommissionFields({ rows, onChange, currency, hotel }: {
     <label>Medios para calcular la comisión
       <select value={split ? 'split' : 'single'} onChange={(event) => onChange(event.target.value === 'single'
         ? [{ ...rows[0], share: '100' }]
-        : [{ ...rows[0], share: '50' }, { method: unused[0], share: '50', rule: null }])}>
+        : [{ ...rows[0], share: '50' }, { method: unused[0], share: '50' }])}>
         <option value="single">Un solo medio</option><option value="split">Varios medios</option>
       </select>
     </label>
@@ -53,30 +52,22 @@ function CommissionFields({ rows, onChange, currency, hotel }: {
       <div className="finance-edit-allocation-row">
         <label>Medio {split ? index + 1 : 'de comisión'}<select value={row.method} onChange={(event) => {
           const method = event.target.value as CommissionPaymentMethod;
-          changeRow(index, { ...row, method, rule: commissionRuleForMethod(hotel.rules ?? {}, method) ?? null });
+          changeRow(index, { ...row, method });
         }}>
           {moneyMethods.filter((method) => method === row.method || unused.includes(method)).map((method) =>
             <option key={method} value={method}>{moneyMethodLabels[method]}</option>)}
         </select></label>
         {split && <label>Parte de la base (%)<Input inputMode="decimal" value={row.share} onChange={(event) =>
           changeRow(index, { ...row, share: event.target.value })} /></label>}
-        <label>Condición<select aria-label={`Condición en ${moneyMethodLabels[row.method].toLowerCase()}`}
-          value={row.rule ? 'custom' : 'current'} onChange={(event) => changeRow(index, {
-          ...row, rule: event.target.value === 'current' ? null : { type: 'percent', value: NaN, currency },
-        })}>
-          <option value="current">Usar la comisión vigente de la excursión</option>
-          <option value="custom">Definir para esta reserva</option>
-        </select></label>
+        <p>Comisión vigente: <strong>{providerRuleLabel(commissionRuleForMethod(hotel.rules ?? {}, row.method))}</strong></p>
       </div>
-      {row.rule && <CommissionRuleEditor label={`Comisión en ${moneyMethodLabels[row.method].toLowerCase()}`}
-        value={row.rule} onChange={(rule) => changeRow(index, { ...row, rule })} hidePercentageCurrency currencyLocked allowBlank />}
       {split && <Button type="button" size="sm" variant="ghost" onClick={() => {
         const next = rows.filter((_, i) => i !== index);
         onChange(next.length === 1 ? [{ ...next[0], share: '100' }] : next);
       }}>Quitar {moneyMethodLabels[row.method]}</Button>}
     </div>)}
     {split && unused.length > 0 && <Button type="button" variant="outline" size="sm"
-      onClick={() => onChange([...rows, { method: unused[0], share: '', rule: null }])}>Agregar medio</Button>}
+      onClick={() => onChange([...rows, { method: unused[0], share: '' }])}>Agregar medio</Button>}
     {split && <p className="finance-detail-caption">Las partes deben sumar 100 %. Los porcentajes y los valores fijos se ponderan por la parte de cada medio.</p>}
   </div>;
 }
@@ -130,11 +121,11 @@ export default function FinanceCorrectionForm({ detail, target, demo = false, on
   const commissionCurrency = currencySchema.safeParse(currency);
   const total = parseHotelSettlementAmount(amount) ?? 0;
   const parts = paymentAllocation(distribution, total);
-  const commissionParts = commission.map(({ method: medium, share, rule }) => ({
-    method: medium, share: parseHotelSettlementAmount(share) ?? 0, rule,
+  const commissionParts = commission.map(({ method: medium, share }) => ({
+    method: medium, share: parseHotelSettlementAmount(share) ?? 0, rule: null,
   }));
   const valid = target.kind === 'commission' ? commissionCurrency.success &&
-    commissionParts.every(({ share, rule }) => share > 0 && (!rule || commissionRuleSchema.safeParse(rule).success)) &&
+    commissionParts.every(({ share, method }) => share > 0 && commissionRuleForMethod(target.hotel.rules ?? {}, method)) &&
     commissionParts.reduce((sum, { share }) => sum + share, 0) === paymentPartsTotal : !!parts;
   const money = (value: number | null) => value === null ? 'Por revisar' : `${(value / 100).toLocaleString('es-AR', { maximumFractionDigits: 2 })} ${currency}`;
   const invalidate = () => { setPreview(null); setError(''); };
@@ -175,7 +166,7 @@ export default function FinanceCorrectionForm({ detail, target, demo = false, on
     </div><Button type="button" size="sm" variant="ghost" onClick={onCancel} disabled={busy}>Volver al detalle</Button></header>
     <fieldset disabled={busy} className="finance-edit-fields">
       {target.kind === 'commission' ? commissionCurrency.success && <CommissionFields rows={commission}
-        currency={commissionCurrency.data} hotel={target.hotel} onChange={(rows) => { invalidate(); setCommission(rows); }} /> : <>
+        hotel={target.hotel} onChange={(rows) => { invalidate(); setCommission(rows); }} /> : <>
         <div className="finance-edit-allocation-row">
           <label>Importe total en {currency}<Input required inputMode="decimal" value={amount} onChange={(event) => { invalidate(); setAmount(event.target.value); }} /></label>
           <label>Fecha del movimiento<AdminDatePicker aria-label="Fecha del movimiento" required value={date} max={argentinaDateKey()}

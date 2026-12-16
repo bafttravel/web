@@ -28,7 +28,6 @@ import HotelAccountsList from './HotelAccountsList';
 import HotelSettlementDialog from './HotelSettlementDialog';
 import ProviderPaymentsList from './ProviderPaymentsList';
 import BaftravelLiquidationsTable, { LiquidationTotals } from './BaftravelLiquidationsTable';
-import HistoricalRatesDialog from './HistoricalRatesDialog';
 import ServiceReviewDialog from './ServiceReviewDialog';
 import type { HotelAccountSection } from './HotelAccountDetail';
 import { RECEIPT_ACCEPT, RECEIPT_MAX_SIZE } from '@/lib/admin/files';
@@ -70,7 +69,6 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   const [groupHotels, setGroupHotels] = useState(true);
   const [departureFrom, setDepartureFrom] = useState(''); const [departureTo, setDepartureTo] = useState('');
   const [showForm, setShowForm] = useState(false);
-  const [showRateReview, setShowRateReview] = useState(false);
   const [showServiceReview, setShowServiceReview] = useState(false);
   const [hotelSettlement, setHotelSettlement] = useState<{ kind: HotelMoneyMovement; hotelId: string; reservationId?: string } | null>(null);
   const [entry, setEntry] = useState(() => newEntry('provider_payment'));
@@ -304,9 +302,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   return <div className="admin-finance space-y-6">
     <header className="admin-page-heading flex flex-wrap items-end justify-between gap-3">
       <div><p className="admin-eyebrow">ADMINISTRACIÓN</p><h1>Pagos</h1><p>Pagos, cobros y saldos de hoteles y proveedores.</p></div>
-      {!preview && <Button type="button" variant="outline" onClick={() => setShowRateReview(true)}>Recalcular tarifas históricas</Button>}
     </header>
-    {showRateReview && <HistoricalRatesDialog onClose={() => setShowRateReview(false)} onApplied={() => void load()} />}
     {showServiceReview && <ServiceReviewDialog onClose={() => setShowServiceReview(false)} onApplied={() => void load()} />}
     <nav className="admin-payment-tasks" aria-label="Secciones de pagos">
       {paymentSections.map(({ id, tabLabel }) => {

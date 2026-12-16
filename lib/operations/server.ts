@@ -51,17 +51,44 @@ const validDocumentId = (value: unknown): value is string => typeof value === 's
 
 export async function readCommercialCatalogs(db: Firestore, tx: Transaction, reservations: BusinessReservation[], extraPartyIds: string[] = []) {
   const excursionIds = [...new Set(reservations.map(commercialPackageId).filter(validDocumentId))];
-  const partyIds = [...new Set([...extraPartyIds, ...reservations.flatMap(({ operations }) =>
-    [operations?.sellerHotelId, ...(operations?.providers ?? []).map((provider) => provider.providerId)])].filter(validDocumentId))];
-  const [configs, parties] = await Promise.all([
-    excursionIds.length ? tx.getAll(...excursionIds.map((id) => db.collection('packageOperations').doc(id))) : [],
-    readCounterparties(db, partyIds, tx),
-  ]);
+  const configs = excursionIds.length ? await tx.getAll(...excursionIds.map((id) => db.collection('packageOperations').doc(id))) : [];
   const excursions = new Map(configs.filter((doc) => doc.exists).map((doc) => [doc.id, doc.data() as PackageOperations]));
+  const partyIds = [...extraPartyIds, ...reservations.flatMap(({ operations }) =>
+    [operations?.sellerHotelId, operations?.pickupHotelId, ...(operations?.providers ?? []).map((provider) => provider.providerId)]),
+    ...[...excursions.values()].flatMap(config => (config.providers ?? []).map(provider => provider.providerId))];
+  const parties = await readCounterparties(db, partyIds.filter(validDocumentId), tx);
   return (reservation: BusinessReservation) => {
     const id = commercialPackageId(reservation);
     return { parties, excursion: id ? excursions.get(id) : undefined };
   };
+}
+
+export async function readCommercialPage(db: Firestore, tx: Transaction, rows: BusinessReservation[]) {
+  const groups = new Map<string, LedgerEntry[]>();
+  const recipients = new Set<string>();
+  for (let start = 0; start < rows.length; start += 30) {
+    const ids = rows.slice(start, start + 30).map(row => row.id);
+    const ledger = await tx.get(db.collection('operationsLedger').where('reservationId', 'in', ids));
+    for (const doc of ledger.docs) {
+      const entry = { ...doc.data(), id: doc.id } as LedgerEntry;
+      if (entry.kind === 'provider_payment') recipients.add(entry.counterpartyId);
+      const group = groups.get(entry.reservationId) ?? [];
+      group.push(entry);
+      groups.set(entry.reservationId, group);
+    }
+  }
+  const catalogFor = await readCommercialCatalogs(db, tx, rows, [...recipients]);
+  return rows.map(stored => {
+    const ledger = groups.get(stored.id) ?? [];
+    const catalog = catalogFor(stored);
+    return { stored, ledger, catalog, current: liveCommercialRates(stored, ledger, catalog) };
+  });
+}
+
+export async function currentSales<T extends { id: string }>(db: Firestore, rows: T[]): Promise<T[]> {
+  if (!rows.length) return [];
+  const priced = await db.runTransaction(tx => readCommercialPage(db, tx, rows as unknown as BusinessReservation[]), { readOnly: true });
+  return priced.map(({ current }) => current as unknown as T);
 }
 async function readCounterparties(db: Firestore, ids: string[], tx?: Transaction) {
   const refs = [...new Set(ids.filter(Boolean))].map((id) => db.collection('counterparties').doc(id));
@@ -131,7 +158,8 @@ export async function snapshotOperations(
       const party = parties.get(p.providerId);
       if (!party || party.kind !== 'provider') throw new Error('Revisá el proveedor configurado para esta excursión.');
       if (!party.active && !allowInactive.includes(p.providerId)) throw new Error(`${party.name} está inactivo`);
-      return { ...p, name: party.name, rateBasis: 'baft_commission' as const, rateSource: 'catalog' as const };
+      return { ...p, name: party.name, rateBasis: 'baft_commission' as const, rateSource: 'catalog' as const,
+        zeroCostConfirmed: p.rule?.value === 0 && packageOps?.costsComplete === true };
     }),
     costsComplete: preserveProviders?.costsComplete ?? (Boolean(providerRules.length) && (packageOps?.costsComplete ?? false)),
   };

@@ -5,7 +5,7 @@ import type { CommissionRule, ReservationOperations, ReservationOperationsInput 
 export type ReservationProviderRateEdit = z.infer<typeof reservationProviderRateSchema>;
 export type ReservationOperationDraft = ReservationOperationsInput & { providerRate?: ReservationProviderRateEdit };
 
-export function sameProviderRule(saved: CommissionRule | undefined, proposed: CommissionRule) {
+export function sameProviderRule(saved: CommissionRule | null | undefined, proposed: CommissionRule) {
   return saved?.type === proposed.type && saved.value === proposed.value && saved.currency === proposed.currency;
 }
 

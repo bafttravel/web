@@ -6,6 +6,7 @@ import { paymentPartsTotal } from './payment-allocation.ts';
 export const providerCostIssueLabels = {
   missing: 'Sin costo de proveedor cargado',
   multiple: 'Seleccioná un único proveedor en la venta',
+  reconciliation: 'Hay pagos a un proveedor anterior o en otra moneda. Conciliá los movimientos antes de pagar.',
   unconfirmed: 'Comisión cero de BAFT sin confirmar',
   excessive: 'La comisión de BAFT supera la base de la excursión',
   invalid: 'Costo de proveedor inválido o en otra moneda',
@@ -61,6 +62,7 @@ export function providerSplit(rule: CommissionRule | null | undefined, base: num
 export function assignedProviderSplit(operations: ReservationOperations | undefined, base: number, people: number, currency: string) {
   const assigned = operations?.providers ?? [];
   if (!assigned.length) return { amount: null, commission: null, issue: 'missing' } as const;
+  if (assigned.some((provider) => provider.needsReconciliation)) return { amount: null, commission: null, issue: 'reconciliation' } as const;
   if (assigned.length > 1) return { amount: null, commission: null, issue: 'multiple' } as const;
   const [provider] = assigned;
   if (provider.rule?.value === 0 && !(provider.zeroCostConfirmed ?? operations?.costsComplete)) {
@@ -99,7 +101,7 @@ export function correctedPaymentCollector(sellerHotelId: string | undefined, ori
 export function commissionRuleForMethod(rules: HotelCommissions, method: CommissionPaymentMethod): CommissionRule | undefined {
   if (method === 'cash') return rules.cash;
   if (method === 'transfer') return rules.deposit ?? rules.bank;
-  return rules.creditCard ?? rules.bank ?? rules.deposit;
+  return rules.creditCard === null ? undefined : rules.creditCard ?? rules.bank ?? rules.deposit;
 }
 export type BusinessReservation = {
   id: string; reservationCode?: string; packageId?: string; experienceId?: string; packageTitle?: string; experienceTitle?: string;
@@ -143,7 +145,7 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   let depositCommission: number | null = null;
   let cardCommission: number | null = null;
   let reportedCashCommission: number | null = null;
-  let commissionBreakdown: Array<{ method: CommissionPaymentMethod; share: number; rule: CommissionRule; amount: number | null }> = [];
+  let commissionBreakdown: Array<{ method: CommissionPaymentMethod; share: number; rule: CommissionRule | null; amount: number | null }> = [];
   let cashCommissionComplete = !!currency && !r.operations?.sellerHotelId;
   if (r.operations?.commissions) {
     const cash = ruleAmount(commissionRuleForMethod(r.operations.commissions, 'cash'), base, r.people, currency);
