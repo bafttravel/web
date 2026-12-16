@@ -52,7 +52,7 @@ export default function FinanceSkeleton({ view }: { view: PaymentView }) {
           <span className="h-3 w-2/3" />
           <span className={`h-3 ${index % 2 ? 'w-3/4' : 'w-1/2'}`} />
           <span className="h-4 w-3/5 justify-self-end" />
-          {view === 'cuentas-hoteles' && <span className="h-5 w-16 max-w-full" />}
+          {!liquidation && <span className="h-5 w-16 max-w-full" />}
           <span className="h-6 w-10 justify-self-end" />
         </div>)}
       </div>

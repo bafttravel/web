@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { ArrowCounterClockwise, ArrowDownLeft, ArrowUpRight, Buildings, Clock, Coins, Eye, FileText, Handshake, ListChecks, MagnifyingGlass, MicrosoftExcelLogo, Money, Rows, Scales, SlidersHorizontal, SuitcaseSimple, UserCircle, X } from '@phosphor-icons/react';
+import { ArrowCounterClockwise, ArrowDownLeft, ArrowUpRight, Buildings, Clock, Coins, Eye, FileText, Handshake, ListChecks, MagnifyingGlass, MicrosoftExcelLogo, Money, Rows, SlidersHorizontal, SuitcaseSimple, UserCircle, X } from '@phosphor-icons/react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
@@ -292,7 +292,8 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   const balanceCards = isHotelAccounts ? [
     { label: 'Por cobrar', value: money(hotelTotals.receivable), context: `Hoteles → BAFT · ${currency}`, tone: 'receivable', icon: ArrowDownLeft },
     { label: 'Por pagar', value: money(hotelTotals.payable), context: `BAFT → hoteles · ${currency}`, tone: 'payable', icon: ArrowUpRight },
-    { label: 'Saldo neto', value: money(hotelTotals.receivable - hotelTotals.payable), context: `Por cobrar − por pagar · ${currency}`, tone: 'total', icon: Scales },
+    { label: 'Venta neta', value: hotelTotals.netSale === null ? 'Por revisar' : money(hotelTotals.netSale),
+      context: `${hotelTotals.saleIncomplete ? 'Importes incompletos' : 'Total de las reservas listadas'} · ${currency}`, tone: 'total', icon: Money },
   ] : [
     { label: 'Por pagar ahora', value: money(providerTotals.payable), context: `Saldos habilitados de la lista · ${currency}`, tone: 'payable', icon: ArrowUpRight },
     { label: 'Pagado', value: money(providerTotals.paid), context: `Pagos vigentes de la lista · ${currency}`, tone: 'receivable', icon: Money },

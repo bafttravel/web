@@ -1,7 +1,7 @@
 'use client';
 
 import { Fragment, useRef, useState } from 'react';
-import { ArrowUpRight, CaretDown, CheckCircle, Clock, Eye, WarningCircle } from '@phosphor-icons/react';
+import { ArrowUpRight, CaretDown, ChartLineUp, CheckCircle, Clock, Eye, WarningCircle } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -112,21 +112,30 @@ function ProviderPaymentBatchDialog({ rows, currency, money, preview, close, ref
   </Dialog>;
 }
 
-function ProviderAmounts({ paid, pending, money, warning, waiting }: Pick<ProviderPaymentRow, 'paid' | 'pending'> & Pick<Props, 'money'> & {
-  warning?: string; waiting?: string;
+function ProviderAmounts({ commission, pending, money, partial }: Pick<ProviderPaymentRow, 'commission' | 'pending'> & Pick<Props, 'money'> & {
+  partial?: boolean;
 }) {
+  if (commission === null && pending === null) return <>—</>;
   return <div className="provider-amounts">
-    <span className="liquidation-amount" data-tone="settled" title="Pagado">
-      <CheckCircle size={15} weight="bold" aria-hidden="true" /><span className="sr-only">Pagado: </span>{money(paid)}
-    </span>
-    {pending !== null && <span className="liquidation-amount" data-tone="payable" title={waiting || 'Por pagar'}>
-      {waiting ? <Clock size={15} weight="bold" aria-hidden="true" /> : <ArrowUpRight size={15} weight="bold" aria-hidden="true" />}
+    {commission !== null && <span className="liquidation-amount" data-tone="gain" title="Ganancia bruta BAFT">
+      <ChartLineUp size={15} weight="bold" aria-hidden="true" /><span className="sr-only">Ganancia bruta BAFT: </span>{money(commission)}
+    </span>}
+    {pending !== null && <span className="liquidation-amount" data-tone="payable" title="Por pagar">
+      <ArrowUpRight size={15} weight="bold" aria-hidden="true" />
       <span className="sr-only">Por pagar: </span>{money(pending)}
     </span>}
-    {warning && <span className="liquidation-amount" data-tone="review" title={warning}>
-      <WarningCircle size={16} weight="bold" aria-hidden="true" /><span className="sr-only">{warning}</span>
-    </span>}
+    {partial && <span className="admin-balance-review">Importe parcial</span>}
   </div>;
+}
+
+const statusIcons = { ready: ArrowUpRight, waiting: Clock, settled: CheckCircle, review: WarningCircle, historical: Clock };
+
+function ProviderStatus({ status, count }: { status: ProviderPaymentRow['status']; count?: number }) {
+  const Icon = statusIcons[status];
+  return <span className="provider-status" data-status={status}>
+    <Icon size={14} weight="bold" aria-hidden="true" />
+    {providerPaymentStatusLabels[status]}{count !== undefined && ` (${count})`}
+  </span>;
 }
 
 export default function ProviderPaymentsList({ rows, groups, currency, money, busy, preview, emptyMessage, view, pay, refresh }: Props) {
@@ -154,17 +163,19 @@ export default function ProviderPaymentsList({ rows, groups, currency, money, bu
   const renderRow = (row: ProviderPaymentRow) => {
     const canPay = row.status === 'ready';
     const checked = canPay && selected.has(row.id);
-    const warning = row.paymentExcess ? `Pago excedente: ${money(row.paymentExcess)}` : row.status === 'review' ? 'Por revisar' : undefined;
     return <tr key={row.id} role="row" className={groups ? 'provider-child' : undefined}>
       <td role="cell"><input type="checkbox" aria-label={`Seleccionar ${row.reservationCode} · ${row.name}`} checked={checked}
         disabled={!canPay || busy || (!checked && selection.length >= MAX_PROVIDER_BATCH_SIZE)} onChange={() => toggle([row], !checked)} /></td>
-      <td role="cell">{row.name}<span className="sr-only">{providerPaymentStatusLabels[row.status]}</span></td>
+      <td role="cell">{row.name}</td>
       <td role="cell" data-label="Fecha de excursión">{row.date === 'sin-fecha' ? 'A coordinar' : adminDateLabel(row.date)}</td>
       <td role="cell" data-label="Excursión / reserva"><div><strong>{row.excursion || 'Sin excursión'}</strong>
         <p className="admin-cell-secondary">{[row.reservationCode, row.customer].filter(Boolean).join(' · ')}</p></div></td>
       <td role="cell" data-label="Venta neta">{row.netSale == null ? '—' : money(row.netSale)}</td>
-      <td role="cell" data-label="Monto"><ProviderAmounts money={money} paid={row.paid} pending={row.pending} warning={warning}
-        waiting={row.status === 'waiting' ? providerPaymentStatusLabels.waiting : undefined} /></td>
+      <td role="cell" data-label="Monto"><ProviderAmounts money={money} commission={row.commission} pending={row.pending} /></td>
+      <td role="cell" data-label="Estado"><div className="provider-statuses">
+        <ProviderStatus status={row.status} />
+        {!!row.paymentExcess && <span className="admin-balance-review">Pago excedente: {money(row.paymentExcess)}</span>}
+      </div></td>
       <td role="cell" data-label="Acciones"><div className="liquidation-row-actions">
         {canPay && <Button size="icon-sm" variant="outline" title="Pagar" aria-label="Pagar" aria-haspopup="dialog" disabled={busy} onClick={() => pay(row)}>
           <ArrowUpRight size={16} aria-hidden="true" />
@@ -186,7 +197,7 @@ export default function ProviderPaymentsList({ rows, groups, currency, money, bu
       <table aria-label="Pagos a proveedores" role="table"><thead role="rowgroup"><tr role="row">
         <th scope="col"><input type="checkbox" aria-label={`Seleccionar hasta ${MAX_PROVIDER_BATCH_SIZE} pagos visibles`} checked={allSelected}
           disabled={busy || !selectVisible.length} onChange={() => setSelected(new Set(allSelected ? [] : selectVisible.map((row) => row.id)))} /></th>
-        {['Proveedor', 'Fecha de excursión', 'Excursión / reserva', 'Venta neta', 'Monto', 'Acciones'].map((label) => <th scope="col" key={label}>{label}</th>)}
+        {['Proveedor', 'Fecha de excursión', 'Excursión / reserva', 'Venta neta', 'Monto', 'Estado', 'Acciones'].map((label) => <th scope="col" key={label}>{label}</th>)}
       </tr></thead><tbody role="rowgroup">
         {!groups ? rows.map(renderRow) : groups.map(group => {
           const open = expanded === group.id;
@@ -213,9 +224,11 @@ export default function ProviderPaymentsList({ rows, groups, currency, money, bu
                 <p className="admin-cell-secondary">{group.items.length} {group.items.length === 1 ? 'reserva' : 'reservas'}</p>
               </div></td>
               <td role="cell" data-label="Venta neta">{group.netSale == null ? '—' : money(group.netSale)}</td>
-              <td role="cell" data-label="Monto"><ProviderAmounts paid={group.paid} pending={group.pending} money={money}
-                warning={group.review ? `${group.review} por revisar` : undefined}
-                waiting={group.waiting ? `${group.waiting} sin realizar` : undefined} /></td>
+              <td role="cell" data-label="Monto"><ProviderAmounts commission={group.commission} pending={group.pending} money={money} partial={group.partial} /></td>
+              <td role="cell" data-label="Estado"><div className="provider-statuses">
+                {Array.from(group.statuses, ([status, count]) =>
+                  <ProviderStatus key={status} status={status} count={group.statuses.size > 1 ? count : undefined} />)}
+              </div></td>
               <td role="cell" data-label="Acciones"><div className="liquidation-row-actions">
                 {paymentRows.length > 0 && paymentRows.length <= MAX_PROVIDER_BATCH_SIZE && <Button size="icon-sm" variant="outline"
                   title={paymentLabel} aria-label={paymentLabel} aria-haspopup="dialog" disabled={busy}

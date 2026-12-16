@@ -45,6 +45,8 @@ export type HotelAccount = {
   inCatalog: boolean;
   reservations: HotelBalanceObligation[];
   missingCurrency: HotelCurrencyReview[];
+  netSale: number | null;
+  saleIncomplete: boolean;
   payable: number;
   receivable: number;
   payableNeedsReview: boolean;
@@ -116,7 +118,7 @@ export function buildHotelAccounts(
     const party = hotels.get(id);
     const account: HotelAccount = {
       id, name: party?.name || name || 'Hotel sin nombre', paymentAlias: party?.paymentAlias, inCatalog: !!party,
-      reservations: [], missingCurrency: [], payable: 0, receivable: 0,
+      reservations: [], missingCurrency: [], netSale: null, saleIncomplete: false, payable: 0, receivable: 0,
       payableNeedsReview: false, receivableNeedsReview: false, status: 'settled',
     };
     accounts.set(key, account);
@@ -131,6 +133,8 @@ export function buildHotelAccounts(
     if (row.type !== 'hotel' || !matches(row)) continue;
     const account = getAccount(row.counterpartyId, row.name, row.reservationId);
     account.reservations.push(row);
+    if (row.netSale == null) account.saleIncomplete = true;
+    else account.netSale = (account.netSale ?? 0) + row.netSale;
     if (row.provisional) account.payableNeedsReview = true;
     else account.payable += row.payable;
     if (row.receiptStatus === 'review') account.receivableNeedsReview = true;
@@ -140,10 +144,12 @@ export function buildHotelAccounts(
     if (!matches(row)) continue;
     const account = getAccount(row.counterpartyId, row.name, row.reservationId);
     account.missingCurrency.push(row);
+    account.saleIncomplete = true;
     account.payableNeedsReview = true;
     account.receivableNeedsReview = true;
   }
   for (const account of accounts.values()) {
+    if (!account.saleIncomplete && !account.reservations.length) account.netSale = 0;
     account.status = account.reservations.some((row) => row.paymentExcess || row.receiptExcess) ? 'review' : hotelAccountStatus(account);
   }
   if (byReservation) return [...accounts.values()];
@@ -163,9 +169,17 @@ export function hotelAccountMatchesFilter(account: HotelAccount, filter: HotelAc
 }
 
 export function hotelAccountTotals(accounts: readonly HotelAccount[]) {
-  return accounts.reduce((total, account) => ({
-    payable: total.payable + account.payable,
-    receivable: total.receivable + account.receivable,
-    review: total.review + Number(account.status === 'review'),
-  }), { payable: 0, receivable: 0, review: 0 });
+  let payable = 0, receivable = 0, review = 0, sales = 0;
+  let saleIncomplete = false, hasSale = false;
+  for (const account of accounts) {
+    payable += account.payable;
+    receivable += account.receivable;
+    review += Number(account.status === 'review');
+    saleIncomplete ||= account.saleIncomplete;
+    if (account.netSale !== null && account.reservations.length) {
+      sales += account.netSale;
+      hasSale = true;
+    }
+  }
+  return { payable, receivable, review, netSale: saleIncomplete && !hasSale ? null : sales, saleIncomplete };
 }

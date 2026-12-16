@@ -1,7 +1,7 @@
 'use client';
 
 import { Fragment, useId, useState, type ReactNode } from 'react';
-import { ArrowDownLeft, ArrowRight, ArrowUpRight, Buildings, CaretDown, ChartBar, CheckCircle, CircleHalf, Clock, Handshake, Hourglass, UserCircle, WarningCircle, X } from '@phosphor-icons/react';
+import { ArrowDownLeft, ArrowRight, ArrowUpRight, Buildings, CaretDown, ChartBar, ChartLineUp, CheckCircle, CircleHalf, Clock, Handshake, Hourglass, UserCircle, WarningCircle, X } from '@phosphor-icons/react';
 import { Button } from '@/components/ui/button';
 import { adminDateLabel } from '@/lib/admin/dates';
 import { paymentMoneyFormatter } from '@/lib/admin/payments';
@@ -10,10 +10,10 @@ import { liquidationPaymentLabels, summarizeBaftravelLiquidation, type Liquidati
 import { moneyMethodLabels, paymentPartsTotal } from '@/lib/operations/payment-allocation';
 import { providerRuleLabel } from '@/lib/operations/reservation-provider';
 
-const headings = ['Fecha de excursión', 'Reserva / pasajeros', 'Excursión / canal', 'Proveedores', 'Hotel', 'Vendedor', 'Venta neta', 'Resultado BAFT', 'Acciones'];
+const headings = ['Fecha de excursión', 'Reserva / pasajeros', 'Excursión / canal', 'Venta neta', 'Proveedores', 'Hotel', 'Vendedor', 'Resultado BAFT', 'Acciones'];
 const amountLabel = (value: number | null, money: (amount: number) => string) => value === null ? 'Por revisar' : money(value);
 type PaymentStatus = keyof typeof liquidationPaymentLabels;
-const statusIcons = { payable: ArrowUpRight, receivable: ArrowDownLeft, partial: CircleHalf, settled: CheckCircle, review: WarningCircle, waiting: Hourglass, service: Clock };
+const statusIcons = { payable: ArrowUpRight, receivable: ArrowDownLeft, partial: CircleHalf, settled: CheckCircle, review: WarningCircle, waiting: Hourglass, service: Clock, gain: ChartLineUp };
 type Hotel = NonNullable<LiquidationReservation['hotel']>;
 type Seller = NonNullable<LiquidationReservation['vendor']>;
 type Provider = LiquidationReservation['providers'][number];
@@ -166,8 +166,7 @@ export default function BaftravelLiquidationsTable({ rows, money, emptyMessage, 
       <tbody role="rowgroup">
         {rows.map((row) => {
           const { hotel, vendor, providers, reservationId, reservationCode } = row;
-          const providerStatus = providers[0]?.status;
-          const providerTone = providerStatus === 'settled' || providerStatus === 'review' ? providerStatus : 'payable';
+          const provider = providers.length === 1 ? providers[0] : null;
           const isOpen = expanded === reservationId;
           const detailId = `${prefix}-${reservationId}`;
           return <Fragment key={reservationId}>
@@ -178,13 +177,13 @@ export default function BaftravelLiquidationsTable({ rows, money, emptyMessage, 
                 {row.pax.length > 1 && <p className="admin-cell-secondary">{row.pax.slice(1).join(', ')}</p>}
               </td>
               <td role="cell" data-label="Excursión / canal"><strong>{row.excursion}</strong><p className="admin-cell-secondary">{salesChannelLabel(row.channel)}</p></td>
+              <td role="cell" data-label="Venta neta" className="admin-liquidation-amount">{row.total === null ? <Status status="review" /> : <strong>{money(row.total)}</strong>}</td>
               <td role="cell" data-label="Proveedores">{providers.length ? <>
                 <p>{providers.map(({ name }) => name).join(' · ')}</p>
-                {row.providerCost === null ? <p className="admin-balance-review">Por revisar</p> :
-                  <strong className="admin-liquidation-amount liquidation-amount" data-tone={providerTone}
-                    title={`Costo total de proveedores · ${providerStatus === 'waiting' ? 'Servicio sin realizar' : liquidationPaymentLabels[providerStatus]}`}>
-                    {money(row.providerCost)}
-                  </strong>}
+                {!provider || provider.commission === null ? <p className="admin-balance-review">Por revisar</p> : <>
+                  <Amount tone={provider.payable === null ? 'review' : 'payable'} label="Por pagar al proveedor" value={amountLabel(provider.payable, money)} />
+                  <Amount tone="gain" label="Ganancia bruta BAFT" value={money(provider.commission)} />
+                </>}
               </> : 'Sin proveedor'}</td>
               <td role="cell" data-label="Hotel">{hotel ? <>
                 <strong>{hotel.name}</strong>
@@ -195,7 +194,6 @@ export default function BaftravelLiquidationsTable({ rows, money, emptyMessage, 
                 <div><PartyAmounts item={vendor} money={vendor.currency ? paymentMoneyFormatter(vendor.currency) : money} /></div>
                 <Status status={vendor.status} party="vendor" />
               </> : 'Sin vendedor'}</td>
-              <td role="cell" data-label="Venta neta" className="admin-liquidation-amount">{row.total === null ? <Status status="review" /> : money(row.total)}</td>
               <td role="cell" data-label="Resultado BAFT" className="admin-liquidation-amount">{row.commission === null ? <Status status="review" /> : <strong>{money(row.commission)}</strong>}
                 {row.commissionReviewReason && <p className="admin-balance-review">{row.commissionReviewReason}</p>}
               </td>

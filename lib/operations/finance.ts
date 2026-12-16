@@ -79,7 +79,8 @@ type FinanceObligation = {
   id: string; reservationId: string; reservationCode: string; counterpartyId: string; name: string;
   type: 'hotel' | 'provider'; date: string; excursion: string; customer: string; people: number;
   payable: number; receivable: number; provisional: boolean; receiptStatus?: HotelReceiptStatus;
-  providerCost?: number | null; providerPaid?: number; providerServiceExecuted?: boolean; providerMoneyComplete?: boolean;
+  netSale?: number | null;
+  providerCost?: number | null; providerCommission?: number | null; providerPaid?: number; providerServiceExecuted?: boolean; providerMoneyComplete?: boolean;
   paymentExcess?: number; receiptExcess?: number;
 };
 
@@ -101,11 +102,12 @@ export function buildFinancialDashboard(data: ReportData, currency: string) {
   const obligations = reservations.flatMap((r) => {
     const payments = paymentsByReservation.get(r.id) ?? [];
     const f = reservationFinancials(r, payments, ledgerByReservation.get(r.id) ?? []);
-    netSales.set(r.id, reservationNetSale(r, computeVentaFinance(r, payments)));
+    const netSale = reservationNetSale(r, computeVentaFinance(r, payments));
+    netSales.set(r.id, netSale);
     const active = activeByReservation.get(r.id) ?? [];
     const rows: FinanceObligation[] = [];
     if (r.operations?.sellerHotelId) rows.push({ id: `${r.id}:hotel`, reservationId: r.id, reservationCode: r.reservationCode || 'Sin código', counterpartyId: r.operations.sellerHotelId, name: r.operations.sellerHotelName, type: 'hotel', date: r.date, excursion: r.packageTitle ?? r.experienceTitle ?? '', customer: r.customerName ?? '', people: r.people, payable: f.hotelPayable, receivable: f.hotelReceivable, provisional: f.hotelPaymentProvisional, receiptStatus: hotelReceiptStatus(f),
-      paymentExcess: f.hotelPaymentProvisional ? undefined : f.hotelPaymentExcess,
+      netSale, paymentExcess: f.hotelPaymentProvisional ? undefined : f.hotelPaymentExcess,
       receiptExcess: f.hotelReceiptReview ? undefined : f.hotelReceiptExcess,
     });
     if (r.status !== 'cancelled' || f.serviceExecuted) f.providers.forEach((p) => {
@@ -113,7 +115,7 @@ export function buildFinancialDashboard(data: ReportData, currency: string) {
       const complete = f.moneyComplete;
       rows.push({ id: `${r.id}:${p.providerId}`, reservationId: r.id, reservationCode: r.reservationCode || 'Sin código', counterpartyId: p.providerId, name: p.name, type: 'provider', date: r.date, excursion: r.packageTitle ?? r.experienceTitle ?? '', customer: r.customerName ?? '', people: r.people,
         payable: Math.max(0, (p.amount ?? 0) - paid), receivable: 0, provisional: !complete || p.amount === null || !f.serviceExecuted,
-        providerCost: p.amount, providerPaid: paid, providerServiceExecuted: f.serviceExecuted, providerMoneyComplete: complete,
+        providerCost: p.amount, providerCommission: p.commission, providerPaid: paid, providerServiceExecuted: f.serviceExecuted, providerMoneyComplete: complete,
         paymentExcess: complete && p.amount !== null ? Math.max(0, paid - p.amount) : undefined,
       });
     });

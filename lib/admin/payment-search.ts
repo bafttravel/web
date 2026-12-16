@@ -34,8 +34,9 @@ export function createPaymentSearch(query: string, currency: string) {
 
   return {
     provider(row: ProviderPaymentRow) {
-      const fields = [row.name, row.excursion, row.customer, row.reservationCode, row.date, adminDateLabel(row.date), providerPaymentStatusLabels[row.status]];
-      const amounts = [row.pending, row.paid, ...(row.netSale == null ? [] : [row.netSale])];
+      const fields = [row.name, row.excursion, row.customer, row.reservationCode, row.date, adminDateLabel(row.date), providerPaymentStatusLabels[row.status],
+        row.status === 'waiting' ? 'Servicio sin realizar' : row.status === 'ready' ? 'Por pagar' : null];
+      const amounts = [row.pending, row.paid, row.commission, ...(row.netSale == null ? [] : [row.netSale])];
       return matches(fields, amounts) || row.movements.some(({ payment, reversal }) =>
         matches([...fields, payment.note, payment.recordedBy, adminDateLabel(payment.occurredAt), paymentMethodLabel(payment.method),
           reversal ? 'Anulado' : 'Registrado', reversal?.note, payment.receiptUrl ? 'Comprobante' : undefined], [...amounts, payment.amount]));
@@ -43,11 +44,11 @@ export function createPaymentSearch(query: string, currency: string) {
     hotelAccount(account: HotelAccount) {
       const fields = [account.name, account.paymentAlias, hotelAccountStatusLabels[account.status]];
       const amounts = [
-        account.receivable, account.payable,
+        account.netSale, account.receivable, account.payable,
         account.status === 'review' ? null : account.receivable - account.payable,
       ];
       return matches(fields, amounts)
-        || account.reservations.some((row) => matches([...fields, row.reservationCode, row.excursion, row.customer, row.date, adminDateLabel(row.date)], amounts))
+        || account.reservations.some((row) => matches([...fields, row.reservationCode, row.excursion, row.customer, row.date, adminDateLabel(row.date)], [...amounts, row.netSale ?? null]))
         || account.missingCurrency.some((row) => matches([...fields, row.reservationCode, row.excursion, row.date, adminDateLabel(row.date)], amounts));
     },
     obligation(view: PaymentReportView, row: HotelBalanceObligation) {
@@ -93,7 +94,7 @@ export function createPaymentSearch(query: string, currency: string) {
         !row.providers.length ? 'Sin proveedor' : null, !row.hotel ? 'Sin hotel' : null,
         ...parties.flatMap(({ name, status, paymentDate }) => [name, liquidationPaymentLabels[status], paymentDate && adminDateLabel(paymentDate)]),
       ], [row.total, row.providerCost, row.commission, row.hotel?.receivable ?? null,
-        ...parties.flatMap(({ amount, paid, payable }) => [amount, paid, payable])]);
+        ...row.providers.map(provider => provider.commission), ...parties.flatMap(({ amount, paid, payable }) => [amount, paid, payable])]);
     },
   };
 }

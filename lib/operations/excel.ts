@@ -196,6 +196,8 @@ export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, stat
       'Saldo neto': account.status === 'review' ? 'Por revisar' : account.receivable - account.payable,
       Estado: hotelAccountStatusLabels[account.status],
       Alias: account.paymentAlias ?? '',
+      'Venta neta': account.netSale ?? 'Por revisar',
+      'Datos de venta': account.saleIncomplete ? (account.netSale === null ? 'Por revisar' : 'Importe parcial') : '',
     })) },
     { title: 'Detalle por reserva', rows: accounts.flatMap((account) => {
       const reservations = account.reservations.map((row) => ({
@@ -203,11 +205,13 @@ export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, stat
         'Hotel debe a BAFT': row.receiptStatus === 'review' ? 'Por revisar' : row.receivable,
         'BAFT debe al hotel': row.provisional ? 'Por revisar' : row.payable,
         'Pago excedente por revisar': row.paymentExcess || '', 'Entrega excedente por revisar': row.receiptExcess || '',
+        'Venta neta': row.netSale ?? 'Por revisar',
       }));
       return reservations.concat(account.missingCurrency.map((row) => ({
         Hotel: account.name, Reserva: row.reservationCode, 'Fecha de excursión': row.date, Excursión: row.excursion,
         'Hotel debe a BAFT': 'Sin moneda válida', 'BAFT debe al hotel': 'Sin moneda válida',
         'Pago excedente por revisar': '', 'Entrega excedente por revisar': '',
+        'Venta neta': 'Sin moneda válida',
       })));
     }) },
   ], {
@@ -215,6 +219,7 @@ export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, stat
     'Fecha de excursión': period || 'Todos los períodos',
     'Por cobrar': money(totals.receivable),
     'Por pagar': money(totals.payable),
+    'Venta neta': totals.netSale === null ? 'Por revisar' : `${money(totals.netSale)}${totals.saleIncomplete ? ' · Importe parcial' : ''}`,
     'Saldo neto conocido': money(totals.receivable - totals.payable),
     'Cuentas por revisar': totals.review,
     Criterio: 'Saldo neto = por cobrar menos por pagar. Los importes por revisar no se incluyen en los totales.',
@@ -231,11 +236,13 @@ export function providerPaymentsWorkbook(rows: readonly ProviderPaymentRow[], { 
     Proveedor: row.name, 'Fecha de excursión': row.date, Excursión: row.excursion, Reserva: row.reservationCode,
     'Saldo pendiente': row.pending, 'Monto pagado': row.paid, Estado: providerPaymentStatusLabels[row.status],
     'Costo vigente': row.cost ?? null, 'Pago excedente por revisar': row.paymentExcess || '', 'Venta neta': row.netSale ?? 'Sin datos',
+    'Ganancia bruta BAFT': row.commission ?? (row.status === 'historical' ? 'Sin datos' : 'Por revisar'),
   })) }];
   if (grouped) sections.unshift({ title: 'Resumen por proveedor', rows: groupProviderPayments(rows).map(group => ({
     Proveedor: group.name, Reservas: group.items.length, 'Venta neta': group.netSale ?? 'Sin datos',
     'Monto pagado': group.paid, 'Saldo pendiente conocido': group.pending, 'Por pagar ahora': group.payable,
     'Sin realizar': group.waiting, 'Por revisar': group.review,
+    'Ganancia bruta BAFT': group.commission ?? 'Sin datos', 'Importes parciales': group.partial ? 'Sí' : '',
   })) });
   return excelWorkbook(sections, {
     Moneda: currency, Proveedor: provider, Excursión: excursion, Estado: state, Búsqueda: query,
@@ -244,7 +251,7 @@ export function providerPaymentsWorkbook(rows: readonly ProviderPaymentRow[], { 
     Pagado: money(totals.paid),
     'Filas sin realizar': totals.waiting,
     'Filas por revisar': totals.review,
-    Criterio: 'Por pagar ahora suma los saldos con estado Por pagar. Pagado excluye las anulaciones.',
+    Criterio: 'Por pagar ahora suma los saldos con estado Pendiente de pago. La ganancia bruta de BAFT es la comisión pactada con el proveedor. Pagado excluye las anulaciones.',
     ...(warning ? { Advertencia: warning } : {}),
   }, { omitWholeCents: true });
 }
@@ -269,7 +276,7 @@ function addReportSheets(book: ExcelJS.Workbook, sections: ReportSection[], omit
     for (const row of section.rows) {
       const excelRow = sheet.addRow(Object.fromEntries(Object.entries(row).map(([key, value]) => [key, adminReportDate(key, value)])));
       keys.forEach((key, i) => {
-        if (typeof row[key] === 'number' && /Importe|Margen$|Cobrado|A cobrar|Pagado|Venta|Costo|Comisión|Ventas|Saldo|Monto|Total|Debe|debe|Gastos|^Retenido$|^Entregado|^Compensado|^Por pagar|^Por cobrar/.test(key)) {
+        if (typeof row[key] === 'number' && /Importe|Margen$|Ganancia bruta BAFT|Cobrado|A cobrar|Pagado|Venta|Costo|Comisión|Ventas|Saldo|Monto|Total|Debe|debe|Gastos|^Retenido$|^Entregado|^Compensado|^Por pagar|^Por cobrar/.test(key)) {
           const value = Number(row[key]) / 100;
           excelRow.getCell(i + 1).value = value;
           excelRow.getCell(i + 1).numFmt = omitWholeCents ? paymentNumberFormat(value) : '#,##0.00;[Red]-#,##0.00';

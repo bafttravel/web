@@ -61,8 +61,11 @@ function AccountAmounts({ account, money }: Pick<Props, 'money'> & { account: Ho
   ];
   return <dl className="admin-hotel-account-amounts">
     <div className="admin-hotel-account-net">
-      <dt>Saldo neto</dt>
-      <dd>{account.status === 'review' ? <span className="admin-balance-review">Por revisar</span> : money(account.receivable - account.payable)}</dd>
+      <dt>Venta neta</dt>
+      <dd>
+        {account.netSale !== null && <strong>{money(account.netSale)}</strong>}
+        {account.saleIncomplete && <span className="admin-balance-review">{account.netSale === null ? 'Por revisar' : 'Importe parcial'}</span>}
+      </dd>
     </div>
     {sides.map(({ side, label, icon: Icon, amount, review }) => <div key={side} data-side={side} className="liquidation-amount" data-tone={side} title={label}>
       <dt><Icon size={15} weight="bold" aria-hidden="true" /><span className="sr-only">{label}</span></dt>
