@@ -112,11 +112,13 @@ function ProviderPaymentBatchDialog({ rows, currency, money, preview, close, ref
   </Dialog>;
 }
 
-function ProviderAmounts({ commission, pending, money, partial }: Pick<ProviderPaymentRow, 'commission' | 'pending'> & Pick<Props, 'money'> & {
+function ProviderAmounts({ netSale, commission, pending, money, partial, grouped }: Pick<ProviderPaymentRow, 'netSale' | 'commission' | 'pending'> & Pick<Props, 'money'> & {
   partial?: boolean;
+  grouped?: boolean;
 }) {
-  if (commission === null && pending === null) return <>—</>;
+  const totalLabel = grouped ? 'Total acumulado de las reservas' : 'Total de la reserva';
   return <div className="provider-amounts">
+    <strong title={totalLabel}><span className="sr-only">{totalLabel}: </span>{netSale == null ? '—' : money(netSale)}</strong>
     {commission !== null && <span className="liquidation-amount" data-tone="gain" title="Ganancia bruta BAFT">
       <ChartLineUp size={15} weight="bold" aria-hidden="true" /><span className="sr-only">Ganancia bruta BAFT: </span>{money(commission)}
     </span>}
@@ -170,8 +172,7 @@ export default function ProviderPaymentsList({ rows, groups, currency, money, bu
       <td role="cell" data-label="Fecha de excursión">{row.date === 'sin-fecha' ? 'A coordinar' : adminDateLabel(row.date)}</td>
       <td role="cell" data-label="Excursión / reserva"><div><strong>{row.excursion || 'Sin excursión'}</strong>
         <p className="admin-cell-secondary">{[row.reservationCode, row.customer].filter(Boolean).join(' · ')}</p></div></td>
-      <td role="cell" data-label="Venta neta">{row.netSale == null ? '—' : <strong>{money(row.netSale)}</strong>}</td>
-      <td role="cell" data-label="Monto"><ProviderAmounts money={money} commission={row.commission} pending={row.pending} /></td>
+      <td role="cell" data-label="Montos"><ProviderAmounts netSale={row.netSale} money={money} commission={row.commission} pending={row.pending} /></td>
       <td role="cell" data-label="Estado"><div className="provider-statuses">
         <ProviderStatus status={row.status} />
         {!!row.paymentExcess && <span className="admin-balance-review">Pago excedente: {money(row.paymentExcess)}</span>}
@@ -199,7 +200,7 @@ export default function ProviderPaymentsList({ rows, groups, currency, money, bu
       <table aria-label="Pagos a proveedores" role="table"><thead role="rowgroup"><tr role="row">
         <th scope="col"><input type="checkbox" aria-label={`Seleccionar hasta ${MAX_PROVIDER_BATCH_SIZE} pagos visibles`} checked={allSelected}
           disabled={busy || !selectVisible.length} onChange={() => setSelected(new Set(allSelected ? [] : selectVisible.map((row) => row.id)))} /></th>
-        {['Proveedor', 'Fecha de excursión', 'Excursión / reserva', 'Venta neta', 'Monto', 'Estado', 'Acciones'].map((label) => <th scope="col" key={label}>{label}</th>)}
+        {['Proveedor', 'Fecha de excursión', 'Excursión / reserva', 'Montos', 'Estado', 'Acciones'].map((label) => <th scope="col" key={label}>{label}</th>)}
       </tr></thead><tbody role="rowgroup">
         {!groups ? rows.map(renderRow) : groups.map(group => {
           const open = expanded === group.id;
@@ -225,8 +226,7 @@ export default function ProviderPaymentsList({ rows, groups, currency, money, bu
                 <strong>{excursions.size > 1 ? `${excursions.size} excursiones` : [...excursions][0] || 'Sin excursión'}</strong>
                 <p className="admin-cell-secondary">{group.items.length} {group.items.length === 1 ? 'reserva' : 'reservas'}</p>
               </div></td>
-              <td role="cell" data-label="Venta neta">{group.netSale == null ? '—' : <strong>{money(group.netSale)}</strong>}</td>
-              <td role="cell" data-label="Monto"><ProviderAmounts commission={group.commission} pending={group.pending} money={money} partial={group.partial} /></td>
+              <td role="cell" data-label="Montos"><ProviderAmounts grouped netSale={group.netSale} commission={group.commission} pending={group.pending} money={money} partial={group.partial} /></td>
               <td role="cell" data-label="Estado"><div className="provider-statuses">
                 {Array.from(group.statuses, ([status, count]) =>
                   <ProviderStatus key={status} status={status} count={group.statuses.size > 1 ? count : undefined} />)}
