@@ -268,7 +268,12 @@ test('hotel accounts keep equal opposite debts open and export the same balances
   const { obligations } = buildFinancialDashboard(d, 'ARS');
   const [crossed, review, settled] = buildHotelAccounts(parties, obligations, hotelReservationsWithoutCurrency(d.reservations));
   assert.deepEqual([crossed.status, review.status, settled.status], ['offset', 'review', 'settled']);
-  assert.deepEqual(hotelAccountTotals([crossed, review, settled]), { payable: 20000, receivable: 20000, review: 1 });
+  assert.deepEqual(hotelAccountTotals([crossed, review, settled]), { netSale: 200000, saleIncomplete: true, payable: 20000, receivable: 20000, review: 1 });
+  assert.equal(crossed.netSale, 200000);
+  assert.equal(review.netSale, null);
+  assert.equal(hotelAccountTotals([review]).netSale, null);
+  assert.equal(settled.netSale, 0);
+  assert.ok(createPaymentSearch('2.000,00', 'ARS')?.hotelAccount(crossed));
   assert.ok(hotelAccountMatchesFilter(crossed, 'receivable') && hotelAccountMatchesFilter(crossed, 'payable'));
   assert.equal(hotelAccountMatchesFilter(crossed, 'settled'), false);
   assert.deepEqual(crossed.reservations.map((row) => row.reservationId), ['cash', 'transfer']);
@@ -277,22 +282,24 @@ test('hotel accounts keep equal opposite debts open and export the same balances
   assert.deepEqual(separate.map(account => [account.id, account.status]), [['h1', 'receivable'], ['h1', 'payable'], ['h2', 'review']]);
   assert.deepEqual(hotelAccountTotals(separate), hotelAccountTotals([crossed, review, settled]));
   const match = createPaymentSearch('hotel.uno DEMO-123', 'ARS')!;
-  assert.deepEqual(hotelAccountTotals(separate.filter(match.hotelAccount)), { payable: 0, receivable: 20000, review: 0 });
+  const cashTotals = { netSale: 100000, saleIncomplete: false, payable: 0, receivable: 20000, review: 0 };
+  assert.deepEqual(hotelAccountTotals(separate.filter(match.hotelAccount)), cashTotals);
   const filtered = buildHotelAccounts(parties, obligations, hotelReservationsWithoutCurrency(d.reservations), { hotelId: 'h1', excursion: 'Glaciares' });
-  assert.deepEqual(hotelAccountTotals(filtered), { payable: 0, receivable: 20000, review: 0 });
+  assert.deepEqual(hotelAccountTotals(filtered), cashTotals);
   assert.deepEqual(filtered[0].reservations.map(({ reservationId }) => reservationId), ['cash']);
   assert.equal(filtered[0].paymentAlias, 'hotel.uno');
   const until = buildHotelAccounts(parties, obligations, hotelReservationsWithoutCurrency(d.reservations), { to: cash.date });
   assert.deepEqual(until.map(a => a.status), ['receivable']);
-  assert.deepEqual(hotelAccountTotals(until), { payable: 0, receivable: 20000, review: 0 });
+  assert.deepEqual(hotelAccountTotals(until), cashTotals);
   const since = buildHotelAccounts(parties, obligations, hotelReservationsWithoutCurrency(d.reservations), { from: transfer.date });
   assert.deepEqual(since.map(a => a.status), ['payable', 'review']);
-  assert.deepEqual(hotelAccountTotals(since), { payable: 20000, receivable: 0, review: 1 });
+  assert.deepEqual(hotelAccountTotals(since), { netSale: 100000, saleIncomplete: true, payable: 20000, receivable: 0, review: 1 });
 
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(await hotelAccountsWorkbook([crossed, review], { currency: 'ARS', state: 'Pendientes', query: '', warning: '' }));
   assert.deepEqual(workbook.worksheets.map((sheet) => sheet.name), ['Filtros y criterios', '1 Resumen por hotel', '2 Detalle por reserva']);
-  assert.deepEqual(workbook.worksheets[1].getRow(2).values, [, 'Hotel 1', 200, 200, 0, 'Ambos tienen saldo pendiente', 'hotel.uno']);
+  assert.deepEqual(workbook.worksheets[1].getRow(2).values, [, 'Hotel 1', 200, 200, 0, 'Ambos tienen saldo pendiente', 'hotel.uno', 2000, '']);
+  assert.equal(workbook.worksheets[2].getCell('I2').value, 1000);
   assert.equal(workbook.worksheets[1].getCell('D3').value, 'Por revisar');
   assert.equal(workbook.worksheets[2].getCell('E4').value, 'Sin moneda válida');
 });
@@ -309,6 +316,10 @@ test('agrupar por proveedor suma la venta neta de liquidaciones y distingue lo p
   const rows = buildProviderPaymentRows(dashboard.obligations, d.ledger, reservations, d.counterparties, 'ARS');
   const group = groupProviderPayments(rows)[0];
   assert.equal(group.netSale, 193000);
+  assert.equal(buildHotelAccounts(d.counterparties, dashboard.obligations)[0].netSale, group.netSale);
+  assert.equal(group.commission, 40000);
+  assert.equal(group.partial, false);
+  assert.deepEqual([...group.statuses], [['ready', 1], ['waiting', 1]]);
   assert.equal(group.netSale, summarizeBaftravelLiquidation(buildBaftravelLiquidation(d, 'ARS').reservations).total);
   assert.equal(group.paid, 10000);
   assert.equal(group.pending, 143000);
@@ -318,8 +329,33 @@ test('agrupar por proveedor suma la venta neta de liquidaciones y distingue lo p
   await workbook.xlsx.load(await providerPaymentsWorkbook(rows, {
     currency: 'ARS', provider: 'Todos', excursion: 'Todas', state: 'Todos', query: '', warning: '', grouped: true,
   }));
-  assert.deepEqual(workbook.worksheets[1].getRow(2).values, [, 'Guía', 2, 1930, 100, 1430, 630, 1, 0]);
+  assert.deepEqual(workbook.worksheets[1].getRow(2).values, [, 'Guía', 2, 1930, 100, 1430, 630, 1, 0, 400, '']);
   assert.equal(workbook.worksheets[2].getCell('J2').value, 930);
+  assert.equal(workbook.worksheets[2].getCell('K2').value, 200);
+});
+
+test('la ganancia bruta se calcula sobre la base sin extras y no cambia al saldar al proveedor', () => {
+  const d = data();
+  d.counterparties = [...commercialCatalog().parties.values()];
+  const reservation = d.reservations[0];
+  reservation.amountTotal = 125000;
+  reservation.extrasTotalAmount = 25000;
+  reservation.operations!.providers[0].rule = { type: 'percent', value: 18, currency: 'ARS' };
+  d.payments.push(p(5000, 'cash', { movementType: 'discount' }));
+  const load = () => buildProviderPaymentRows(buildFinancialDashboard(d, 'ARS').obligations, d.ledger, d.reservations, d.counterparties, 'ARS')[0];
+  const waiting = load();
+  assert.equal(waiting.commission, 17100);
+  assert.equal(waiting.pending, 77900);
+  d.ledger.push(e('provider_payment', 77900));
+  const settled = load();
+  assert.equal(settled.pending, 0);
+  assert.equal(settled.commission, waiting.commission);
+  const liquidation = buildBaftravelLiquidation(d, 'ARS').reservations[0];
+  assert.equal(liquidation.providers[0].commission, settled.commission);
+  assert.equal(liquidation.commission, 32600);
+  const search = createPaymentSearch('171,00', 'ARS')!;
+  assert.ok(search.provider(settled));
+  assert.ok(search.liquidation(liquidation));
 });
 
 test('marcar un servicio histórico habilita el mismo saldo en proveedores y liquidaciones sin generar pagos', () => {
@@ -370,6 +406,9 @@ test('provider payment rows, totals, and Excel share the open balance, excluding
   ]);
   assert.deepEqual(providerPaymentTotals(rows), { payable: 74950, paid: 86050, waiting: 1, review: 1 });
   const history = rows.filter((row) => providerPaymentRowVisible(row, { state: 'settled' }));
+  assert.equal(history[1].commission, null);
+  assert.equal(groupProviderPayments(history)[0].commission, 20000);
+  assert.equal(groupProviderPayments(history)[0].partial, true);
   assert.deepEqual(history.map(({ reservationId }) => reservationId), ['settled', 'legacy']);
   assert.deepEqual(history.filter(row => providerPaymentRowVisible(row, { to: settled.date })).map(row => row.reservationId), ['settled']);
   assert.equal(providerPaymentRowVisible(rows[0], { from: ready.date, to: ready.date, state: 'pending' }), true);
@@ -398,9 +437,9 @@ test('provider payment rows, totals, and Excel share the open balance, excluding
   assert.equal(exportedCriteria.get('Filas sin realizar'), '1');
   assert.equal(exportedCriteria.get('Filas por revisar'), '1');
   assert.deepEqual(detail.getRows(2, 3)?.map((row) => [row.getCell('E').value, row.getCell('F').value, row.getCell('G').value]), [
-    [749.5, 50.5, 'Por pagar'],
+    [749.5, 50.5, 'Pendiente de pago'],
     [800, 0, 'Por revisar'],
-    [800, 0, 'Servicio sin realizar'],
+    [800, 0, 'Aún no habilitado'],
   ]);
   assert.match(detail.getCell('F2').numFmt, /0\.00/);
   assert.doesNotMatch(detail.getCell('E3').numFmt, /0\.00/);
