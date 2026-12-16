@@ -2,7 +2,7 @@ import type { Firestore, Query, QueryDocumentSnapshot, QuerySnapshot, Transactio
 import { FieldPath } from 'firebase-admin/firestore';
 import { adminDb } from '../firebaseAdmin.ts';
 import type { BusinessReservation } from './calculations';
-import type { Counterparty, LedgerEntry, PaymentRecord, ReservationOperations, ReservationOperationsInput, PackageOperations, ReservationCatalog } from './types';
+import { PROVIDER_RATE_BASIS, type Counterparty, type LedgerEntry, type PaymentRecord, type ReservationOperations, type ReservationOperationsInput, type PackageOperations, type ReservationCatalog } from './types.ts';
 import { isHotelSellerAllowed, resolveHotelCommissions } from './hotel-commissions.ts';
 import { commercialPackageId, liveCommercialRates } from './commercial-rates.ts';
 
@@ -158,7 +158,7 @@ export async function snapshotOperations(
       const party = parties.get(p.providerId);
       if (!party || party.kind !== 'provider') throw new Error('Revisá el proveedor configurado para esta excursión.');
       if (!party.active && !allowInactive.includes(p.providerId)) throw new Error(`${party.name} está inactivo`);
-      return { ...p, name: party.name, rateBasis: 'baft_commission_net_sale' as const, rateSource: 'catalog' as const,
+      return { ...p, name: party.name, rateBasis: PROVIDER_RATE_BASIS, rateSource: 'catalog' as const,
         zeroCostConfirmed: p.rule?.value === 0 && packageOps?.costsComplete === true };
     }),
     costsComplete: preserveProviders?.costsComplete ?? (Boolean(providerRules.length) && (packageOps?.costsComplete ?? false)),

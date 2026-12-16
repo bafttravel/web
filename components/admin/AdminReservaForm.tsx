@@ -422,7 +422,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
   const selectedProvider = providerCatalog.providers.length === 1 ? providerCatalog.providers[0]
     : providerCatalog.providers.find(({ id }) => id === operations.providerId);
   const providerPreview = selectedProvider && computedPricing && peopleTotal > 0 && initialStatus !== 'cancelled'
-    ? providerSplit(selectedProvider.rule, { base: computedPricing.baseSubtotalAmount, netSale: amountTotal }, peopleTotal, currency) : null;
+    ? providerSplit(selectedProvider.rule, amountTotal, peopleTotal, currency) : null;
   const choosingPaidStatus = !hideVendorSelect && (initialStatus === 'reserved' || initialStatus === 'completed');
   const canRegisterCourtesy = choosingPaidStatus && initialStatus === 'completed' && amountTotal === 0 &&
     computedPricing?.pricingMode === 'percent' && computedPricing.baseUnitAmount > 0;

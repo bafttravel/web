@@ -35,7 +35,7 @@ const financeTemplates: Record<FinanceExcelTemplate, { file: string; firstDataRo
     file: 'LiquidacionesBaftravel-07112026150010.xlsx', firstDataRow: 5, moneyColumns: [8, 9, 10, 13, 14, 15, 16, 19, 20, 21, 23],
     headers: ['Fecha de excursión', 'Pasajeros', 'Correo', 'Teléfono', 'Excursión', 'Proveedores', 'Canal', 'Venta neta', 'Costo proveedores', 'Resultado BAFT', 'Reserva',
       'Hotel', 'Comisión hotel', 'Pagado al hotel', 'Por pagar al hotel', 'Por cobrar al hotel',
-      'Vendedor', 'Condición vendedor', 'Comisión vendedor', 'Pagado al vendedor', 'Por pagar al vendedor', 'Estado del vendedor', 'Adicionales sin margen'],
+      'Vendedor', 'Condición vendedor', 'Comisión vendedor', 'Pagado al vendedor', 'Por pagar al vendedor', 'Estado del vendedor', 'Adicionales'],
   },
 };
 

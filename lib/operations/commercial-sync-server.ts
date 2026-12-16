@@ -2,12 +2,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { FieldPath, FieldValue, Filter, Timestamp, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { appendAuditEvent, auditCollection } from '../admin/audit-server.ts';
 import type { AuditActor } from '../admin/audit';
-import { reservationFinancials, ruleAmount, type BusinessReservation } from './calculations.ts';
+import { assignedProviderSplit, reservationFinancials, ruleAmount, type BusinessReservation } from './calculations.ts';
 import { commercialPackageId } from './commercial-rates.ts';
 import { currencyCode } from './currency.ts';
 import { effectiveLedger, reservationLiquidation } from './finance.ts';
 import { readCommercialPage } from './server.ts';
-import type { LedgerEntry, PaymentRecord } from './types';
+import { PROVIDER_RATE_BASIS, type LedgerEntry, type PaymentRecord } from './types.ts';
 
 const collection = 'commercialSyncJobs';
 const pageSize = 25;
@@ -26,7 +26,7 @@ export function enqueueCommercialSync(db: Firestore, tx: Transaction, source: So
   // Admin changes take priority over the periodic repair, including when a scan is already running.
   tx.set(db.collection(collection).doc(`${source}_${sourceId}`), {
     ...job, pendingAt: source === 'history' ? Timestamp.fromMillis(0) : FieldValue.serverTimestamp(),
-    ...(source === 'history' ? { providerSettlement: 'net_sale' } : {}),
+    ...(source === 'history' ? { providerSettlement: PROVIDER_RATE_BASIS } : {}),
   });
   return eventId;
 }
@@ -35,7 +35,7 @@ export async function scheduleHistory(db: Firestore) {
   return db.runTransaction(async tx => {
     const last = await tx.get(db.collection(collection).doc('history_all'));
     // Finish an in-flight scan first. On upgrade, audit the new basis at the next cron tick.
-    if (last.exists && (last.get('pendingAt') || (last.get('providerSettlement') === 'net_sale'
+    if (last.exists && (last.get('pendingAt') || (last.get('providerSettlement') === PROVIDER_RATE_BASIS
       && last.get('completedAt')?.toMillis() > Date.now() - 86_400_000))) return;
     const id = enqueueCommercialSync(db, tx, 'history', 'all', system);
     appendAuditEvent(db, tx, system, {
@@ -90,34 +90,40 @@ export function commercialImpact(row: BusinessReservation, payments: PaymentReco
   const ops = row.operations;
   const currency = currencyCode(row.currency);
   const finance = reservationFinancials(row, payments, ledger);
+  // Reconstruct previous terms only for the audit. Payment validation always uses the live split.
+  const waived = row.status === 'cancelled' && !finance.serviceExecuted;
+  const basis = ops?.providers[0]?.rateBasis;
+  if (finance.providers.length === 1 && basis !== PROVIDER_RATE_BASIS) {
+    const provider = finance.providers[0];
+    const old = assignedProviderSplit(ops, finance.base, row.people, currency);
+    const baseOnly = basis === 'baft_commission';
+    const payoutBase = baseOnly ? finance.base : finance.netSale;
+    const legacyCost = !basis && finance.moneyComplete ? ruleAmount(provider.rule, finance.base, row.people, currency) : null;
+    provider.commission = legacyCost !== null ? finance.base - legacyCost : old.commission;
+    provider.amount = legacyCost ?? (old.commission !== null && payoutBase !== null ? payoutBase - old.commission : null);
+    finance.providerCostIssue = old.issue;
+    finance.providerCost = waived ? 0 : provider.amount ?? 0;
+    finance.result = finance.result !== null && finance.netSale !== null && provider.amount !== null
+      ? finance.netSale - (baseOnly ? finance.extras : 0) - provider.amount - finance.hotelCommission - finance.vendorCommission : null;
+  }
   const sale = reservationLiquidation(row, finance, effectiveLedger(ledger), currency, names, names);
   const provider = sale.providers.length === 1 ? sale.providers[0] : null;
   const hotel = sale.hotel;
-  // Reconstruct previous terms only for the audit. Payment validation always uses the live split.
-  const basis = ops?.providers[0]?.rateBasis;
-  const legacy = provider && !basis && finance.moneyComplete
-    ? ruleAmount(provider.rule, finance.base, row.people, currency) : null;
-  const baseOnly = basis === 'baft_commission';
-  const previousCost = baseOnly && provider?.commission != null && finance.moneyComplete
-    ? finance.base - provider.commission : legacy;
-  const waived = row.status === 'cancelled' && !finance.serviceExecuted;
-  const cost = waived ? 0 : previousCost ?? sale.providerCost;
-  const pending = previousCost !== null && provider?.paid != null ? previousCost - provider.paid : null;
   const review = sale.commissionReviewReason || (sale.providers.some(p => p.status === 'review') || hotel?.status === 'review'
     ? 'Revisar saldos y movimientos' : null);
   return {
     proveedores: ops?.providers ?? [], hotel: ops?.sellerHotelName ?? '', retiro: ops?.pickupHotelName ?? '',
-    criterioProveedor: !provider ? null : baseOnly ? 'Base de la excursión menos comisión BAFT'
-      : basis ? 'Venta neta con adicionales menos comisión BAFT' : 'Tarifa histórica del proveedor',
+    criterioProveedor: !provider ? null : basis === PROVIDER_RATE_BASIS ? 'Comisión sobre la venta neta'
+      : basis === 'baft_commission_net_sale' ? 'Venta neta menos comisión sobre la excursión'
+      : basis === 'baft_commission' ? 'Base de la excursión menos comisión BAFT' : 'Tarifa histórica del proveedor',
     condicionesHotel: ops?.commissions ?? null, distribución: ops?.hotelCommissionParts ?? [],
-    costoProveedor: cost, comisiónBAFT: legacy === null ? provider?.commission ?? null : finance.base - legacy,
+    costoProveedor: sale.providerCost, comisiónBAFT: provider?.commission ?? null,
     pagadoProveedor: provider?.paid ?? null,
-    pendienteProveedor: waived ? 0 : pending !== null ? Math.max(0, pending) : provider?.payable ?? null,
-    excedenteProveedor: pending !== null ? Math.max(0, -pending) : provider?.paymentExcess ?? null,
+    pendienteProveedor: waived ? 0 : provider?.payable ?? null,
+    excedenteProveedor: provider?.paymentExcess ?? null,
     comisiónHotel: hotel?.amount ?? null, pagarHotel: hotel?.payable ?? null, cobrarHotel: hotel?.receivable ?? null,
     excedentePagoHotel: hotel?.paymentExcess ?? null, excedenteCobroHotel: hotel?.receiptExcess ?? null,
-    resultadoBAFT: previousCost !== null && sale.total !== null && sale.commission !== null
-      ? sale.total - (baseOnly ? sale.extras : 0) - previousCost - finance.hotelCommission - finance.vendorCommission : sale.commission,
+    resultadoBAFT: sale.commission,
     revisión: review,
   };
 }

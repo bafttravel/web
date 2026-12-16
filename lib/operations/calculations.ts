@@ -10,7 +10,7 @@ export const providerCostIssueLabels = {
   multiple: 'Seleccioná un único proveedor en la venta',
   reconciliation: 'Hay pagos a un proveedor anterior o en otra moneda. Conciliá los movimientos antes de pagar.',
   unconfirmed: 'Comisión cero de BAFT sin confirmar',
-  excessive: 'La comisión de BAFT supera la base de la excursión',
+  excessive: 'La comisión de BAFT supera la venta neta',
   invalid: 'Costo de proveedor inválido o en otra moneda',
 } as const;
 
@@ -50,21 +50,18 @@ export function ruleAmount(rule: CommissionRule | null | undefined, base: number
   return Number.isSafeInteger(amount) && amount >= 0 ? amount : null;
 }
 
-type ProviderAmounts = { base: number; netSale: number | null };
-
-/** Only the excursion earns commission. The provider receives the entire net sale less that commission. */
-export function providerSplit(rule: CommissionRule | null | undefined, { base, netSale }: ProviderAmounts, people: number, currency: string) {
-  const commission = ruleAmount(rule, base, people, currency);
-  if (commission === null || !Number.isSafeInteger(base) || base < 0 ||
-    netSale === null || !Number.isSafeInteger(netSale) || netSale < base ||
+/** Round BAFT's share of the net sale once; the provider receives the remainder. */
+export function providerSplit(rule: CommissionRule | null | undefined, netSale: number | null, people: number, currency: string) {
+  const commission = netSale === null ? null : ruleAmount(rule, netSale, people, currency);
+  if (commission === null || netSale === null || !Number.isSafeInteger(netSale) || netSale < 0 ||
     (rule?.type === 'per_person' && (!Number.isSafeInteger(people) || people < 1))) {
     return { amount: null, commission: null, issue: 'invalid' } as const;
   }
-  if (commission > base) return { amount: null, commission: null, issue: 'excessive' } as const;
+  if (commission > netSale) return { amount: null, commission: null, issue: 'excessive' } as const;
   return { amount: netSale - commission, commission, issue: null } as const;
 }
 
-export function assignedProviderSplit(operations: ReservationOperations | undefined, amounts: ProviderAmounts, people: number, currency: string) {
+export function assignedProviderSplit(operations: ReservationOperations | undefined, netSale: number | null, people: number, currency: string) {
   const assigned = operations?.providers ?? [];
   if (!assigned.length) return { amount: null, commission: null, issue: 'missing' } as const;
   if (assigned.some((provider) => provider.needsReconciliation)) return { amount: null, commission: null, issue: 'reconciliation' } as const;
@@ -73,7 +70,7 @@ export function assignedProviderSplit(operations: ReservationOperations | undefi
   if (provider.rule?.value === 0 && !(provider.zeroCostConfirmed ?? operations?.costsComplete)) {
     return { amount: null, commission: null, issue: 'unconfirmed' } as const;
   }
-  return providerSplit(provider.rule, amounts, people, currency);
+  return providerSplit(provider.rule, netSale, people, currency);
 }
 export function isCashPayment(p: PaymentRecord): boolean {
   if (p.correctedBy) return false;
@@ -220,7 +217,7 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
     cardCommission = 0;
     commissionBreakdown = commissionBreakdown.map((part) => ({ ...part, amount: 0 }));
   }
-  const { amount, commission, issue: providerCostIssue } = assignedProviderSplit(r.operations, { base, netSale }, r.people, currency);
+  const { amount, commission, issue: providerCostIssue } = assignedProviderSplit(r.operations, netSale, r.people, currency);
   const providers = (r.operations?.providers ?? []).map((p) => ({ ...p, amount, commission }));
   const providerCost = cancelled && !serviceExecuted ? 0 : amount ?? 0;
   const vendorComplete = !r.referredBy || (!!currency && currencyCode(r.referredBy.commissionCurrency) === currency && Number.isSafeInteger(r.referredBy.commissionAmount) && r.referredBy.commissionAmount >= 0);
@@ -247,7 +244,7 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const hotelPaymentProvisional = !commissionComplete || unknownHotelPaymentsLedger;
   const hotelReceiptReview = !commissionComplete || collectedByHotel > 0 && !cashCommissionComplete || unknownHotelPayments || unknownHotelPaymentsLedger || unknownHotelReceiptsLedger;
   const moneyComplete = !!currency && !unknownPayments && !unknownEntries;
-  // With a provider, extras are already in its cost. Without one they still earn no margin.
+  // Direct sales without a provider still exclude pass-through extras.
   const result = netSale !== null && Number.isSafeInteger(extras) && moneyComplete && !cancelled &&
     (!providerCostIssue || providerCostIssue === 'missing') && commissionComplete && vendorComplete && r.referredBy?.payoutStatus !== 'cancelled'
     ? netSale - (providers.length ? providerCost : extras) - hotelCommission - vendorCommission : null;

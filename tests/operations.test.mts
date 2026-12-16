@@ -213,7 +213,7 @@ test('recalcular proveedores invierte una tarifa idéntica una sola vez y muestr
   assert.equal(impact(next).excedenteProveedor, 5000);
 });
 
-test('BAFT retiene la comisión de la base y el proveedor recibe el resto de la venta, sin duplicar centavos', () => {
+test('BAFT retiene la comisión de la venta neta y el proveedor recibe el resto, sin duplicar centavos', () => {
   const reservation = r();
   const ops = reservation.operations!;
   ops.sellerHotelId = '';
@@ -228,13 +228,15 @@ test('BAFT retiene la comisión de la base y el proveedor recibe el resto de la 
   reservation.baseSubtotalAmount = 99999;
   assert.equal(split().providerCost, 80000);
   provider.rule.value = 100;
-  assert.equal(split().providerCost, 1);
+  assert.equal(split().providerCost, 0);
   provider.rule.value = 0;
   assert.equal(split().providerCost, 100000);
   ops.costsComplete = false;
   assert.equal(split().margin, null);
   assert.throws(() => providerPaymentLimit(reservation, split(), [], 's1', 'ARS'), /sin confirmar/);
   provider.rule = { type: 'per_booking', value: 1000, currency: 'ARS' };
+  assert.equal(split().providerCost, 0);
+  provider.rule.value = 1000.01;
   assert.equal(split().providerCostIssue, 'excessive');
   assert.equal(split().providers[0].amount, null);
   assert.throws(() => validateReservationProviderRate(reservation, [], [], 's1', provider.rule!), /supera/);
@@ -378,7 +380,7 @@ test('agrupar por proveedor suma la venta neta de liquidaciones y distingue lo p
   assert.equal(workbook.worksheets[2].getCell('K2').value, 200);
 });
 
-test('la ganancia bruta se calcula sobre la base sin extras y no cambia al saldar al proveedor', () => {
+test('la ganancia bruta usa la venta neta con extras y descuentos y no cambia al saldar al proveedor', () => {
   const d = data();
   d.counterparties = [...commercialCatalog().parties.values()];
   const reservation = d.reservations[0];
@@ -388,23 +390,23 @@ test('la ganancia bruta se calcula sobre la base sin extras y no cambia al salda
   d.payments.push(p(5000, 'cash', { movementType: 'discount' }));
   const load = () => buildProviderPaymentRows(buildFinancialDashboard(d, 'ARS').obligations, d.ledger, d.reservations, d.counterparties, 'ARS')[0];
   const waiting = load();
-  assert.equal(waiting.commission, 17100);
-  assert.equal(waiting.pending, 102900);
+  assert.equal(waiting.commission, 21600);
+  assert.equal(waiting.pending, 98400);
   d.ledger.push(e('provider_payment', 77900));
-  assert.equal(load().pending, 25000);
-  d.ledger.push(e('provider_payment', 25000));
+  assert.equal(load().pending, 20500);
+  d.ledger.push(e('provider_payment', 20500));
   const settled = load();
   assert.equal(settled.pending, 0);
   assert.equal(settled.commission, waiting.commission);
   const liquidation = buildBaftravelLiquidation(d, 'ARS').reservations[0];
   assert.equal(liquidation.providers[0].commission, settled.commission);
-  assert.equal(liquidation.commission, 7600);
-  const search = createPaymentSearch('171,00', 'ARS')!;
+  assert.equal(liquidation.commission, 12100);
+  const search = createPaymentSearch('216,00', 'ARS')!;
   assert.ok(search.provider(settled));
   assert.ok(search.liquidation(liquidation));
 });
 
-test('000203: el proveedor recibe el traslado íntegro sin aumentar la ganancia de BAFT', async () => {
+test('000203: la comisión de BAFT usa la venta neta y la del hotel conserva la base de excursión', async () => {
   const d = data();
   const reservation = d.reservations[0];
   Object.assign(reservation, { reservationCode: '000203', people: 15, amountTotal: 330000000,
@@ -414,21 +416,21 @@ test('000203: el proveedor recibe el traslado íntegro sin aumentar la ganancia 
   const detail = buildFinanceReservationDetail({ reservation, payments: d.payments, ledger: [] });
   assert.equal(detail.settlement?.total, 330000000);
   assert.equal(detail.settlement?.extras, 120000000);
-  assert.equal(detail.settlement?.payable, 288000000);
-  assert.equal(detail.providers[0].cost, 288000000);
-  assert.equal(detail.providers[0].commission, 42000000);
+  assert.equal(detail.settlement?.payable, 264000000);
+  assert.equal(detail.providers[0].cost, 264000000);
+  assert.equal(detail.providers[0].commission, 66000000);
   assert.equal(detail.hotel?.commission, 21000000);
   assert.equal(detail.hotel?.receivable, 309000000);
-  assert.equal(detail.settlement?.result, 21000000);
+  assert.equal(detail.settlement?.result, 45000000);
   const { reservations } = buildBaftravelLiquidation(d, 'ARS');
-  assert.equal(summarizeBaftravelLiquidation(reservations).commission, 21000000);
+  assert.equal(summarizeBaftravelLiquidation(reservations).commission, 45000000);
   const report = buildReport(d, filters());
   assert.equal(report.summary.sales, 330000000);
-  assert.equal(report.summary.margin, 21000000);
+  assert.equal(report.summary.margin, 45000000);
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(await baftravelLiquidationWorkbook(reservations, { currency: 'ARS', period: 'Todos' }));
   const sheet = workbook.worksheets[0];
-  assert.deepEqual(['H5', 'I5', 'J5', 'W5'].map(cell => sheet.getCell(cell).value), [3300000, 2880000, 210000, 1200000]);
+  assert.deepEqual(['H5', 'I5', 'J5', 'W5'].map(cell => sheet.getCell(cell).value), [3300000, 2640000, 450000, 1200000]);
 });
 
 test('la migración audita el nuevo saldo con los adicionales sin volver a cobrar lo ya pagado', () => {
@@ -442,13 +444,34 @@ test('la migración audita el nuevo saldo con los adicionales sin volver a cobra
   const current = liveCommercialRates(row, [paid], catalog);
   const after = commercialImpact(current, [], [paid], names);
   assert.deepEqual([before.costoProveedor, before.pendienteProveedor], [80000, 0]);
-  assert.deepEqual([after.costoProveedor, after.pendienteProveedor], [105000, 25000]);
+  assert.deepEqual([after.costoProveedor, after.pendienteProveedor], [100000, 20000]);
   assert.equal(after.pagadoProveedor, 80000);
-  assert.equal(after.resultadoBAFT, before.resultadoBAFT);
-  assert.equal(after.comisiónBAFT, 20000);
+  assert.equal(after.resultadoBAFT, before.resultadoBAFT! + 5000);
+  assert.equal(after.comisiónBAFT, 25000);
   assert.deepEqual(liveCommercialRates(current, [paid], catalog), current);
-  assert.equal(providerPaymentLimit(current, reservationFinancials(current, [], [paid]), [paid], 's1', 'ARS'), 25000);
-  assert.equal(validateReservationProviderRate(current, [], [paid], 's1', catalog.excursion!.providers[0].rule).cost, 105000);
+  assert.equal(providerPaymentLimit(current, reservationFinancials(current, [], [paid]), [paid], 's1', 'ARS'), 20000);
+  assert.equal(validateReservationProviderRate(current, [], [paid], 's1', catalog.excursion!.providers[0].rule).cost, 100000);
+});
+
+test('un pago anterior de 192.000 se conserva y deja 16.000 de excedente, sin habilitar otro pago', () => {
+  const d = data();
+  const row = d.reservations[0];
+  Object.assign(row, { amountTotal: 22000000, baseSubtotalAmount: 14000000, extrasTotalAmount: 8000000 });
+  row.operations!.providers[0].rule = { type: 'percent', value: 20, currency: 'ARS' };
+  row.operations!.providers[0].rateBasis = 'baft_commission_net_sale';
+  row.operations!.commissions!.cash!.value = 8;
+  d.payments = [p(22000000)];
+  d.ledger = [e('provider_payment', 19200000)];
+  const before = commercialImpact(row, d.payments, d.ledger, new Map());
+  assert.deepEqual([before.costoProveedor, before.comisiónBAFT, before.resultadoBAFT], [19200000, 2800000, 1680000]);
+  const f = reservationFinancials(row, d.payments, d.ledger);
+  assert.deepEqual([f.providerCost, f.hotelCommission, f.result], [17600000, 1120000, 3280000]);
+  assert.equal(providerPaymentLimit(row, f, d.ledger, 's1', 'ARS'), 0);
+  const provider = buildBaftravelLiquidation(d, 'ARS').reservations[0].providers[0];
+  assert.deepEqual([provider.paid, provider.paymentExcess, provider.status], [19200000, 1600000, 'review']);
+  const dashboard = buildFinancialDashboard(d, 'ARS');
+  const [payment] = buildProviderPaymentRows(dashboard.obligations, d.ledger, d.reservations, d.counterparties, 'ARS');
+  assert.deepEqual([payment.pending, payment.paymentExcess, payment.status], [0, 1600000, 'review']);
 });
 
 test('el proveedor recibe la venta neta menos la comisión aun con ajustes, adicionales históricos y pagos parciales', () => {
@@ -586,7 +609,7 @@ test('provider rate corrections use the reservation cost base and cannot reduce 
   const ledger = [settled, reversed, e('reversal', reversed.amount, { reversalOf: reversed.id, counterpartyId: 's1' })];
   const payments = [p(10000, 'cash', { movementType: 'discount' })];
   const rule = { type: 'percent', value: 20, currency: 'ARS' } as const;
-  assert.deepEqual(validateReservationProviderRate(reservation, payments, ledger, 's1', rule), { base: 90000, netSale: 90000, cost: 72000, currency: 'ARS' });
+  assert.deepEqual(validateReservationProviderRate(reservation, payments, ledger, 's1', rule), { netSale: 90000, cost: 72000, currency: 'ARS' });
   assert.throws(() => validateReservationProviderRate(reservation, payments, ledger, 's1', { ...rule, value: 90 }), /menor a lo ya pagado/);
   assert.equal(validateReservationProviderRate(reservation, payments, ledger, 's1', { ...rule, type: 'per_booking', value: 100 }).cost, 80000);
   assert.throws(() => validateReservationProviderRate(reservation, payments, ledger, 's1', { ...rule, type: 'per_person', currency: 'USD' }), /moneda de la reserva/);
@@ -787,7 +810,7 @@ test('liquidations and Dashboard use registered supplier costs without requiring
   assert.equal(details[1]['Costo proveedores'], 'Sin costo de proveedor cargado');
   assert.equal(details[1].Margen, null);
   assert.equal(details[3]['Costo proveedores'], 100000);
-  assert.equal(details[3]['Comisión de BAFT sobre la excursión'], 0);
+  assert.equal(details[3]['Comisión bruta de BAFT'], 0);
 });
 
 test('liquidaciones descuenta solo las partes asignadas, independientemente del servicio y los pagos', async () => {
@@ -1171,13 +1194,16 @@ test('installments do not duplicate commissions; provisional/missing data never 
   const reservation = r(); reservation.operations!.providers = [];
   assert.equal(reservationFinancials(reservation, [p(100000)]).margin, null);
 });
-test('extras are excluded from commissions, discounts and refunds reduce the base', () => {
+test('el hotel excluye adicionales y los descuentos y reintegros reducen la venta neta y la base', () => {
   const reservation = r(); reservation.extrasTotalAmount = 20000; reservation.baseSubtotalAmount = 80000;
   assert.equal(reservationFinancials(reservation, [p(100000)]).hotelCommission, 8000);
   const f = reservationFinancials(reservation, [p(100000), p(10000, 'cash', { movementType: 'discount', status: 'recorded' }), p(10000, 'cash', { movementType: 'refund', status: 'refunded' })]);
   assert.equal(f.gross, 80000); assert.equal(f.hotelCommission, 6000); assert.equal(f.netPaid, 90000);
   assert.equal(f.providerCost, 60000);
   assert.equal(f.margin, 14000);
+  reservation.operations!.providers[0].rule = { type: 'percent', value: 20, currency: 'ARS' };
+  const discounted = reservationFinancials(reservation, [p(100000), p(10000, 'cash', { movementType: 'discount' }), p(10000, 'cash', { movementType: 'refund' })]);
+  assert.deepEqual([discounted.providerCost, discounted.hotelCommission, discounted.margin], [64000, 6000, 10000]);
   assert.equal(signedPayment(p(10000, 'cash', { movementType: 'extra', status: 'recorded' })), 0);
 });
 test('money retained by hotels is a receivable, never BAFT cash', () => {

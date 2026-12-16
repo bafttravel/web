@@ -179,7 +179,6 @@ export default function BaftravelLiquidationsTable({ rows, money, emptyMessage, 
               <td role="cell" data-label="Excursión / canal"><strong>{row.excursion}</strong><p className="admin-cell-secondary">{salesChannelLabel(row.channel)}</p></td>
               <td role="cell" data-label="Venta neta" className="admin-liquidation-amount">
                 {row.total === null ? <Status status="review" /> : <strong>{money(row.total)}</strong>}
-                {row.extras > 0 && <p className="admin-cell-secondary">{provider && row.providerCost !== null ? 'Adicionales para el proveedor' : 'Adicionales sin margen'}: {money(row.extras)}</p>}
               </td>
               <td role="cell" data-label="Proveedores">{providers.length ? <>
                 <p>{providers.map(({ name }) => name).join(' · ')}</p>

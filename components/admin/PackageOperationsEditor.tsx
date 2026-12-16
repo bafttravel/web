@@ -62,7 +62,7 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
         <span className="admin-operation-icon"><Truck aria-hidden="true" size={20} /></span>
         <div>
           <h3 className="admin-section-title">Proveedores y comisión de BAFT</h3>
-          <p className="admin-operation-description">Ingresá lo que retiene BAFT sobre la excursión sin adicionales. El proveedor recibe la venta neta menos esa comisión, incluidos todos los adicionales. Elegí un solo proveedor por reserva.</p>
+          <p className="admin-operation-description">Ingresá la comisión de BAFT sobre la venta neta. El proveedor recibe el resto. Elegí un solo proveedor por reserva.</p>
         </div>
       </header>
       {!value.providers.length && <p className="admin-operation-module-empty">Todavía no hay proveedores configurados.</p>}

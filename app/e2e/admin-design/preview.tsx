@@ -92,10 +92,12 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
     if (screen === 'finance') {
       if (legacy === 'extras') {
         const row = fixture.reservations[6];
-        row.amountTotal = fixture.payments[6].amount = 330000000;
-        row.baseSubtotalAmount = 210000000;
-        row.extrasTotalAmount = 120000000;
-        row.operations!.commissions = { cash: { type: 'percent', value: 10, currency: 'ARS' } };
+        row.amountTotal = fixture.payments[6].amount = 22000000;
+        row.baseSubtotalAmount = 14000000;
+        row.extrasTotalAmount = 8000000;
+        fixture.payments[6].method = 'card';
+        row.operations!.commissionMethod = 'card';
+        row.operations!.commissions = { creditCard: { type: 'percent', value: 8, currency: 'ARS' } };
         row.operations!.providers[0].rule = { type: 'percent', value: 20, currency: 'ARS' };
         delete row.referredBy;
       }

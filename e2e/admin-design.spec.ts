@@ -1064,7 +1064,7 @@ test('payment detail opens from every tab and highlights the movement selected i
       /\$\s*138\.000$/, /\$\s*121\.560$/, /\$\s*0$/, /\$\s*8\.540$/,
     ]);
     await expect(summary).toContainText('6,19% de la venta neta');
-    await expect(summary).toContainText('23,19% sobre la base de la excursión');
+    await expect(summary).not.toContainText('Comisión bruta de BAFT');
     await expect(summary.locator('.settlement-bar span')).toHaveCount(4);
     if (view === 'Liquidaciones') await dialog.screenshot({ path: testInfo.outputPath('liquidacion-reserva.png') });
     await dialog.getByText('Cobros del pasajero', { exact: true }).click();
@@ -1120,24 +1120,34 @@ test('payment detail opens from every tab and highlights the movement selected i
   await expect(dialog.locator('.settlement-bar')).toHaveCount(0);
 });
 
-test('liquidation and mobile detail pay all extras to the supplier without increasing BAFT earnings', async ({ page }) => {
+test('proveedores, hoteles, liquidaciones y detalle móvil concilian el 20% de la venta neta', async ({ page }) => {
   await page.goto('/e2e/admin-design?screen=finance&legacy=extras');
-  await page.getByRole('button', { name: 'Liquidaciones', exact: true }).click();
-  await page.getByRole('searchbox', { name: 'Buscar en la lista' }).fill('DEMO-1006');
+  const search = page.getByRole('searchbox', { name: 'Buscar en la lista' });
   const row = page.getByRole('table').locator('tbody tr');
-  await expect(row.locator('[data-label="Venta neta"]')).toContainText(/Adicionales para el proveedor: \$\s*1\.200\.000/);
-  await expect(row.locator('[data-label="Proveedores"] [data-tone="payable"]')).toContainText(/\$\s*2\.880\.000/);
-  await expect(row.locator('[data-label="Resultado BAFT"]')).toHaveText(/\$\s*210\.000$/);
-  await expect(page.getByRole('article', { name: 'Resultado BAFT' }).locator('strong')).toHaveText(/\$\s*210\.000$/);
+  await search.fill('DEMO-1006');
+  await expect(row.locator('.provider-amounts strong')).toContainText(/\$\s*220\.000$/);
+  await expect(row.locator('[data-tone="gain"]')).toContainText(/\$\s*44\.000$/);
+  await expect(row.locator('[data-tone="payable"]')).toContainText(/\$\s*176\.000$/);
+  await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
+  await page.getByRole('button', { name: 'Por reserva', exact: true }).click();
+  await search.fill('DEMO-1006');
+  await expect(row.locator('[data-side="payable"] dd')).toHaveText(/\$\s*11\.200$/);
+  await expect(row.locator('[data-side="receivable"] dd')).toHaveText(/\$\s*0$/);
+  await page.getByRole('button', { name: 'Liquidaciones', exact: true }).click();
+  await search.fill('DEMO-1006');
+  await expect(row.locator('[data-label="Venta neta"]')).toHaveText(/^\$\s*220\.000$/);
+  await expect(row.locator('[data-label="Proveedores"] [data-tone="payable"]')).toContainText(/\$\s*176\.000/);
+  await expect(row.locator('[data-label="Resultado BAFT"]')).toHaveText(/\$\s*32\.800$/);
+  await expect(page.getByRole('article', { name: 'Resultado BAFT' }).locator('strong')).toHaveText(/\$\s*32\.800$/);
   await page.setViewportSize({ width: 390, height: 844 });
   await row.getByRole('button', { name: 'Ver detalle de la reserva DEMO-1006' }).click();
   const summary = page.getByRole('region', { name: 'Resumen económico' });
   await expect(summary.locator('.settlement-totals dd:first-of-type')).toHaveText([
-    /\$\s*3\.300\.000$/, /\$\s*2\.880\.000$/, /\$\s*3\.090\.000$/, /\$\s*210\.000$/,
+    /\$\s*220\.000$/, /\$\s*187\.200$/, /\$\s*0$/, /\$\s*32\.800$/,
   ]);
-  await expect(summary).toContainText('6,36% de la venta neta');
-  await expect(summary.locator('.settlement-shares [data-part="provider"]')).toContainText('87,27%');
-  await expect(summary).toContainText(/incluye \$\s*1\.200\.000 de adicionales sin margen/);
+  await expect(summary.locator('.settlement-shares dd:first-of-type')).toHaveText(['80%', '5,09%', '14,91%']);
+  await expect(summary.locator('.settlement-shares dd:last-child')).toHaveText([/\$\s*176\.000$/, /\$\s*11\.200$/, /\$\s*32\.800$/]);
+  await expect(summary).not.toContainText(/adicionales|comisión bruta/i);
   await expect(summary.locator('.settlement-bar span')).toHaveCount(3);
   expect(await summary.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });

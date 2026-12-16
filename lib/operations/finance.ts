@@ -31,8 +31,8 @@ export function validateReservationProviderRate(
   resolvingAlternatives = false,
 ) {
   const currency = currencyCode(reservation.currency);
-  const { base, netSale, moneyComplete } = reservationFinancials(reservation, payments, ledger);
-  const { amount: cost, issue } = providerSplit(rule, { base, netSale }, reservation.people, currency);
+  const { netSale, moneyComplete } = reservationFinancials(reservation, payments, ledger);
+  const { amount: cost, issue } = providerSplit(rule, netSale, reservation.people, currency);
   if (issue === 'excessive') throw new Error(providerCostIssueLabels.excessive);
   if (cost === null) throw new Error('La comisión debe ser válida y coincidir con la moneda de la reserva.');
   if (!moneyComplete) throw new Error('Revisá la moneda de los movimientos antes de calcular el costo del proveedor.');
@@ -45,7 +45,7 @@ export function validateReservationProviderRate(
   if (!resolvingAlternatives && cost < providerPaymentsTotal(active, reservation.id, providerId, currency)) {
     throw new Error('El nuevo costo del proveedor no puede ser menor a lo ya pagado.');
   }
-  return { base, netSale, cost, currency };
+  return { netSale, cost, currency };
 }
 
 export function providerPaymentLimit(

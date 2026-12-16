@@ -3,7 +3,7 @@ import { currencyCode } from './currency.ts';
 import { effectiveLedger } from './finance.ts';
 import { resolveHotelCommissions } from './hotel-commissions.ts';
 import { commissionRuleSchema } from './schemas.ts';
-import { EMPTY_RESERVATION_OPERATIONS, type Counterparty, type LedgerEntry, type PackageOperations, type ReservationOperations } from './types.ts';
+import { EMPTY_RESERVATION_OPERATIONS, PROVIDER_RATE_BASIS, type Counterparty, type LedgerEntry, type PackageOperations, type ReservationOperations } from './types.ts';
 
 export type CommercialCatalog = { excursion?: PackageOperations; parties: ReadonlyMap<string, Counterparty> };
 
@@ -46,7 +46,7 @@ function currentProviders(reservation: BusinessReservation, ledger: LedgerEntry[
     const rule = valid ? commissionRuleSchema.safeParse(configured.get(providerId)).data ?? null : null;
     return {
       providerId, name: party?.name || previous.find(p => p.providerId === providerId)?.name || 'Proveedor sin nombre',
-      rule, rateBasis: 'baft_commission_net_sale', rateSource: 'catalog',
+      rule, rateBasis: PROVIDER_RATE_BASIS, rateSource: 'catalog',
       zeroCostConfirmed: rule?.value === 0 && excursion?.costsComplete === true,
       ...(conflict ? { needsReconciliation: true } : {}),
     };

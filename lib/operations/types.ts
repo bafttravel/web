@@ -2,6 +2,7 @@ import type { PackageOperationsFormValue } from './schemas';
 import { DEFAULT_SERVICE_COMPLETION_DELAY_HOURS } from '../reservas/service-completion.ts';
 
 export type MoneyCurrency = 'ARS' | 'USD' | 'BRL' | 'EUR';
+export const PROVIDER_RATE_BASIS = 'commission_on_net_sale' as const;
 /** Amounts are integer minor units everywhere except editable rate values. */
 export type CommissionRule = {
   type: 'percent' | 'per_person' | 'per_booking';
@@ -66,8 +67,8 @@ export type ReservationOperations = Omit<ReservationOperationsInput, 'providerId
   providers: Array<{
     providerId: string; name: string; rule: CommissionRule | null; zeroCostConfirmed?: boolean; rateSource?: 'catalog' | 'manual';
     needsReconciliation?: boolean;
-    /** Audit only: unmarked = provider rate; baft_commission = payout from the excursion base. */
-    rateBasis?: 'baft_commission' | 'baft_commission_net_sale';
+    /** Audit only. Both earlier BAFT formulas calculated commission on the excursion base. */
+    rateBasis?: 'baft_commission' | 'baft_commission_net_sale' | typeof PROVIDER_RATE_BASIS;
   }>;
   costsComplete: boolean;
   version: 1;

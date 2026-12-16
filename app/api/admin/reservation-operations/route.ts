@@ -128,9 +128,9 @@ export async function PATCH(request: Request) {
         if (useCurrentRate && !sameProviderRule(selected.rule, rule)) {
           throw new Error('La tarifa de la excursión cambió. Volvé a cargar los proveedores antes de aplicarla.');
         }
-        const { base, netSale, cost, currency } = validateReservationProviderRate(stored, records, entries, providerId, rule, resolvingAlternatives);
+        const { netSale, cost, currency } = validateReservationProviderRate(stored, records, entries, providerId, rule, resolvingAlternatives);
         const oldRate = previousProviders.length === 1 ? previousProviders[0].rule : undefined;
-        const previousCost = assignedProviderSplit(previous, { base, netSale }, stored.people, currency).amount;
+        const previousCost = assignedProviderSplit(previous, netSale, stored.people, currency).amount;
         if (!rule.value && !next?.costsComplete) throw new Error('Confirmá la comisión cero en la excursión.');
         providers = providers.map((item) => item.providerId === providerId ? selected : item);
         const before = oldRate && Number.isFinite(oldRate.value) ? `${providerRuleLabel(oldRate)} (proveedor: ${moneyLabel(previousCost, currency)})` : 'Sin tarifa anterior';

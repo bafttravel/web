@@ -26,7 +26,7 @@ export default function ReservationProviderEditor({ reservation, payments, value
   const supportedCurrency = currencySchema.safeParse(currency);
   const money = supportedCurrency.success ? paymentMoneyFormatter(currency) : null;
   const costLabel = (amount: number | null) => money && amount !== null && Number.isSafeInteger(amount) ? money(amount) : 'Por completar';
-  const { base, netSale, extras } = reservationFinancials({
+  const { netSale } = reservationFinancials({
     id: reservation.id, date: reservation.date, people: reservation.people, status: reservation.status, currency,
     amountTotal: reservation.amountTotal, baseSubtotalAmount: reservation.baseSubtotalAmount, extrasTotalAmount: reservation.extrasTotalAmount,
     selectedExtras: reservation.selectedExtras,
@@ -38,7 +38,7 @@ export default function ReservationProviderEditor({ reservation, payments, value
   const replacement = choices.providers.find((provider) => provider.id === value.providerId);
   const list = replacement ? [{ providerId: replacement.id, name: replacement.name, rule: replacement.rule }] : multiple ? [] : assigned;
   const edit = value.providerRate;
-  const previous = assignedProviderSplit(reservation.operations, { base, netSale }, reservation.people, currency);
+  const previous = assignedProviderSplit(reservation.operations, netSale, reservation.people, currency);
 
   return <div className="space-y-3">
     <ReservationProviderField catalog={choices} value={value.providerId} existing={assigned} disabled={selectionLocked || !supportedCurrency.success}
@@ -61,11 +61,10 @@ export default function ReservationProviderEditor({ reservation, payments, value
     {!cancelled && !supportedCurrency.success && <p className="text-sm text-slate-600">La reserva necesita una moneda válida para actualizar la tarifa.</p>}
     {list.map((provider) => {
       const pending = edit?.providerId === provider.providerId ? edit : undefined;
-      const proposed = providerSplit(pending?.rule, { base, netSale }, reservation.people, currency);
+      const proposed = providerSplit(pending?.rule, netSale, reservation.people, currency);
       return <fieldset key={provider.providerId} className="space-y-3 rounded-xl border border-slate-200 p-4">
         <legend className="px-1 text-sm font-semibold">Tarifa · {provider.name || 'Proveedor sin nombre'}</legend>
-        <p className="text-sm">Base sin adicionales: <strong>{costLabel(base)}</strong></p>
-        {extras > 0 && <p className="text-sm">Venta neta: <strong>{costLabel(netSale)}</strong> · Incluye {costLabel(extras)} de adicionales para el proveedor.</p>}
+        <p className="text-sm">Venta neta: <strong>{costLabel(netSale)}</strong></p>
         {!multiple && assigned.length > 0 && <p className="text-sm">Comisión de BAFT: <strong>{costLabel(previous.commission)}</strong> · Costo del proveedor: <strong>{costLabel(previous.amount)}</strong></p>}
         {!pending && previous.issue && <p className="text-sm text-amber-900">{providerCostIssueLabels[previous.issue]}</p>}
         <p className="text-sm text-slate-600">Comisión vigente: {providerRuleLabel(provider.rule)}</p>
