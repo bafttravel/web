@@ -2,7 +2,7 @@ import { attachmentPreviewInfo } from '../admin/attachment-preview.ts';
 import { paymentEntryLabels } from '../admin/payments.ts';
 import { referralStatus } from '../admin/referrals.ts';
 import { reservationBusinessStatus, reservationStatusLabels } from '../reservas/business-status.ts';
-import { computeVentaFinance, normalizeFinanceMovementType } from '../sales/finance.ts';
+import { normalizeFinanceMovementType } from '../sales/finance.ts';
 import { commissionPaymentMethod, isCashPayment, providerCostIssueLabels, recordedPaymentCollector, reservationFinancials, type BusinessReservation } from './calculations.ts';
 import { currencyCode } from './currency.ts';
 import { effectiveLedger, reservationLiquidation, sortFinanceRecordsByCreation } from './finance.ts';
@@ -85,7 +85,7 @@ export function buildFinanceReservationDetail({
   const currency = currencyCode(reservation?.currency);
   // The archive keeps evidence, but does not contain all inputs needed to recreate active balances.
   const finance = reservation && !archived ? reservationFinancials(reservation, payments, ledger) : null;
-  const sale = reservation && !archived ? computeVentaFinance(reservation, payments) : null;
+  const sale = finance?.sale;
   const passengerNeedsReview = !currency || payments.some((payment) =>
     !payment.correctedBy && String(payment.status ?? '').toLowerCase() !== 'voided' && !currencyCode(payment.currency),
   );
@@ -97,7 +97,7 @@ export function buildFinanceReservationDetail({
   const active = effectiveLedger(ledger);
   const knownProviderNames = new Map((ops?.providers ?? []).map((provider) => [provider.providerId, provider.name]));
   const liquidation = reservation && finance && sale
-    ? reservationLiquidation(reservation, finance, sale, active, currency, partyNames, partyNames) : null;
+    ? reservationLiquidation(reservation, finance, active, currency, partyNames, partyNames) : null;
   const cancelled = reservation?.status === 'cancelled';
   const cancelledWithoutService = cancelled && !finance?.serviceExecuted;
   const providers = (liquidation?.providers ?? []).map(provider => ({
@@ -132,7 +132,7 @@ export function buildFinanceReservationDetail({
     archived,
     settlement: liquidation && finance && !cancelled ? {
       total: liquidation.total, result: liquidation.commission, review: liquidation.commissionReviewReason,
-      base: finance.base, providerCost: liquidation.providerCost,
+      base: finance.base, extras: liquidation.extras, providerCost: liquidation.providerCost,
       payable: amountsDue.length && !knownDue.length ? null : knownDue.reduce((sum, value) => sum + value, 0),
       partial: knownDue.length !== amountsDue.length,
       estimate: reservation?.status === 'pending',

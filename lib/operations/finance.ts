@@ -6,7 +6,6 @@ import { hotelReceiptStatus, matchesDepartureRange, type HotelReceiptStatus } fr
 import { adminCreationTime } from '../admin/dates.ts';
 import type { HotelMoneyMovement } from './hotel-accounts';
 import { moneyMethodLabels, moneyMethods, paymentPartsTotal } from './payment-allocation.ts';
-import { computeVentaFinance } from '../sales/finance.ts';
 
 export function sortFinanceRecordsByCreation<T extends { id: string; createdAt?: unknown }>(records: readonly T[]): T[] {
   return records
@@ -84,11 +83,6 @@ type FinanceObligation = {
   paymentExcess?: number; receiptExcess?: number;
 };
 
-function reservationNetSale(reservation: BusinessReservation, sale: ReturnType<typeof computeVentaFinance>) {
-  return Number.isSafeInteger(reservation.amountTotal) && Number.isSafeInteger(sale.billedTotal - sale.refunded)
-    ? Math.max(0, sale.billedTotal - sale.refunded) : null;
-}
-
 export function buildFinancialDashboard(data: ReportData, currency: string) {
   const reservations = sortFinanceRecordsByCreation(data.reservations.filter((r) => {
     const code = currencyCode(r.currency);
@@ -102,7 +96,7 @@ export function buildFinancialDashboard(data: ReportData, currency: string) {
   const obligations = reservations.flatMap((r) => {
     const payments = paymentsByReservation.get(r.id) ?? [];
     const f = reservationFinancials(r, payments, ledgerByReservation.get(r.id) ?? []);
-    const netSale = reservationNetSale(r, computeVentaFinance(r, payments));
+    const { netSale } = f;
     netSales.set(r.id, netSale);
     const active = activeByReservation.get(r.id) ?? [];
     const rows: FinanceObligation[] = [];
@@ -199,6 +193,7 @@ export type BaftravelLiquidationData = {
     excursion: string;
     channel: string;
     total: number | null;
+    extras: number;
     providerCost: number | null;
     commission: number | null;
     commissionNeedsReview: boolean;
@@ -359,7 +354,7 @@ function liquidationVendor(reservation: BusinessReservation, finance: ReturnType
 
 /** The list, workbook and individual settlement use the same costs, irrespective of payments. */
 export function reservationLiquidation(
-  reservation: BusinessReservation, finance: ReturnType<typeof reservationFinancials>, sale: ReturnType<typeof computeVentaFinance>,
+  reservation: BusinessReservation, finance: ReturnType<typeof reservationFinancials>,
   active: LedgerEntry[], currency: string, hotelNames: ReadonlyMap<string, string>, providerNames: ReadonlyMap<string, string>,
 ) {
   const hotel = liquidationHotel(reservation, finance, active, currency, hotelNames);
@@ -382,17 +377,17 @@ export function reservationLiquidation(
   const providerCostIssue = finance.providerCostIssue && finance.providerCostIssue !== 'missing'
     ? providerCostIssueLabels[finance.providerCostIssue] : null;
   const providerCost = providerCostIssue ? null : finance.providerCost;
-  const total = reservationNetSale(reservation, sale);
+  const { netSale: total, extras } = finance;
   const commissionReviewReason = [
     providerCostIssue,
     finance.moneyComplete ? null : 'Movimiento sin moneda válida',
     hotel?.amount === null ? 'Comisión del hotel por revisar' : null,
     vendor && (!finance.vendorComplete || reservation.referredBy?.payoutStatus === 'cancelled') ? 'Comisión del vendedor por revisar' : null,
-    total === null ? 'Importe de venta por revisar' : null,
+    total === null || !Number.isSafeInteger(extras) ? 'Importe de venta por revisar' : null,
   ].filter(Boolean).join(' · ') || null;
   return {
-    total, providerCost, providers, hotel, vendor,
-    commission: commissionReviewReason || total === null || providerCost === null ? null : total - providerCost - (hotel?.amount ?? 0) - (vendor?.amount ?? 0),
+    total, extras, providerCost, providers, hotel, vendor,
+    commission: commissionReviewReason ? null : finance.result,
     commissionNeedsReview: !!commissionReviewReason,
     commissionReviewReason,
   };
@@ -429,7 +424,7 @@ export function buildBaftravelLiquidation(data: ReportData, currency: string): B
         people: reservation.people,
         excursion: reservation.packageTitle ?? reservation.experienceTitle ?? 'Sin excursión',
         channel: reservation.operations?.channel ?? 'other',
-        ...reservationLiquidation(reservation, finance, computeVentaFinance(reservation, payments), active, currency, hotelNames, providerNames),
+        ...reservationLiquidation(reservation, finance, active, currency, hotelNames, providerNames),
       };
     });
 

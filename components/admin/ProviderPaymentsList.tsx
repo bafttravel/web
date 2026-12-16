@@ -1,7 +1,7 @@
 'use client';
 
 import { Fragment, useRef, useState } from 'react';
-import { ArrowUpRight, CaretDown, ChartLineUp, CheckCircle, Clock, Eye, WarningCircle } from '@phosphor-icons/react';
+import { ArrowUpRight, CaretDown, ChartLineUp, CheckCircle, Clock, CurrencyDollar, Eye, WarningCircle } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -170,7 +170,7 @@ export default function ProviderPaymentsList({ rows, groups, currency, money, bu
       <td role="cell" data-label="Fecha de excursión">{row.date === 'sin-fecha' ? 'A coordinar' : adminDateLabel(row.date)}</td>
       <td role="cell" data-label="Excursión / reserva"><div><strong>{row.excursion || 'Sin excursión'}</strong>
         <p className="admin-cell-secondary">{[row.reservationCode, row.customer].filter(Boolean).join(' · ')}</p></div></td>
-      <td role="cell" data-label="Venta neta">{row.netSale == null ? '—' : money(row.netSale)}</td>
+      <td role="cell" data-label="Venta neta">{row.netSale == null ? '—' : <strong>{money(row.netSale)}</strong>}</td>
       <td role="cell" data-label="Monto"><ProviderAmounts money={money} commission={row.commission} pending={row.pending} /></td>
       <td role="cell" data-label="Estado"><div className="provider-statuses">
         <ProviderStatus status={row.status} />
@@ -178,7 +178,7 @@ export default function ProviderPaymentsList({ rows, groups, currency, money, bu
       </div></td>
       <td role="cell" data-label="Acciones"><div className="liquidation-row-actions">
         {canPay && <Button size="icon-sm" variant="outline" title="Pagar" aria-label="Pagar" aria-haspopup="dialog" disabled={busy} onClick={() => pay(row)}>
-          <ArrowUpRight size={16} aria-hidden="true" />
+          <CurrencyDollar size={16} weight="bold" aria-hidden="true" />
         </Button>}
         <Button size="icon-sm" variant="outline" title="Ver detalle" aria-haspopup="dialog" aria-label={`Ver detalle de la reserva ${row.reservationCode}`}
           onClick={(event) => view(row, event.currentTarget)}><Eye size={16} aria-hidden="true" /></Button>
@@ -189,7 +189,9 @@ export default function ProviderPaymentsList({ rows, groups, currency, money, bu
   return <div className="space-y-3">
     {selection.length > 0 && <div className="admin-provider-selection">
       <p role="status">{selection.length} {selection.length === 1 ? 'fila seleccionada' : 'filas seleccionadas'} · <strong>{money(selection.reduce((sum, row) => sum + (row.pending ?? 0), 0))}</strong></p>
-      <Button disabled={busy} onClick={() => selection.length === 1 ? pay(selection[0]) : setBatch(selection)}>Pagar selección ({selection.length})</Button>
+      <Button disabled={busy} aria-haspopup="dialog" onClick={() => selection.length === 1 ? pay(selection[0]) : setBatch(selection)}>
+        <CurrencyDollar size={16} weight="bold" aria-hidden="true" />Pagar selección ({selection.length})
+      </Button>
       <Button variant="ghost" disabled={busy} onClick={() => setSelected(new Set())}>Limpiar selección</Button>
     </div>}
     {payableRows.length > MAX_PROVIDER_BATCH_SIZE && <p className="admin-caption">Se pueden registrar hasta {MAX_PROVIDER_BATCH_SIZE} filas por lote.</p>}
@@ -223,7 +225,7 @@ export default function ProviderPaymentsList({ rows, groups, currency, money, bu
                 <strong>{excursions.size > 1 ? `${excursions.size} excursiones` : [...excursions][0] || 'Sin excursión'}</strong>
                 <p className="admin-cell-secondary">{group.items.length} {group.items.length === 1 ? 'reserva' : 'reservas'}</p>
               </div></td>
-              <td role="cell" data-label="Venta neta">{group.netSale == null ? '—' : money(group.netSale)}</td>
+              <td role="cell" data-label="Venta neta">{group.netSale == null ? '—' : <strong>{money(group.netSale)}</strong>}</td>
               <td role="cell" data-label="Monto"><ProviderAmounts commission={group.commission} pending={group.pending} money={money} partial={group.partial} /></td>
               <td role="cell" data-label="Estado"><div className="provider-statuses">
                 {Array.from(group.statuses, ([status, count]) =>
@@ -233,7 +235,7 @@ export default function ProviderPaymentsList({ rows, groups, currency, money, bu
                 {paymentRows.length > 0 && paymentRows.length <= MAX_PROVIDER_BATCH_SIZE && <Button size="icon-sm" variant="outline"
                   title={paymentLabel} aria-label={paymentLabel} aria-haspopup="dialog" disabled={busy}
                   onClick={() => paymentRows.length === 1 ? pay(paymentRows[0]) : setBatch(paymentRows)}>
-                  <ArrowUpRight size={16} aria-hidden="true" />
+                  <CurrencyDollar size={16} weight="bold" aria-hidden="true" />
                 </Button>}
                 <Button size="icon-sm" variant="outline" title={label} aria-label={`${label} de ${group.name}`} aria-expanded={open}
                   onClick={() => setExpanded(open ? undefined : group.id)}>

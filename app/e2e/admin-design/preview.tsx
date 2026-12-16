@@ -77,7 +77,7 @@ function ExcursionHotelsPreview({ hotels }: { hotels: Counterparty[] }) {
   </form>;
 }
 
-export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashboard' | 'hotels' | 'providers' | 'finance' | 'commissions' | 'datepickers' | 'uploads' | 'manual-reservation' | 'reservation-form' | 'voucher' | 'emails' | 'communication' | 'excursion-hotels' | 'excursion-create' | 'excursion-edit'; legacy?: 'referral' | 'currencies' }) {
+export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashboard' | 'hotels' | 'providers' | 'finance' | 'commissions' | 'datepickers' | 'uploads' | 'manual-reservation' | 'reservation-form' | 'voucher' | 'emails' | 'communication' | 'excursion-hotels' | 'excursion-create' | 'excursion-edit'; legacy?: 'referral' | 'currencies' | 'extras' }) {
   const [selected, setSelected] = useState<string[]>([]);
   const data = useMemo(() => {
     const fixture = fixtureData();
@@ -90,6 +90,15 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
       fixture.reservations[0].operations!.providers = [];
     }
     if (screen === 'finance') {
+      if (legacy === 'extras') {
+        const row = fixture.reservations[6];
+        row.amountTotal = fixture.payments[6].amount = 330000000;
+        row.baseSubtotalAmount = 210000000;
+        row.extrasTotalAmount = 120000000;
+        row.operations!.commissions = { cash: { type: 'percent', value: 10, currency: 'ARS' } };
+        row.operations!.providers[0].rule = { type: 'percent', value: 20, currency: 'ARS' };
+        delete row.referredBy;
+      }
       const recentCreation = `${fixture.reservations[4].date}T23:59:00-03:00`;
       fixture.reservations[2].createdAt = recentCreation;
       fixture.ledger.push({

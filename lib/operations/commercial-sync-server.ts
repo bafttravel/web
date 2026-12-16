@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { FieldPath, FieldValue, Filter, Timestamp, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { appendAuditEvent, auditCollection } from '../admin/audit-server.ts';
 import type { AuditActor } from '../admin/audit';
-import { computeVentaFinance } from '../sales/finance.ts';
 import { reservationFinancials, ruleAmount, type BusinessReservation } from './calculations.ts';
 import { commercialPackageId } from './commercial-rates.ts';
 import { currencyCode } from './currency.ts';
@@ -88,7 +87,7 @@ export function commercialImpact(row: BusinessReservation, payments: PaymentReco
   const ops = row.operations;
   const currency = currencyCode(row.currency);
   const finance = reservationFinancials(row, payments, ledger);
-  const sale = reservationLiquidation(row, finance, computeVentaFinance(row, payments), effectiveLedger(ledger), currency, names, names);
+  const sale = reservationLiquidation(row, finance, effectiveLedger(ledger), currency, names, names);
   const provider = sale.providers.length === 1 ? sale.providers[0] : null;
   const hotel = sale.hotel;
   const legacy = provider && !ops?.providers[0].rateBasis && finance.moneyComplete

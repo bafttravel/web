@@ -112,6 +112,7 @@ export function buildReport(data: ReportData, filters: ReportFilters) {
       Estado: statuses.get(r.id) ?? '',
       Pasajeros: r.people,
       Venta: f.gross,
+      'Adicionales sin margen': r.status === 'cancelled' ? 0 : f.extras,
       Cobrado: f.netPaid,
       'Comisión de BAFT sobre la excursión': r.status === 'cancelled' ? 0 : f.providers[0]?.commission ?? null,
       'Costo proveedores': f.providerCostIssue ? providerCostIssueLabels[f.providerCostIssue] : f.providerCost,

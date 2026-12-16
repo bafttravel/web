@@ -1,6 +1,8 @@
 import type { CommissionPaymentMethod, CommissionRule, HotelCommissions, LedgerEntry, PaymentRecord, ReservationOperations } from './types';
 import { currencyCode } from './currency.ts';
 import { reservationServiceExecuted } from '../reservas/business-status.ts';
+import { reservationExtraLineAmount } from '../reservas/extra-pricing.ts';
+import { computeVentaFinance } from '../sales/finance.ts';
 import { paymentPartsTotal } from './payment-allocation.ts';
 
 export const providerCostIssueLabels = {
@@ -107,6 +109,7 @@ export type BusinessReservation = {
   id: string; reservationCode?: string; packageId?: string; experienceId?: string; packageTitle?: string; experienceTitle?: string;
   date: string; createdAt?: unknown; people: number; amountTotal: number; currency: string; status: string;
   baseSubtotalAmount?: number | null; extrasTotalAmount?: number | null;
+  selectedExtras?: Array<Parameters<typeof reservationExtraLineAmount>[0]> | null;
   customerName?: string; customerEmail?: string; customerPhone?: string; customerCountry?: string; customerBirthDate?: string;
   passengerDetails?: Array<{ firstName: string; lastName: string; birthDate?: string; nationality?: string; diet?: string }>;
   referredBy?: {
@@ -119,19 +122,37 @@ export type BusinessReservation = {
   createdByAdmin?: boolean;
   statusHistory?: Array<{ status?: unknown; actor?: unknown }>;
 };
+function includedExtras(r: BusinessReservation, matched: PaymentRecord[]) {
+  if (r.extrasTotalAmount != null) return r.extrasTotalAmount;
+  if (r.selectedExtras?.length) return r.selectedExtras.reduce((sum, line) => sum + reservationExtraLineAmount(line, r.people), 0);
+  if (r.baseSubtotalAmount != null) return Math.max(0, r.amountTotal - r.baseSubtotalAmount);
+  return matched.reduce((sum, p) => sum + (p.includedInTotal && p.movementType === 'extra' ? p.amount : 0), 0);
+}
+
 export function reservationFinancials(r: BusinessReservation, payments: PaymentRecord[], ledger: LedgerEntry[] = []) {
   const currency = currencyCode(r.currency);
   const activePayment = (p: PaymentRecord) => String(p.status ?? '').toLowerCase() !== 'voided' && !p.correctedBy;
-  const matched = payments.filter((p) => p.reservationId === r.id && activePayment(p) && !!currency && currencyCode(p.currency) === currency);
-  const unknownPayments = payments.some((p) => p.reservationId === r.id && activePayment(p) && !currencyCode(p.currency));
-  const unknownCommissionAdjustments = payments.some((p) => p.reservationId === r.id && activePayment(p) && !currencyCode(p.currency) && ['discount', 'refund', 'adjustment'].includes(String(p.movementType ?? '')));
+  const records = payments.filter((p) => p.reservationId === r.id);
+  const matched = records.filter((p) => activePayment(p) && !!currency && currencyCode(p.currency) === currency);
+  const unknownPayments = records.some((p) => activePayment(p) && !currencyCode(p.currency));
+  const unknownCommissionAdjustments = records.some((p) => activePayment(p) && !currencyCode(p.currency) && ['discount', 'refund', 'adjustment'].includes(String(p.movementType ?? '')));
   const unknownEntries = ledger.some((e) => e.reservationId === r.id && !currencyCode(e.currency));
   const netPaid = Math.max(0, matched.reduce((s, p) => s + signedPayment(p), 0));
-  const refunds = matched.reduce((s, p) => s + (signedPayment(p) < 0 ? -signedPayment(p) : 0), 0);
-  const discounts = matched.filter((p) => p.movementType === 'discount').reduce((s, p) => s + p.amount, 0);
-  const adjustments = matched.filter((p) => p.movementType === 'adjustment').reduce((s, p) => s + p.amount, 0);
-  const gross = Math.max(0, r.amountTotal + adjustments - discounts - refunds);
-  const base = Math.max(0, Math.min(gross, (r.baseSubtotalAmount ?? Math.max(0, r.amountTotal - (r.extrasTotalAmount ?? 0))) - discounts - refunds));
+  const sale = computeVentaFinance(r, records);
+  const gross = Math.max(0, sale.billedTotal - sale.refunded);
+  const netSale = Number.isSafeInteger(r.amountTotal) && Number.isSafeInteger(gross) ? gross : null;
+  // priceMovements excludes extras already included in the reservation total.
+  const included = includedExtras(r, matched);
+  let extras = included;
+  let discounts = 0;
+  for (const { kind, amount } of sale.priceMovements) {
+    if (kind === 'extra') extras += amount;
+    if (kind === 'discount') discounts -= amount;
+  }
+  // Discounts and refunds reduce the excursion first, then the remaining extras.
+  extras = Math.min(gross, Math.max(0, extras));
+  const originalBase = r.baseSubtotalAmount ?? r.amountTotal - included;
+  const base = Math.max(0, Math.min(gross - extras, originalBase - discounts - sale.refunded));
   const paidCash = Math.max(0, matched.filter((p) => commissionPaymentMethod(p.method) === 'cash').reduce((s, p) => s + signedPayment(p), 0));
   const paidDeposit = Math.max(0, matched.filter((p) => commissionPaymentMethod(p.method) === 'transfer').reduce((s, p) => s + signedPayment(p), 0));
   const paidCard = Math.max(0, matched.filter((p) => commissionPaymentMethod(p.method) === 'card').reduce((s, p) => s + signedPayment(p), 0));
@@ -214,7 +235,7 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const hotelPaid = hotelPaidInMoney + hotelPayableOffset;
   const hotelReceived = hotelReceivedInMoney + hotelReceivableOffset;
   const hotelCommissionRetained = Math.min(collectedByHotel, cashCommission, Math.max(0, hotelCommission - hotelPaid));
-  const unknownHotelPayments = payments.some((p) => p.reservationId === r.id && activePayment(p) && (!p.movementType || p.movementType === 'payment' || p.movementType === 'refund') && recordedPaymentCollector(r.operations?.sellerHotelId, p) === 'hotel' && !currencyCode(p.currency));
+  const unknownHotelPayments = records.some((p) => activePayment(p) && (!p.movementType || p.movementType === 'payment' || p.movementType === 'refund') && recordedPaymentCollector(r.operations?.sellerHotelId, p) === 'hotel' && !currencyCode(p.currency));
   const invalidHotelEntry = (e: LedgerEntry) => e.reservationId === r.id &&
     (currencyCode(e.currency) !== currency || e.counterpartyId !== r.operations?.sellerHotelId) &&
     !ledger.some((reversal) => reversal.kind === 'reversal' && reversal.reversalOf === e.id);
@@ -222,11 +243,16 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const unknownHotelReceiptsLedger = ledger.some((e) => (e.kind === 'hotel_receipt' || e.kind === 'offset' && e.offsetSide !== 'payable') && invalidHotelEntry(e));
   const hotelPaymentProvisional = !commissionComplete || unknownHotelPaymentsLedger;
   const hotelReceiptReview = !commissionComplete || collectedByHotel > 0 && !cashCommissionComplete || unknownHotelPayments || unknownHotelPaymentsLedger || unknownHotelReceiptsLedger;
+  const moneyComplete = !!currency && !unknownPayments && !unknownEntries;
+  const result = netSale !== null && Number.isSafeInteger(extras) && moneyComplete && !cancelled &&
+    (!providerCostIssue || providerCostIssue === 'missing') && commissionComplete && vendorComplete && r.referredBy?.payoutStatus !== 'cancelled'
+    ? netSale - extras - providerCost - hotelCommission - vendorCommission : null;
   return {
-    gross: cancelled ? 0 : gross, base, netPaid, refunds, hotelCommission, vendorCommission, providerCost, providers, allocatedExpenses,
-    margin: !!currency && !unknownPayments && !unknownEntries && !cancelled && !providerCostIssue && commissionComplete && vendorComplete &&
-      (!r.operations?.sellerHotelId || netPaid >= gross && classified === netPaid) ? gross - hotelCommission - vendorCommission - providerCost - allocatedExpenses : null,
-    providerCostIssue, commissionComplete, vendorComplete, moneyComplete: !!currency && !unknownPayments && !unknownEntries,
+    sale, netSale, extras, result, gross: cancelled ? 0 : gross, base, netPaid, refunds: sale.refunded,
+    hotelCommission, vendorCommission, providerCost, providers, allocatedExpenses,
+    margin: result !== null && !providerCostIssue &&
+      (!r.operations?.sellerHotelId || netPaid >= gross && classified === netPaid) ? result - allocatedExpenses : null,
+    providerCostIssue, commissionComplete, vendorComplete, moneyComplete,
     hotelPayable: Math.max(0, hotelCommission - hotelPaid - hotelCommissionRetained),
     hotelReceivable: Math.max(0, collectedByHotel - hotelCommissionRetained - hotelReceived),
     hotelPaymentExcess: Math.max(0, hotelPaid + hotelCommissionRetained - hotelCommission),

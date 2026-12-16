@@ -27,6 +27,7 @@ function Summary({ detail, amount }: Pick<Props, 'detail' | 'amount'>) {
   const gross = providers.length === 1 ? providers[0].commission : null;
   const grossRate = percent(gross, base);
   const items = [
+    ...(settlement.extras > 0 ? [{ key: 'extras', label: 'Adicionales sin margen', value: settlement.extras }] : []),
     ...(providers.length ? [{ key: 'provider', label: 'Costo del proveedor', value: providerCost }] : []),
     ...(hotel ? [{ key: 'hotel', label: 'Comisión del hotel', value: hotel.commission }] : []),
     ...(referral ? [{ key: 'vendor', label: 'Comisión del vendedor', value: referral.amount }] : []),
@@ -77,7 +78,7 @@ function Summary({ detail, amount }: Pick<Props, 'detail' | 'amount'>) {
       {gross !== null && <p className="settlement-gross">
         Comisión bruta de BAFT: <strong>{amount(gross)}</strong>{grossRate && <> · {grossRate} sobre la base de la excursión ({amount(base)})</>}.
       </p>}
-      {loss && total !== null && <p className="settlement-loss">Los costos y las comisiones superan la venta neta en {display(-result)}.</p>}
+      {loss && total !== null && <p className="settlement-loss">Los costos y las comisiones superan la venta neta{settlement.extras > 0 ? ' sin adicionales' : ''} en {display(-result)}.</p>}
       {review && <p className="finance-detail-review">{review}</p>}
     </section>
   </section>;

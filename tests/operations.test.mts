@@ -396,10 +396,63 @@ test('la ganancia bruta se calcula sobre la base sin extras y no cambia al salda
   assert.equal(settled.commission, waiting.commission);
   const liquidation = buildBaftravelLiquidation(d, 'ARS').reservations[0];
   assert.equal(liquidation.providers[0].commission, settled.commission);
-  assert.equal(liquidation.commission, 32600);
+  assert.equal(liquidation.commission, 7600);
   const search = createPaymentSearch('171,00', 'ARS')!;
   assert.ok(search.provider(settled));
   assert.ok(search.liquidation(liquidation));
+});
+
+test('000203: el traslado se cobra al hotel sin aumentar la ganancia BAFT ni la deuda del proveedor', async () => {
+  const d = data();
+  const reservation = d.reservations[0];
+  Object.assign(reservation, { reservationCode: '000203', people: 15, amountTotal: 330000000,
+    baseSubtotalAmount: 210000000, extrasTotalAmount: 120000000 });
+  reservation.operations!.providers[0].rule = { type: 'percent', value: 20, currency: 'ARS' };
+  d.payments = [p(330000000)];
+  const detail = buildFinanceReservationDetail({ reservation, payments: d.payments, ledger: [] });
+  assert.equal(detail.settlement?.total, 330000000);
+  assert.equal(detail.settlement?.extras, 120000000);
+  assert.equal(detail.settlement?.payable, 168000000);
+  assert.equal(detail.providers[0].commission, 42000000);
+  assert.equal(detail.hotel?.commission, 21000000);
+  assert.equal(detail.hotel?.receivable, 309000000);
+  assert.equal(detail.settlement?.result, 21000000);
+  const { reservations } = buildBaftravelLiquidation(d, 'ARS');
+  assert.equal(summarizeBaftravelLiquidation(reservations).commission, 21000000);
+  const report = buildReport(d, filters());
+  assert.equal(report.summary.sales, 330000000);
+  assert.equal(report.summary.margin, 21000000);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await baftravelLiquidationWorkbook(reservations, { currency: 'ARS', period: 'Todos' }));
+  const sheet = workbook.worksheets[0];
+  assert.deepEqual(['H5', 'I5', 'J5', 'W5'].map(cell => sheet.getCell(cell).value), [3300000, 1680000, 210000, 1200000]);
+});
+
+test('adicionales históricos y nuevos se excluyen una sola vez, aun con ajustes y pagos parciales', () => {
+  const reservation = r();
+  reservation.amountTotal = 125000;
+  reservation.referredBy = { vendorId: 'v1', vendorName: 'Ana', commissionAmount: 3000, commissionCurrency: 'ARS' };
+  const payments = [
+    p(70000),
+    p(25000, 'cash', { movementType: 'extra', includedInTotal: true }),
+    p(9000, 'cash', { movementType: 'extra' }),
+    p(1500, 'cash', { movementType: 'adjustment' }),
+    p(7000, 'cash', { movementType: 'extra', status: 'voided' }),
+    p(2000, 'cash', { movementType: 'extra', correctedBy: 'another' }),
+  ];
+  const detail = () => buildFinanceReservationDetail({ reservation, payments, ledger: [] });
+  const first = detail();
+  assert.equal(first.settlement?.total, 135500);
+  assert.equal(first.settlement?.extras, 34000);
+  assert.equal(first.settlement?.providerCost, 80000);
+  assert.equal(first.settlement?.result, 8500);
+  delete reservation.baseSubtotalAmount;
+  assert.deepEqual(detail().settlement, first.settlement);
+  reservation.selectedExtras = [{ scope: 'per_person', amount: 12500 }];
+  payments.splice(1, 1);
+  assert.deepEqual(detail().settlement, first.settlement);
+  payments.push(p(65500));
+  assert.equal(reservationFinancials(reservation, payments).margin, 8500);
 });
 
 test('marcar un servicio histórico habilita el mismo saldo en proveedores y liquidaciones sin generar pagos', () => {
@@ -1098,6 +1151,7 @@ test('extras are excluded from commissions, discounts and refunds reduce the bas
   const f = reservationFinancials(reservation, [p(100000), p(10000, 'cash', { movementType: 'discount', status: 'recorded' }), p(10000, 'cash', { movementType: 'refund', status: 'refunded' })]);
   assert.equal(f.gross, 80000); assert.equal(f.hotelCommission, 6000); assert.equal(f.netPaid, 90000);
   assert.equal(f.providerCost, 40000);
+  assert.equal(f.margin, 14000);
   assert.equal(signedPayment(p(10000, 'cash', { movementType: 'extra', status: 'recorded' })), 0);
 });
 test('money retained by hotels is a receivable, never BAFT cash', () => {

@@ -1,5 +1,5 @@
 import { resolveAdminMovementDate } from '../admin/dates.ts';
-import { computeVentaFinance, normalizeFinanceMovementType } from '../sales/finance.ts';
+import { normalizeFinanceMovementType } from '../sales/finance.ts';
 import { commissionRuleForMethod, correctedPaymentCollector, recordedPaymentCollector, reservationFinancials, signedPayment } from './calculations.ts';
 import { currencyCode } from './currency.ts';
 import { canCorrectLedgerMovement, canCorrectPassengerMovement, type FinanceDetailPayment, type FinanceDetailReservation } from './finance-detail.ts';
@@ -19,10 +19,10 @@ function hotelOverages(finance: FinanceState) {
 }
 
 function balances(records: FinancialRecords, finance: FinanceState, providerId?: string) {
-  const { reservation, payments, ledger } = records;
+  const { reservation, ledger } = records;
   const provider = providerId && finance.providers.find(({ providerId: id }) => id === providerId);
   return {
-    passenger: finance.moneyComplete ? computeVentaFinance(reservation, payments).balance : null,
+    passenger: finance.moneyComplete ? finance.sale.balance : null,
     hotelPayable: finance.hotelPaymentProvisional ? null : finance.hotelPayable,
     hotelReceivable: finance.hotelReceiptReview ? null : finance.hotelReceivable,
     commission: finance.commissionComplete ? finance.hotelCommission : null,

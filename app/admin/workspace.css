@@ -522,7 +522,8 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
 .admin-provider-payments .provider-group[data-expanded='true'] { background: #eef4ff; }
 .admin-provider-payments .provider-child { background: #f9fbff; box-shadow: inset 3px 0 #c7d6f8; }
 .provider-amounts, .provider-statuses { display: grid; justify-items: start; gap: 4px; }
-.provider-amounts [data-tone='gain'] { color: #08724d; }
+.provider-amounts [data-tone='gain'] { color: #205bc0; }
+.admin-provider-payments [data-label='Venta neta'] strong { font-weight: 700; }
 .provider-status { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 6px; font-size: var(--admin-text-caption); line-height: 1.4; font-weight: 600; color: #49556b; background: #edf0f5; }
 .provider-status svg { flex: none; }
 .provider-status[data-status='ready'] { color: #9b4113; background: #ffecd9; }
@@ -575,7 +576,6 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
 .admin-hotel-account-amounts { display: grid; gap: 3px; min-width: 144px; width: max-content; max-width: 100%; }
 .admin-hotel-account-amounts > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 1px 9px; }
 .admin-hotel-account-amounts dt, .admin-hotel-account-amounts dd { font-size: var(--admin-text-caption); }
-.admin-hotel-account-net dt { color: var(--admin-muted); }
 .admin-hotel-account-amounts > .liquidation-amount { justify-content: flex-start; align-items: center; gap: 4px; }
 .admin-hotel-account-amounts .liquidation-amount dd { font-size: var(--admin-text-body); }
 .admin-hotel-account-amounts dd { display: grid; justify-items: end; font-variant-numeric: tabular-nums; }
@@ -727,6 +727,7 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
 .reservation-settlement > h3 { margin: 6px 0 -3px; }
 .reservation-settlement [data-part='sale'] { --tone: #1f519e; --tint: #edf4ff; }
 .reservation-settlement [data-part='provider'] { --tone: #3573c7; }
+.reservation-settlement [data-part='extras'] { --tone: #64748b; }
 .reservation-settlement [data-part='hotel'] { --tone: #0a8b93; }
 .reservation-settlement [data-part='vendor'] { --tone: #c47a1d; }
 .reservation-settlement [data-part='result'] { --tone: #6641b8; --tint: #f1edff; }
@@ -930,6 +931,7 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
 .admin-content .liquidation-reservation-row .admin-balance-review { font-size: 12px; white-space: normal; color: #955000; }
 .liquidation-reservation-row strong { color: var(--admin-ink); font-weight: 650; }
 .liquidation-reservation-row > td[data-label='Venta neta'] strong { font-weight: 700; }
+.liquidation-reservation-row .admin-liquidation-amount .admin-cell-secondary { white-space: normal; }
 .liquidation-reservation-row .liquidation-amount[data-tone='gain'] { color: #205bc0; }
 .liquidation-amount { display: flex; align-items: center; gap: 4px; font-weight: 650; }
 .liquidation-reservation-row .liquidation-amount { margin-top: 3px; }

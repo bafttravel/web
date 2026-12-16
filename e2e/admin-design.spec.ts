@@ -1120,6 +1120,26 @@ test('payment detail opens from every tab and highlights the movement selected i
   await expect(dialog.locator('.settlement-bar')).toHaveCount(0);
 });
 
+test('liquidation and mobile detail separate extras from BAFT earnings and supplier costs', async ({ page }) => {
+  await page.goto('/e2e/admin-design?screen=finance&legacy=extras');
+  await page.getByRole('button', { name: 'Liquidaciones', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Buscar en la lista' }).fill('DEMO-1006');
+  const row = page.getByRole('table').locator('tbody tr');
+  await expect(row.locator('[data-label="Venta neta"]')).toContainText(/Adicionales sin margen: \$\s*1\.200\.000/);
+  await expect(row.locator('[data-label="Resultado BAFT"]')).toHaveText(/\$\s*210\.000$/);
+  await expect(page.getByRole('article', { name: 'Resultado BAFT' }).locator('strong')).toHaveText(/\$\s*210\.000$/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await row.getByRole('button', { name: 'Ver detalle de la reserva DEMO-1006' }).click();
+  const summary = page.getByRole('region', { name: 'Resumen económico' });
+  await expect(summary.locator('.settlement-totals dd:first-of-type')).toHaveText([
+    /\$\s*3\.300\.000$/, /\$\s*1\.680\.000$/, /\$\s*3\.090\.000$/, /\$\s*210\.000$/,
+  ]);
+  await expect(summary).toContainText('6,36% de la venta neta');
+  await expect(summary.locator('.settlement-shares [data-part="extras"]')).toContainText('36,36%');
+  await expect(summary.locator('.settlement-bar span')).toHaveCount(4);
+  expect(await summary.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
 test('liquidation cards and state filter stay in sync and clear alongside search and hotel', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1080 });
   await page.goto('/e2e/admin-design?screen=finance');
@@ -1633,12 +1653,14 @@ test('payment grouping keeps filtered amounts and opens actions on the correct r
   await expect(rows.locator('[data-label="Monto"]')).not.toContainText('Pagado');
   await expect(rows.locator('[data-label="Estado"]')).toHaveText('Pendiente de pago');
   await expect(gain).toContainText(/\$\s*32\.000$/);
-  await expect(gain).toHaveCSS('color', 'rgb(8, 114, 77)');
+  await expect(gain).toHaveCSS('color', 'rgb(32, 91, 192)');
+  await expect(rows.locator('[data-label="Venta neta"] strong')).toHaveCSS('font-weight', '700');
   await expect(pending).toContainText(/\$\s*105\.000$/);
   await expect(pending).toHaveCSS('color', 'rgb(189, 40, 61)');
   await expect(rows.getByRole('button')).toHaveText(['', '']);
   await filters.getByRole('button', { name: 'Por proveedor' }).click();
   await expect(filters).toContainText('1 proveedor encontrado');
+  await expect(rows.locator('[data-label="Venta neta"] strong')).toHaveCSS('font-weight', '700');
   await expect(rows.locator('[data-label="Venta neta"]')).toHaveText(/\$\s*138\.000$/);
   await expect(gain).toContainText(/\$\s*32\.000$/);
   await filters.getByRole('button', { name: 'Limpiar filtros' }).click();
@@ -1665,11 +1687,13 @@ test('payment grouping keeps filtered amounts and opens actions on the correct r
   await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
   await search.fill('DEMO-1002');
   await expect(filters).toContainText('1 hotel encontrado');
+  await expect(rows.locator('.admin-hotel-account-net')).toHaveAttribute('title', 'Total acumulado de las reservas');
   await byReservation.click();
   await expect(filters).toContainText('1 reserva encontrada');
   await expect(rows).toHaveCount(1);
   await expect(rows).toContainText('DEMO-1002');
-  await expect(rows.locator('.admin-hotel-account-net dt')).toHaveText('Venta neta');
+  await expect(rows.locator('.admin-hotel-account-net')).toHaveAttribute('title', 'Total de la reserva');
+  await expect(rows.locator('.admin-hotel-account-net')).not.toContainText('Venta neta');
   await expect(rows.locator('.admin-hotel-account-net strong')).toHaveText(/\$\s*156\.000$/);
   await expect(page.locator('.admin-hotel-balance-metrics [data-tone="total"] strong')).toHaveText(/\$\s*156\.000$/);
   await expect(rows.locator('[data-side="payable"] dd')).toHaveText(/\$\s*2\.620$/);
@@ -1723,7 +1747,10 @@ test('provider payment table offers one selection and confirms amounts grouped b
   await expect(providerRow(page, 'DEMO-1030').getByRole('checkbox')).toBeDisabled();
   await providerRow(page).getByRole('checkbox').check();
   await providerRow(page, 'DEMO-1002', 'Guías de la Patagonia').getByRole('checkbox').check();
-  await page.getByRole('button', { name: 'Pagar selección (2)' }).click();
+  const paySelected = page.getByRole('button', { name: 'Pagar selección (2)' });
+  await expect(paySelected.locator('svg')).toBeVisible();
+  await expect(page.locator('.admin-provider-selection')).toContainText(/251\.000/);
+  await paySelected.click();
   const dialog = page.getByRole('dialog', { name: 'Registrar pagos seleccionados' });
   await expect(dialog.getByLabel('Total del lote')).toHaveText(/251\.000 ARS$/);
   const groups = dialog.getByRole('list', { name: 'Subtotales por proveedor' });

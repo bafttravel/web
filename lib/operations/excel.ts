@@ -32,10 +32,10 @@ const financeTemplates: Record<FinanceExcelTemplate, { file: string; firstDataRo
     headers: ['Hotel', 'Pasajeros', 'Adultos', 'Menores', 'Fecha de excursión', 'Excursión', 'A pagar por BAFT', 'A cobrar por BAFT', 'Saldo'],
   },
   liquidaciones: {
-    file: 'LiquidacionesBaftravel-07112026150010.xlsx', firstDataRow: 5, moneyColumns: [8, 9, 10, 13, 14, 15, 16, 19, 20, 21],
+    file: 'LiquidacionesBaftravel-07112026150010.xlsx', firstDataRow: 5, moneyColumns: [8, 9, 10, 13, 14, 15, 16, 19, 20, 21, 23],
     headers: ['Fecha de excursión', 'Pasajeros', 'Correo', 'Teléfono', 'Excursión', 'Proveedores', 'Canal', 'Venta neta', 'Costo proveedores', 'Resultado BAFT', 'Reserva',
       'Hotel', 'Comisión hotel', 'Pagado al hotel', 'Por pagar al hotel', 'Por cobrar al hotel',
-      'Vendedor', 'Condición vendedor', 'Comisión vendedor', 'Pagado al vendedor', 'Por pagar al vendedor', 'Estado del vendedor'],
+      'Vendedor', 'Condición vendedor', 'Comisión vendedor', 'Pagado al vendedor', 'Por pagar al vendedor', 'Estado del vendedor', 'Adicionales sin margen'],
   },
 };
 
@@ -139,7 +139,7 @@ export async function financeTemplateWorkbook(
 export function baftravelLiquidationWorkbook(reservations: BaftravelLiquidationData['reservations'], { period, currency }: { period: string; currency: string }) {
   const review = (amount: number | null) => amount === null ? 'Por revisar' : amount;
   const major = (amount: number | null) => amount === null ? 'Por revisar' : amount / 100;
-  const rows = reservations.map(({ date, reservationCode, customerName, people, email, phone, excursion, providers, channel, total, providerCost, commission, commissionReviewReason, hotel, vendor }) => [
+  const rows = reservations.map(({ date, reservationCode, customerName, people, email, phone, excursion, providers, channel, total, extras, providerCost, commission, commissionReviewReason, hotel, vendor }) => [
     date === 'sin-fecha' ? 'A coordinar' : adminDateLabel(date), `${customerName || 'Sin informar'} x ${people}`, email, phone, excursion,
     providers.map(({ name }) => name).join(' · ') || 'Sin proveedor', salesChannelLabel(channel), major(total), major(providerCost),
     commissionReviewReason ?? major(commission), reservationCode,
@@ -149,6 +149,7 @@ export function baftravelLiquidationWorkbook(reservations: BaftravelLiquidationD
     vendor && (vendor.currency === currency ? major(vendor.paid) : 'Consultar moneda en Vendedores'),
     vendor && (vendor.currency === currency ? major(vendor.payable) : 'Consultar moneda en Vendedores'),
     vendor && (vendor.status === 'waiting' ? 'Pendiente de devengar' : liquidationPaymentLabels[vendor.status]),
+    major(extras),
   ]);
   const details = [
     { title: 'Proveedores', rows: reservations.flatMap((row) => row.providers.map((provider) => ({
@@ -276,7 +277,7 @@ function addReportSheets(book: ExcelJS.Workbook, sections: ReportSection[], omit
     for (const row of section.rows) {
       const excelRow = sheet.addRow(Object.fromEntries(Object.entries(row).map(([key, value]) => [key, adminReportDate(key, value)])));
       keys.forEach((key, i) => {
-        if (typeof row[key] === 'number' && /Importe|Margen$|Ganancia bruta BAFT|Cobrado|A cobrar|Pagado|Venta|Costo|Comisión|Ventas|Saldo|Monto|Total|Debe|debe|Gastos|^Retenido$|^Entregado|^Compensado|^Por pagar|^Por cobrar/.test(key)) {
+        if (typeof row[key] === 'number' && /Importe|Margen$|Adicionales|Ganancia bruta BAFT|Cobrado|A cobrar|Pagado|Venta|Costo|Comisión|Ventas|Saldo|Monto|Total|Debe|debe|Gastos|^Retenido$|^Entregado|^Compensado|^Por pagar|^Por cobrar/.test(key)) {
           const value = Number(row[key]) / 100;
           excelRow.getCell(i + 1).value = value;
           excelRow.getCell(i + 1).numFmt = omitWholeCents ? paymentNumberFormat(value) : '#,##0.00;[Red]-#,##0.00';

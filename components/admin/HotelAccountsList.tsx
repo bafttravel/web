@@ -54,14 +54,15 @@ function summarizeReservations(account: HotelAccount) {
   };
 }
 
-function AccountAmounts({ account, money }: Pick<Props, 'money'> & { account: HotelAccount }) {
+function AccountAmounts({ account, money, grouped }: Pick<Props, 'money' | 'grouped'> & { account: HotelAccount }) {
+  const totalLabel = grouped ? 'Total acumulado de las reservas' : 'Total de la reserva';
   const sides = [
     { side: 'receivable', label: 'Por cobrar', icon: ArrowDownLeft, amount: account.receivable, review: account.receivableNeedsReview },
     { side: 'payable', label: 'Por pagar', icon: ArrowUpRight, amount: account.payable, review: account.payableNeedsReview },
   ];
   return <dl className="admin-hotel-account-amounts">
-    <div className="admin-hotel-account-net">
-      <dt>Venta neta</dt>
+    <div className="admin-hotel-account-net" title={totalLabel}>
+      <dt className="sr-only">{totalLabel}</dt>
       <dd>
         {account.netSale !== null && <strong>{money(account.netSale)}</strong>}
         {account.saleIncomplete && <span className="admin-balance-review">{account.netSale === null ? 'Por revisar' : 'Importe parcial'}</span>}
@@ -110,7 +111,7 @@ export default function HotelAccountsList({ accounts, grouped, offsetHotels, mon
             <strong>{summary.excursion}</strong>{summary.reservation && <p className="admin-cell-secondary">{summary.reservation}</p>}
             {reservation?.customer && <p className="admin-cell-secondary">{reservation.customer}</p>}
           </div></td>
-          <td role="cell" data-label="Monto"><AccountAmounts account={account} money={money} /></td>
+          <td role="cell" data-label="Monto"><AccountAmounts account={account} money={money} grouped={grouped} /></td>
           <td role="cell" data-label="Estado"><span className="admin-hotel-account-status" data-status={account.status}>{hotelAccountStatusLabels[account.status]}</span></td>
           <td role="cell"><div className="admin-hotel-account-actions">
             {account.inCatalog && account.receivable > 0 && <HotelActionButton action="hotel_receipt" disabled={busy} onClick={() => settle('hotel_receipt', account.id, reservation)} />}
