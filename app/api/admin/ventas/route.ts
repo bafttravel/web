@@ -12,7 +12,7 @@ import { currentSales } from '@/lib/operations/server';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { reservationBusinessStatus } from '@/lib/reservas/business-status';
 import { reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
-import { argentinaDateKey } from '@/lib/admin/dates';
+import { argentinaDateKey, dateOnly, matchesDepartureRange } from '@/lib/admin/dates';
 import { formatReservationExtras } from '@/lib/reservas/customer-extras';
 
 export const runtime = 'nodejs';
@@ -129,13 +129,19 @@ export async function GET(request: Request) {
   if (selected?.some((status) => !statuses.includes(status))) return NextResponse.json({ error: 'Estado inválido' }, { status: 400 });
   const packageId = params.get('package') || 'all';
   const date = params.get('date') || '';
+  const from = params.get('desde') || '';
+  const to = params.get('hasta') || '';
+  if ((from && !dateOnly(from)) || (to && !dateOnly(to)) || (from && to && from > to)) {
+    return NextResponse.json({ error: 'Rango de fechas de excursión inválido' }, { status: 400 });
+  }
   const channel = params.get('channel') || 'all';
   const extras = z.enum(salesExtrasFilters).safeParse(params.get('extras') || 'all');
   if (!extras.success) return NextResponse.json({ error: 'Filtro de adicionales inválido' }, { status: 400 });
   const extrasFilter = extras.data;
   const extraName = (params.get('extraName') ?? '').trim().slice(0, 120);
   const matches = (row: { packageId?: string; date?: string; channel?: string }) =>
-    (packageId === 'all' || row.packageId === packageId) && (!date || row.date === date) && (channel === 'all' || row.channel === channel);
+    (packageId === 'all' || row.packageId === packageId) && (channel === 'all' || row.channel === channel) &&
+    (!date || row.date === date) && matchesDepartureRange(row.date, from, to);
 
   try {
     if (!adminDb) throw new Error('Firebase Admin no está configurado');

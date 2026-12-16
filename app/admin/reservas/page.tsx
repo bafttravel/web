@@ -149,7 +149,8 @@ export default function ReservasPage() {
   const [searchInput, setSearchInput] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
   const [filterPackageId, setFilterPackageId] = useState<string>('all');
-  const [filterDate, setFilterDate] = useState('');
+  const [departureFrom, setDepartureFrom] = useState('');
+  const [departureTo, setDepartureTo] = useState('');
   const [extrasFilter, setExtrasFilter] = useState('all');
   const [extraName, setExtraName] = useState('');
   const [extraTerm, setExtraTerm] = useState('');
@@ -185,7 +186,7 @@ export default function ReservasPage() {
 
   const defaultFilters = salesReservationCodeQuery(searchTerm) ? allStatuses : defaultStatuses;
   const effectiveStatusFilters = statusFilters ?? defaultFilters;
-  const params = new URLSearchParams({ q: searchTerm, package: filterPackageId, date: filterDate, channel: paymentMethodFilter,
+  const params = new URLSearchParams({ q: searchTerm, package: filterPackageId, desde: departureFrom, hasta: departureTo, channel: paymentMethodFilter,
     extras: extrasFilter, extraName: extraTerm, limit: String(itemsPerPage) });
   if (statusFilters) params.set('statuses', statusFilters.join(','));
   const query = params.toString();
@@ -658,58 +659,81 @@ export default function ReservasPage() {
             </div>
           </section>
 
-          <section className="rounded-2xl bg-white shadow-sm ring-1 ring-black/5 p-4 space-y-3">
+          <section aria-label="Filtros de ventas" className="admin-sales-filters rounded-2xl bg-white shadow-sm ring-1 ring-black/5 p-4 space-y-3">
             <nav className="flex flex-wrap gap-2" aria-label="Vistas de reservas">
               <Button type="button" variant="outline" aria-pressed={statusFilters === null || statusFilters === defaultStatuses}
                 onClick={() => setStatusFilters(defaultStatuses)}>Activas</Button>
               <Button type="button" variant="outline" aria-pressed={statusFilters?.length === 1 && statusFilters[0] === 'cancelled'}
                 onClick={() => setStatusFilters(['cancelled'])}>Canceladas</Button>
               <Button asChild variant="outline"><Link href="/admin/auditoria?view=archives">Eliminadas</Link></Button>
+              {(departureFrom || departureTo) && (
+                <Button type="button" variant="ghost" className="ml-auto" onClick={() => {
+                  setDepartureFrom('');
+                  setDepartureTo('');
+                }}>
+                  <X aria-hidden="true" /> Limpiar fechas
+                </Button>
+              )}
             </nav>
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="admin-sales-search relative w-full sm:w-72">
-                <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
-                <Input
-                  type="search"
-                  aria-label="Buscar ventas por código, nombre, email, paquete o ID"
-                  placeholder="Código, nombre o email…"
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
-                  className="[&::-webkit-search-cancel-button]:hidden"
-                />
-                {searchInput && (
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="Limpiar búsqueda"
-                    className="absolute right-2 top-1/2 -translate-y-1/2"
-                    onClick={() => {
-                      setSearchInput('');
-                      setSearchTerm('');
-                    }}
-                  >
-                    <X className="h-4 w-4" />
-                  </Button>
-                )}
+            <div className="admin-sales-fields">
+              <div>
+                <label htmlFor="sales-search">Buscar venta</label>
+                <div className="admin-sales-search relative">
+                  <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+                  <Input
+                    id="sales-search"
+                    type="search"
+                    aria-label="Buscar ventas por código, nombre, email, paquete o ID"
+                    placeholder="Código, nombre o email…"
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    className="[&::-webkit-search-cancel-button]:hidden"
+                  />
+                  {searchInput && (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label="Limpiar búsqueda"
+                      className="absolute right-2 top-1/2 -translate-y-1/2"
+                      onClick={() => {
+                        setSearchInput('');
+                        setSearchTerm('');
+                      }}
+                    >
+                      <X className="h-4 w-4" />
+                    </Button>
+                  )}
+                </div>
               </div>
 
-              <AdminCatalogSelect label="Filtrar por excursión" className="w-full sm:w-56" value={filterPackageId} onValueChange={setFilterPackageId}
-                options={[{ value: 'all', label: 'Todas las excursiones' }, ...paquetes.map((p) => ({ value: p.id, label: p.titulo, detail: p.destino, keywords: p.slug }))]} />
+              <div>
+                <label htmlFor="sales-excursion">Excursión</label>
+                <AdminCatalogSelect id="sales-excursion" label="Filtrar por excursión" value={filterPackageId} onValueChange={setFilterPackageId}
+                  options={[{ value: 'all', label: 'Todas las excursiones' }, ...paquetes.map((p) => ({ value: p.id, label: p.titulo, detail: p.destino, keywords: p.slug }))]} />
+              </div>
 
-              <AdminDatePicker
-                aria-label="Filtrar por fecha de excursión"
-                value={filterDate}
-                onValueChange={setFilterDate}
-                className="w-full sm:w-40 bg-white shadow-none ring-1 ring-black/5 rounded-xl"
-              />
-              <label className="text-sm">Adicionales<select className="ml-2" value={extrasFilter} onChange={(event) => {
-                setExtrasFilter(event.target.value);
-                if (event.target.value === 'without') { setExtraName(''); setExtraTerm(''); }
-              }}>
-                <option value="all">Todos</option><option value="with">Con adicionales</option><option value="without">Sin adicionales</option>
-              </select></label>
-              {extrasFilter !== 'without' && <Input type="search" aria-label="Buscar por nombre de adicional" placeholder="Nombre del adicional…"
-                className="w-full sm:w-52" value={extraName} maxLength={120} onChange={(event) => setExtraName(event.target.value)} />}
+              <div>
+                <label htmlFor="sales-from">Excursión desde</label>
+                <AdminDatePicker id="sales-from" aria-label="Fecha de excursión desde" value={departureFrom}
+                  max={departureTo || undefined} onValueChange={setDepartureFrom} />
+              </div>
+              <div>
+                <label htmlFor="sales-to">Excursión hasta</label>
+                <AdminDatePicker id="sales-to" aria-label="Fecha de excursión hasta" value={departureTo}
+                  min={departureFrom || undefined} onValueChange={setDepartureTo} />
+              </div>
+              <label>Adicionales
+                <select value={extrasFilter} onChange={(event) => {
+                  setExtrasFilter(event.target.value);
+                  if (event.target.value === 'without') { setExtraName(''); setExtraTerm(''); }
+                }}>
+                  <option value="all">Todos</option><option value="with">Con adicionales</option><option value="without">Sin adicionales</option>
+                </select>
+              </label>
+              {extrasFilter !== 'without' && <label>Nombre del adicional
+                <Input type="search" aria-label="Buscar por nombre de adicional" placeholder="Buscar adicional…"
+                  value={extraName} maxLength={120} onChange={(event) => setExtraName(event.target.value)} />
+              </label>}
             </div>
 
             <div className="admin-reservation-filters flex flex-wrap gap-2">

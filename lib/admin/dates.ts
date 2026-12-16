@@ -14,6 +14,11 @@ export function dateOnly(value: unknown): Date | undefined {
   return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date : undefined;
 }
 
+export function matchesDepartureRange(date: string | undefined, from?: string, to?: string) {
+  if (!from && !to) return true;
+  return !!date && !!dateOnly(date) && (!from || date >= from) && (!to || date <= to);
+}
+
 export function dateOnlyKey(date?: Date): string {
   if (!date || !Number.isFinite(date.getTime())) return '';
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;

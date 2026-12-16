@@ -364,6 +364,18 @@ body[data-admin-ui='true'] .admin-hotel-commission-dialog { width: min(620px, ca
 .admin-search-input { position: relative; width: min(100%, 430px); color: var(--admin-muted); }
 .admin-search-input > svg { position: absolute; top: 12px; left: 12px; }
 .admin-content .admin-search-input input { padding-left: 38px; }
+.admin-sales-filters { container: sales-filters / inline-size; }
+.admin-sales-fields { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.admin-sales-fields > * { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+@container sales-filters (min-width: 350px) {
+  .admin-sales-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container sales-filters (min-width: 760px) {
+  .admin-sales-fields { grid-template-columns: 1.4fr 1.4fr 1fr 1fr; }
+}
+@container sales-filters (min-width: 1140px) {
+  .admin-sales-fields { grid-template-columns: 1.4fr 1.4fr 1fr 1fr 1.1fr 1.2fr; }
+}
 .admin-content .admin-sales-search input { padding-inline-start: 40px; }
 .admin-content .admin-sales-search input:not(:placeholder-shown) { padding-inline-end: 40px; }
 .admin-directory-toolbar > span { margin-left: auto; color: var(--admin-caption); font-size: var(--admin-text-caption); }

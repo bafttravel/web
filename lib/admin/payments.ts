@@ -1,6 +1,6 @@
 import type { LedgerEntry } from '../operations/types';
 import { fractionDigitsForCents } from '../utils/currency.ts';
-import { dateOnly } from './dates.ts';
+export { matchesDepartureRange } from './dates.ts';
 
 export const paymentSections = [
   { id: 'proveedores', tabLabel: 'Proveedores', label: 'Pagos a proveedores', description: 'En verde, la ganancia bruta de BAFT. En rojo, el saldo pendiente con el proveedor.', kind: 'provider_payment' },
@@ -22,11 +22,6 @@ export const paymentEntryLabels: Record<PaymentEntryKind, string> = {
   offset: 'Compensación con hotel',
   reversal: 'Anulación de movimiento',
 };
-
-export function matchesDepartureRange(date: string, from?: string, to?: string) {
-  if (!from && !to) return true;
-  return !!dateOnly(date) && (!from || date >= from) && (!to || date <= to);
-}
 
 export function paymentMoneyFormatter(currency: string) {
   const options = { style: 'currency', currency } as const;
