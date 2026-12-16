@@ -81,7 +81,10 @@ export async function loadReservationCatalog(db: Firestore, packageId: string): 
   const operations = config.data() as PackageOperations | undefined;
   const rules = operations?.providers ?? [];
   const parties = await readCounterparties(db, rules.map((row) => row.providerId));
-  const providers = activeProviderRules(rules, parties).map(({ providerId, rule }) => ({ id: providerId, name: parties.get(providerId)!.name, rule }))
+  const providers = activeProviderRules(rules, parties).map(({ providerId, rule }) => ({
+    id: providerId, name: parties.get(providerId)!.name, rule,
+    ...(rule?.value === 0 && !operations?.costsComplete ? { zeroCommissionUnconfirmed: true } : {}),
+  }))
     .sort((a, b) => a.name.localeCompare(b.name, 'es'));
   return { providers, sellerHotelIds: operations?.sellerHotelIds ?? null };
 }
@@ -128,7 +131,7 @@ export async function snapshotOperations(
       const party = parties.get(p.providerId);
       if (!party || party.kind !== 'provider') throw new Error('Revisá el proveedor configurado para esta excursión.');
       if (!party.active && !allowInactive.includes(p.providerId)) throw new Error(`${party.name} está inactivo`);
-      return { ...p, name: party.name };
+      return { ...p, name: party.name, rateBasis: 'baft_commission' as const, rateSource: 'catalog' as const };
     }),
     costsComplete: preserveProviders?.costsComplete ?? (Boolean(providerRules.length) && (packageOps?.costsComplete ?? false)),
   };

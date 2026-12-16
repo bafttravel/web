@@ -5,6 +5,9 @@ import { paymentPartsTotal } from './payment-allocation.ts';
 
 export const providerCostIssueLabels = {
   missing: 'Sin costo de proveedor cargado',
+  multiple: 'Seleccioná un único proveedor en la venta',
+  unconfirmed: 'Comisión cero de BAFT sin confirmar',
+  excessive: 'La comisión de BAFT supera la base de la excursión',
   invalid: 'Costo de proveedor inválido o en otra moneda',
 } as const;
 
@@ -42,6 +45,28 @@ export function ruleAmount(rule: CommissionRule | null | undefined, base: number
   if (rule.type !== 'percent' && currencyCode(rule.currency) !== code) return null;
   const amount = Math.round(rule.type === 'percent' ? base * rule.value / 100 : rule.value * 100 * (rule.type === 'per_person' ? people : 1));
   return Number.isSafeInteger(amount) && amount >= 0 ? amount : null;
+}
+
+/** Round BAFT's share once, then give the provider the remaining minor units. */
+export function providerSplit(rule: CommissionRule | null | undefined, base: number, people: number, currency: string) {
+  const commission = ruleAmount(rule, base, people, currency);
+  if (commission === null || !Number.isSafeInteger(base) || base < 0 ||
+    (rule?.type === 'per_person' && (!Number.isSafeInteger(people) || people < 1))) {
+    return { amount: null, commission: null, issue: 'invalid' } as const;
+  }
+  if (commission > base) return { amount: null, commission: null, issue: 'excessive' } as const;
+  return { amount: base - commission, commission, issue: null } as const;
+}
+
+export function assignedProviderSplit(operations: ReservationOperations | undefined, base: number, people: number, currency: string) {
+  const assigned = operations?.providers ?? [];
+  if (!assigned.length) return { amount: null, commission: null, issue: 'missing' } as const;
+  if (assigned.length > 1) return { amount: null, commission: null, issue: 'multiple' } as const;
+  const [provider] = assigned;
+  if (provider.rule?.value === 0 && !(provider.zeroCostConfirmed ?? operations?.costsComplete)) {
+    return { amount: null, commission: null, issue: 'unconfirmed' } as const;
+  }
+  return providerSplit(provider.rule, base, people, currency);
 }
 export function isCashPayment(p: PaymentRecord): boolean {
   if (p.correctedBy) return false;
@@ -169,11 +194,9 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
     cardCommission = 0;
     commissionBreakdown = commissionBreakdown.map((part) => ({ ...part, amount: 0 }));
   }
-  const providers = (r.operations?.providers ?? []).map((p) => ({ ...p, amount: ruleAmount(p.rule, base, r.people, currency) }));
-  const providerCostIssue: keyof typeof providerCostIssueLabels | null = !providers.length
-    ? 'missing'
-    : providers.some((provider) => provider.amount === null) ? 'invalid' : null;
-  const providerCost = cancelled && !serviceExecuted ? 0 : providers.reduce((s, p) => s + (p.amount ?? 0), 0);
+  const { amount, commission, issue: providerCostIssue } = assignedProviderSplit(r.operations, base, r.people, currency);
+  const providers = (r.operations?.providers ?? []).map((p) => ({ ...p, amount, commission }));
+  const providerCost = cancelled && !serviceExecuted ? 0 : amount ?? 0;
   const vendorComplete = !r.referredBy || (!!currency && currencyCode(r.referredBy.commissionCurrency) === currency && Number.isSafeInteger(r.referredBy.commissionAmount) && r.referredBy.commissionAmount >= 0);
   const vendorCommission = cancelled ? 0 : vendorComplete ? (r.referredBy?.commissionAmount ?? 0) : 0;
   const collectedByHotel = Math.max(0, matched.filter((p) => recordedPaymentCollector(r.operations?.sellerHotelId, p) === 'hotel').reduce((s, p) => s + signedPayment(p), 0));

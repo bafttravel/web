@@ -102,6 +102,7 @@ export function buildFinanceReservationDetail({
     const cost = cancelledWithoutService ? 0 : provider.amount;
     return {
       id: provider.providerId, name: provider.name || 'Proveedor sin nombre', cost,
+      commission: cancelledWithoutService ? 0 : provider.commission,
       rateOrigin: rateOrigins?.providers.get(provider.providerId),
       paid,
       payable: cost === null || paid === null || !finance.moneyComplete ? null : Math.max(0, cost - paid),

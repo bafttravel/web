@@ -200,7 +200,8 @@ function FinanceDetailBody({ detail, movementId, fromHotelAccount, passengerOpen
       {providers.length ? <ul className="space-y-2">{providers.map((provider) => <li key={provider.id} className="space-y-2 rounded-xl border border-slate-200 p-3">
         <h4 className="font-semibold text-slate-900 [overflow-wrap:anywhere]">{provider.name}</h4>
         <DetailFields fields={[
-          ['Costo', amount(provider.cost)], ['Pagado', amount(provider.paid)], ['Saldo por pagar', amount(provider.payable)],
+          ['Comisión de BAFT', amount(provider.commission)], ['Costo del proveedor', amount(provider.cost)],
+          ['Pagado', amount(provider.paid)], ['Saldo por pagar', amount(provider.payable)],
           ...(provider.rateOrigin ? [['Origen de la tarifa', provider.rateOrigin] as [string, string]] : []),
           ...(provider.paymentExcess ? [['Pago excedente por revisar', amount(provider.paymentExcess)] as [string, string]] : []),
         ]} />

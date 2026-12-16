@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 import type { BusinessReservation } from '@/lib/operations/calculations';
-import { planHistoricalRates } from '@/lib/operations/commercial-rates';
+import { historicalRateScopes, planHistoricalRates, type HistoricalRateScope } from '@/lib/operations/commercial-rates';
 import { readCommercialCatalogs } from '@/lib/operations/server';
 import type { LedgerEntry, PaymentRecord } from '@/lib/operations/types';
 import { guardAdmin } from '@/lib/vendor-admin';
@@ -13,7 +13,9 @@ export const runtime = 'nodejs';
 export const maxDuration = 60;
 const PAGE_SIZE = 25;
 const documentId = z.string().min(1).max(1500).refine((id) => !id.includes('/') && id !== '.' && id !== '..');
+const scopeSchema = z.enum(historicalRateScopes).default('all');
 const applySchema = z.object({
+  scope: scopeSchema,
   ids: z.array(documentId).min(1).max(PAGE_SIZE).refine((ids) => new Set(ids).size === ids.length),
   revision: z.string().regex(/^[a-f0-9]{64}$/),
   replaceCustom: z.boolean(),
@@ -28,7 +30,7 @@ function digest(value: unknown) {
   })).digest('hex');
 }
 
-async function readPlans(db: Firestore, tx: Transaction, documents: DocumentSnapshot[], replaceCustom: boolean) {
+async function readPlans(db: Firestore, tx: Transaction, documents: DocumentSnapshot[], replaceCustom: boolean, scope: HistoricalRateScope) {
   const ledger = db.collection('operationsLedger');
   const inputs = await Promise.all(documents.map(async (doc) => {
     const reservation = { ...doc.data(), id: doc.id } as BusinessReservation;
@@ -44,12 +46,12 @@ async function readPlans(db: Firestore, tx: Transaction, documents: DocumentSnap
   const catalogFor = await readCommercialCatalogs(db, tx, inputs.map(({ reservation }) => reservation),
     inputs.flatMap(({ ledger }) => ledger.filter((entry) => entry.kind === 'provider_payment').map((entry) => entry.counterpartyId)));
   return inputs.map(({ doc, reservation, payments, ledger }) => ({
-    doc, reservation, ...planHistoricalRates(reservation, payments, ledger, catalogFor(reservation), replaceCustom),
+    doc, reservation, ...planHistoricalRates(reservation, payments, ledger, catalogFor(reservation), replaceCustom, scope),
   }));
 }
 
-function revisionOf(plans: Awaited<ReturnType<typeof readPlans>>, replaceCustom: boolean) {
-  return digest([replaceCustom, plans.map(({ doc, operations, rows }) =>
+function revisionOf(plans: Awaited<ReturnType<typeof readPlans>>, replaceCustom: boolean, scope: HistoricalRateScope) {
+  return digest([scope, replaceCustom, plans.map(({ doc, operations, rows }) =>
     [doc.id, doc.updateTime?.seconds, doc.updateTime?.nanoseconds, operations, rows])]);
 }
 
@@ -58,6 +60,8 @@ export async function GET(request: Request) {
   if (guard instanceof NextResponse) return guard;
   const params = new URL(request.url).searchParams;
   const cursor = params.get('cursor');
+  const scope = scopeSchema.safeParse(params.get('scope') ?? undefined);
+  if (!scope.success) return NextResponse.json({ error: 'Alcance inválido.' }, { status: 400 });
   const replaceCustom = params.get('replaceCustom') === 'true';
   if (cursor !== null && !documentId.safeParse(cursor).success) return NextResponse.json({ error: 'Paginación inválida.' }, { status: 400 });
   const { db } = guard;
@@ -65,11 +69,11 @@ export async function GET(request: Request) {
     const data = await db.runTransaction(async (tx) => {
       const ordered = db.collection('reservas').orderBy(FieldPath.documentId());
       const page = await tx.get((cursor ? ordered.startAfter(cursor) : ordered).limit(PAGE_SIZE));
-      const plans = await readPlans(db, tx, page.docs, replaceCustom);
+      const plans = await readPlans(db, tx, page.docs, replaceCustom, scope.data);
       const changes = plans.filter((plan) => plan.operations);
       return {
         rows: plans.flatMap((plan) => plan.rows),
-        batch: changes.length ? { ids: changes.map(({ doc }) => doc.id), revision: revisionOf(changes, replaceCustom) } : null,
+        batch: changes.length ? { ids: changes.map(({ doc }) => doc.id), revision: revisionOf(changes, replaceCustom, scope.data) } : null,
         cursor: page.size === PAGE_SIZE ? page.docs.at(-1)!.id : null,
         scanned: page.size,
       };
@@ -88,7 +92,7 @@ export async function POST(request: Request) {
   if (!parsed.success) return NextResponse.json({ error: 'Revisá el lote y el motivo de la corrección.' }, { status: 400, headers });
   const { db } = guard;
   const actor = auditActor(request, guard.user);
-  const { ids, revision, replaceCustom, reason } = parsed.data;
+  const { ids, revision, replaceCustom, reason, scope } = parsed.data;
   const receipt = db.collection('financeCorrections').doc(`commercial_${digest([actor.uid, revision, reason])}`);
   try {
     const result = await db.runTransaction(async (tx) => {
@@ -96,8 +100,8 @@ export async function POST(request: Request) {
       if (previous.exists) return { applied: Number(previous.get('applied')) };
       const documents = await tx.getAll(...ids.map((id) => db.collection('reservas').doc(id)));
       if (documents.some((doc) => !doc.exists)) return null;
-      const plans = await readPlans(db, tx, documents, replaceCustom);
-      if (plans.some((plan) => !plan.operations) || revisionOf(plans, replaceCustom) !== revision) return null;
+      const plans = await readPlans(db, tx, documents, replaceCustom, scope);
+      if (plans.some((plan) => !plan.operations) || revisionOf(plans, replaceCustom, scope) !== revision) return null;
       for (const { doc, reservation, operations, rows } of plans) {
         tx.update(doc.ref, { operations, financeVersion: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() });
         appendAuditEvent(db, tx, actor, {

@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { paymentMoneyFormatter } from '@/lib/admin/payments';
 import { adminDateLabel } from '@/lib/admin/dates';
 import { operationsFetch } from '@/lib/operations/client';
-import type { HistoricalRateBatch, HistoricalRatePreview, HistoricalRateRow } from '@/lib/operations/commercial-rates';
+import type { HistoricalRateBatch, HistoricalRatePreview, HistoricalRateRow, HistoricalRateScope } from '@/lib/operations/commercial-rates';
 
 const path = '/api/admin/finanzas/recalculo';
 const pageSize = 15;
@@ -20,8 +20,9 @@ function HistoricalRateResult({ row }: { row: HistoricalRateRow }) {
     {row.review ? <p className="mt-2 text-sm">{row.review}{' '}
       <a className="font-medium underline" href={`/admin/ventas/${encodeURIComponent(row.reservationId)}`} target="_blank" rel="noopener">Abrir venta</a>
     </p> : row.after && <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-4">
-      <div><dt>Importe guardado</dt><dd>{amount(row.before?.amount)}</dd></div>
-      <div><dt>Importe corregido</dt><dd className="font-semibold">{amount(row.after.amount)}</dd></div>
+      <div><dt>{row.baftCommission == null ? 'Importe guardado' : 'Costo anterior'}</dt><dd>{amount(row.before?.amount)}</dd></div>
+      <div><dt>{row.baftCommission == null ? 'Importe corregido' : 'Nuevo costo del proveedor'}</dt><dd className="font-semibold">{amount(row.after.amount)}</dd></div>
+      {row.baftCommission != null && <div><dt>Comisión de BAFT</dt><dd>{money(row.baftCommission)}</dd></div>}
       <div><dt>Pagado</dt><dd>{amount(row.after.paid)}</dd></div>
       <div><dt>Saldo por pagar</dt><dd>{amount(row.after.payable)}</dd></div>
       {row.after.received !== undefined && <div><dt>Entregado a BAFT</dt><dd>{amount(row.after.received)}</dd></div>}
@@ -33,6 +34,7 @@ function HistoricalRateResult({ row }: { row: HistoricalRateRow }) {
 }
 
 export default function HistoricalRatesDialog({ onClose, onApplied }: { onClose: () => void; onApplied: () => void }) {
+  const [scope, setScope] = useState<HistoricalRateScope>('providers');
   const [replaceCustom, setReplaceCustom] = useState(false);
   const [reason, setReason] = useState('');
   const [stage, setStage] = useState<'preview' | 'apply' | null>(null);
@@ -48,15 +50,18 @@ export default function HistoricalRatesDialog({ onClose, onApplied }: { onClose:
   const reviewCount = rows?.filter((row) => row.review).length ?? 0;
   const shown = (rows ?? []).filter((row) => filter === 'all' || (filter === 'review') === Boolean(row.review));
   const done = batches.length > 0 && batchIndex === batches.length;
+  const resetPreview = () => {
+    setRows(null); setBatches([]); setBatchIndex(0); setApplied(0); setError('');
+  };
 
   const preview = async () => {
-    setStage('preview'); setError(''); setScanned(0); setRows(null); setBatches([]); setBatchIndex(0); setApplied(0); setPage(0);
+    setStage('preview'); resetPreview(); setScanned(0); setPage(0);
     try {
       const resultRows: HistoricalRateRow[] = [];
       const resultBatches: HistoricalRateBatch[] = [];
       let cursor: string | null = null;
       do {
-        const query = new URLSearchParams({ replaceCustom: String(replaceCustom) });
+        const query = new URLSearchParams({ scope, replaceCustom: String(replaceCustom) });
         if (cursor) query.set('cursor', cursor);
         const result = await operationsFetch<HistoricalRatePreview>(`${path}?${query}`);
         resultRows.push(...result.rows);
@@ -79,7 +84,7 @@ export default function HistoricalRatesDialog({ onClose, onApplied }: { onClose:
     try {
       for (; index < batches.length; index++) {
         const result = await operationsFetch<{ applied: number }>(path, {
-          method: 'POST', body: JSON.stringify({ ...batches[index], replaceCustom, reason: reason.trim() }),
+          method: 'POST', body: JSON.stringify({ ...batches[index], scope, replaceCustom, reason: reason.trim() }),
         });
         setApplied((current) => current + result.applied);
         setBatchIndex(index + 1);
@@ -98,13 +103,23 @@ export default function HistoricalRatesDialog({ onClose, onApplied }: { onClose:
         <DialogTitle className="pr-6">Recalcular comisiones y costos históricos</DialogTitle>
         <DialogDescription>Compará las tarifas guardadas con las vigentes en todas las reservas, incluidas las ya liquidadas. La corrección conserva los pagos, entregas y compensaciones registrados.</DialogDescription>
       </DialogHeader>
-      <label className="flex items-start gap-2 text-sm">
+      <label className="text-sm">Recalcular{' '}
+        <select className="rounded border px-2 py-1" disabled={!!stage} value={scope} onChange={(event) => {
+          setScope(event.target.value as HistoricalRateScope); setReplaceCustom(false); resetPreview();
+        }}>
+          <option value="providers">Solo proveedores</option>
+          <option value="hotels">Solo hoteles</option>
+          <option value="all">Proveedores y hoteles</option>
+        </select>
+      </label>
+      {scope !== 'hotels' && <p className="text-sm">Se aplicará la comisión vigente de cada excursión, incluso en reservas con tarifa manual. BAFT retiene esa comisión y el resto de la base corresponde al proveedor.</p>}
+      {scope !== 'providers' && <label className="flex items-start gap-2 text-sm">
         <input type="checkbox" className="mt-1" checked={replaceCustom} disabled={!!stage}
           onChange={(event) => {
-            setReplaceCustom(event.target.checked); setRows(null); setBatches([]); setBatchIndex(0); setApplied(0); setError('');
+            setReplaceCustom(event.target.checked); resetPreview();
           }} />
-        Reemplazar también las condiciones particulares guardadas en cada reserva por las de catálogo.
-      </label>
+        Reemplazar también las condiciones particulares de hoteles por las de catálogo.
+      </label>}
       <div className="flex flex-wrap items-center gap-3">
         <Button type="button" variant="outline" disabled={!!stage} onClick={() => void preview()}>Generar vista previa</Button>
         {stage === 'preview' && <p role="status" className="text-sm">Reservas revisadas: {scanned}…</p>}

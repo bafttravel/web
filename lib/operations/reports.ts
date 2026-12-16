@@ -113,6 +113,7 @@ export function buildReport(data: ReportData, filters: ReportFilters) {
       Pasajeros: r.people,
       Venta: f.gross,
       Cobrado: f.netPaid,
+      'Comisión de BAFT sobre la excursión': r.status === 'cancelled' ? 0 : f.providers[0]?.commission ?? null,
       'Costo proveedores': f.providerCostIssue ? providerCostIssueLabels[f.providerCostIssue] : f.providerCost,
       'Gastos asignados': f.allocatedExpenses,
       'Comisión efectivo hotel': f.hotelCashCommission,

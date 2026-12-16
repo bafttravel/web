@@ -153,7 +153,7 @@ export function baftravelLiquidationWorkbook(reservations: BaftravelLiquidationD
   const details = [
     { title: 'Proveedores', rows: reservations.flatMap((row) => row.providers.map((provider) => ({
       Reserva: row.reservationCode, Excursión: row.excursion, Proveedor: provider.name, Moneda: currency,
-      Tarifa: providerRuleLabel(provider.rule), Costo: review(provider.amount),
+      'Regla de comisión BAFT': providerRuleLabel(provider.rule), 'Comisión de BAFT': review(provider.commission), Costo: review(provider.amount),
       Pagado: review(provider.paid), 'Por pagar': review(provider.payable),
       Estado: provider.status === 'waiting' ? 'Servicio sin realizar' : liquidationPaymentLabels[provider.status],
       'Fecha de último pago': provider.paymentDate ?? '',

@@ -34,7 +34,7 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
     <header className="admin-excursion-operations-heading">
       <div>
         <h2>Operación y costos</h2>
-        <p>Definí las comisiones, los costos acordados y la hora de servicio.</p>
+        <p>Definí las comisiones de hoteles y de BAFT y la hora de servicio.</p>
       </div>
       <span>Ventas usa la lista vigente de hoteles incluidos</span>
     </header>
@@ -57,19 +57,19 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
         </div> : <p role="status" className="admin-operation-description">Cargando el directorio…</p>}
       </section>}
 
-    <section className="admin-operation-module" aria-label="Proveedores y costos acordados">
+    <section className="admin-operation-module" aria-label="Proveedores y comisión de BAFT">
       <header className="admin-operation-module-heading">
         <span className="admin-operation-icon"><Truck aria-hidden="true" size={20} /></span>
         <div>
-          <h3 className="admin-section-title">Proveedores y costos acordados</h3>
-          <p className="admin-operation-description">Registrá los costos de esta excursión con cada proveedor.</p>
+          <h3 className="admin-section-title">Proveedores y comisión de BAFT</h3>
+          <p className="admin-operation-description">Ingresá lo que retiene BAFT. El proveedor recibe el resto de la base de la excursión, sin adicionales. Elegí un solo proveedor por reserva.</p>
         </div>
       </header>
-      {!value.providers.length && <p className="admin-operation-module-empty">Todavía no hay costos de proveedor cargados.</p>}
+      {!value.providers.length && <p className="admin-operation-module-empty">Todavía no hay proveedores configurados.</p>}
       {value.providers.map((row, index) => readOnly ? <div key={row.providerId} className="pk-facts">
         <div className="pk-fact pk-wide"><small>Proveedor</small>{parties?.find(p=>p.id===row.providerId)?.name ?? row.providerId}</div>
-        <div className="pk-fact"><small>Tipo de costo</small>{row.rule.type === 'percent'?'Porcentaje':row.rule.type==='per_person'?'Por persona':'Por reserva'}</div>
-        <div className="pk-fact"><small>Valor</small>{row.rule.value.toLocaleString('es-AR')}{row.rule.type==='percent'?'%':''} {row.rule.currency}</div>
+        <div className="pk-fact"><small>Tipo de comisión</small>{row.rule.type === 'percent'?'Porcentaje':row.rule.type==='per_person'?'Por persona':'Por reserva'}</div>
+        <div className="pk-fact"><small>Comisión de BAFT</small>{row.rule.value.toLocaleString('es-AR')}{row.rule.type==='percent'?'%':` ${row.rule.currency}`}</div>
       </div> : <div key={row.providerId || index} className="admin-operation-provider">
         <div className="admin-operation-provider-heading">
           <AdminCatalogSelect label="Proveedor" className="flex-1" value={row.providerId}
@@ -78,12 +78,12 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
               .map((p) => ({ value: p.id, label: p.active ? p.name : `${p.name} (inactivo)`, detail: p.taxId }))} />
           <Button type="button" variant="outline" onClick={() => updateProviders(value.providers.filter((_, i) => i !== index))}>Quitar</Button>
         </div>
-        <CommissionRuleEditor label="Costo del servicio" value={row.rule}
+        <CommissionRuleEditor label="Comisión de BAFT" value={row.rule} hidePercentageCurrency
           onChange={(rule) => updateProviders(value.providers.map((r, i) => i === index ? { ...r, rule } : r))} />
       </div>)}
       {!readOnly && value.providers.some(({ rule }) => rule.value === 0) && <label className="flex items-center gap-2">
         <input type="checkbox" checked={value.costsComplete} onChange={(event) => onChange({ ...value, costsComplete: event.target.checked })} />
-        Confirmo que los costos en cero están acordados con los proveedores
+        Confirmo que con comisión cero BAFT no retiene nada y el proveedor recibe el 100% de la base
       </label>}
       {!readOnly && <div>
         <Button type="button" variant="outline" onClick={() => updateProviders([...value.providers, { providerId: '', rule: { ...EMPTY_RULE, type: 'per_person' } }])}>

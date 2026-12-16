@@ -346,12 +346,12 @@ test('la cuenta superadministradora entra a Administración después de verifica
     });
     await page.route('**/api/admin/finanzas/recalculo*', (route) => {
       if (route.request().method() === 'POST') {
-        expect(route.request().postDataJSON()).toEqual({ ...batch, replaceCustom: false, reason: 'Corrección de tarifas' });
+        expect(route.request().postDataJSON()).toEqual({ ...batch, scope: 'providers', replaceCustom: false, reason: 'Corrección de tarifas' });
         applied = true;
         return route.fulfill({ json: { applied: 1 } });
       }
       return route.fulfill({ json: { batch, cursor: null, scanned: 2, rows: [
-        { id: 'r1:hotel', reservationId: 'r1', code: 'BAFT-01', excursion: 'Glaciares', party: 'Hotel Sur', date: '2026-11-05', currency: 'ARS',
+        { id: 'r1:provider', reservationId: 'r1', code: 'BAFT-01', excursion: 'Glaciares', party: 'Proveedor Sur', date: '2026-11-05', currency: 'ARS', baftCommission: 2000,
           before: { amount: 10000, paid: 10000, payable: 0 }, after: { amount: 8000, paid: 10000, payable: 0, excess: 2000 } },
         { id: 'r2:currency', reservationId: 'r2', code: 'BAFT-02', excursion: 'Glaciares', party: 'Reserva', date: '', currency: '',
           review: 'Moneda de reserva inválida o ausente.' },
@@ -412,8 +412,10 @@ test('la cuenta superadministradora entra a Administración después de verifica
     });
     await page.getByRole('button', { name: 'Recalcular tarifas históricas' }).click();
     const dialog = page.getByRole('dialog', { name: 'Recalcular comisiones y costos históricos' });
+    await expect(dialog.getByRole('combobox')).toHaveValue('providers');
     await dialog.getByRole('button', { name: 'Generar vista previa' }).click();
     await expect(dialog.getByText('Pago excedente', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('Comisión de BAFT', { exact: true })).toBeVisible();
     await expect(dialog.getByText('Moneda de reserva inválida o ausente.', { exact: false })).toBeVisible();
     await expect(dialog.getByRole('button', { name: 'Aplicar a 1 reserva' })).toBeDisabled();
     expect(applied).toBe(false);

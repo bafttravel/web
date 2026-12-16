@@ -8,7 +8,7 @@ import { loadReservationCatalog, readCommercialCatalogs, snapshotOperations } fr
 import { EMPTY_RESERVATION_OPERATIONS } from '@/lib/operations/types';
 import type { LedgerEntry, PackageOperations, PaymentRecord, ReservationOperations } from '@/lib/operations/types';
 import { reservationServiceExecuted } from '@/lib/reservas/business-status';
-import { ruleAmount, type BusinessReservation } from '@/lib/operations/calculations';
+import { assignedProviderSplit, type BusinessReservation } from '@/lib/operations/calculations';
 import { effectiveLedger, validateReservationProviderRate } from '@/lib/operations/finance';
 import { moneyLabel } from '@/lib/operations/currency';
 import { providerRatesRevision, providerRuleLabel, sameProviderRule } from '@/lib/operations/reservation-provider';
@@ -70,10 +70,13 @@ export async function PATCH(request: Request) {
       const previous = current.operations as ReservationOperations | undefined;
       const previousProviders = previous?.providers ?? [];
       const providerChanged = Boolean(providerId && (previousProviders.length !== 1 || previousProviders[0]?.providerId !== providerId));
+      const resolvingAlternatives = previousProviders.length > 1 && previousProviders.some((p) => p.providerId === providerId)
+        && providerRate?.source === 'current';
       if (providerRate && providerRate.expected !== providerRatesRevision(previous)) {
         throw new Error('El proveedor o su tarifa cambiaron. Actualizá la venta y volvé a intentar.');
       }
-      if (providerRate && current.status === 'cancelled') throw new Error('No se puede editar la tarifa de una reserva cancelada.');
+      if (providerRate && current.status === 'cancelled' && !resolvingAlternatives) throw new Error('No se puede editar la tarifa de una reserva cancelada.');
+      if (providerRate && previousProviders.length > 1 && !providerChanged) throw new Error('Seleccioná un único proveedor para esta reserva.');
       if (providerRate && (providerChanged ? providerId !== providerRate.providerId
         : !previousProviders.some((provider) => provider.providerId === providerRate.providerId))) {
         throw new Error('La tarifa debe corresponder al proveedor de esta reserva.');
@@ -89,7 +92,11 @@ export async function PATCH(request: Request) {
       const active = effectiveLedger(entries);
       const serviceExecuted = reservationServiceExecuted({ status: current.status, createdByAdmin: current.createdByAdmin,
         serviceExecutedAt: current.serviceExecutedAt, operations: previous, statusHistory: current.statusHistory });
-      if (providerChanged && (current.status === 'cancelled' || serviceExecuted || active.some((entry) => entry.kind === 'provider_payment'))) {
+      const providerPayments = active.filter((entry) => entry.kind === 'provider_payment');
+      if (resolvingAlternatives && providerPayments.some((entry) => entry.counterpartyId !== providerId)) {
+        throw new Error('Hay pagos vigentes a otro proveedor. Revisalos en Pagos antes de confirmar la asignación.');
+      }
+      if (providerChanged && !resolvingAlternatives && (current.status === 'cancelled' || serviceExecuted || providerPayments.length)) {
         throw new Error('No se puede cambiar el proveedor de una reserva cancelada, realizada o con pagos a proveedores registrados.');
       }
       const sellerChanged = !!input && (previous?.sellerHotelId ?? '') !== input.sellerHotelId;
@@ -120,14 +127,16 @@ export async function PATCH(request: Request) {
         if (useCurrentRate && !sameProviderRule(selected.rule, rule)) {
           throw new Error('La tarifa de la excursión cambió. Volvé a cargar los proveedores antes de aplicarla.');
         }
-        const { base, cost, currency } = validateReservationProviderRate(stored, records, entries, providerId, rule);
-        const oldRate = previousProviders.find((provider) => provider.providerId === providerId)?.rule;
-        const previousCost = ruleAmount(oldRate, base, stored.people, currency);
-        const provider = { ...selected, rule, zeroCostConfirmed: rule.value === 0, rateSource: useCurrentRate ? 'catalog' as const : 'manual' as const };
+        const { base, cost, currency } = validateReservationProviderRate(stored, records, entries, providerId, rule, resolvingAlternatives);
+        const oldRate = previousProviders.length === 1 ? previousProviders[0].rule : undefined;
+        const previousCost = assignedProviderSplit(previous, base, stored.people, currency).amount;
+        // A zero confirmed only on this reservation is a local agreement, not a catalog confirmation.
+        const fromCatalog = useCurrentRate && (rule.value !== 0 || next?.costsComplete);
+        const provider = { ...selected, rule, rateBasis: 'baft_commission' as const, zeroCostConfirmed: rule.value === 0, rateSource: fromCatalog ? 'catalog' as const : 'manual' as const };
         providers = providers.map((item) => item.providerId === providerId ? provider : item);
-        const before = oldRate && Number.isFinite(oldRate.value) ? `${providerRuleLabel(oldRate)} = ${moneyLabel(previousCost, currency)}` : 'Sin tarifa anterior';
-        const after = `${providerRuleLabel(rule)} = ${moneyLabel(cost, currency)}`;
-        providerNote = [providerNote, `Tarifa de ${provider.name}: ${before} → ${after}${useCurrentRate ? ' (tarifa vigente de la excursión)' : ''}.`].filter(Boolean).join(' ');
+        const before = oldRate && Number.isFinite(oldRate.value) ? `${providerRuleLabel(oldRate)} (proveedor: ${moneyLabel(previousCost, currency)})` : 'Sin tarifa anterior';
+        const after = `${providerRuleLabel(rule)} (proveedor: ${moneyLabel(cost, currency)})`;
+        providerNote = [providerNote, `Comisión de BAFT con ${provider.name}: ${before} → ${after}${fromCatalog ? ' (tarifa vigente de la excursión)' : ''}.`].filter(Boolean).join(' ');
       }
       const savedOperations = input && next ? {
         ...next, serviceExecuted, automaticEmails: true,

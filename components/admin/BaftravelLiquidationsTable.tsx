@@ -106,7 +106,7 @@ function ReservationSettlement({ row, money }: { row: LiquidationReservation; mo
       <h3><Handshake size={18} aria-hidden="true" /> {providers.length === 1 ? 'Proveedor' : 'Proveedores'}</h3>
       {providers.length ? providers.map((provider) => <article key={provider.id}>
         <div className="liquidation-detail-party"><h4>{provider.name}</h4><Status status={provider.status} party="provider" /></div>
-        <p>{providerRuleLabel(provider.rule)}</p>
+        <p>Comisión de BAFT: {providerRuleLabel(provider.rule)}{provider.commission !== null && ` · ${money(provider.commission)}`}</p>
         <div className="liquidation-balances">
           <PartyAmounts item={provider} money={money} />
           {!!provider.paymentExcess && <Amount tone="review" label="Pago excedente" value={money(provider.paymentExcess)} />}

@@ -199,8 +199,8 @@ export function reservationActions(state: LoadedReservation) {
       if (!rate.success) {
         toast.error(
           providerRate.rule.value === 0 && !providerRate.confirmZero
-            ? 'Confirmá el costo cero del proveedor'
-            : 'Ingresá una tarifa válida para el proveedor'
+            ? 'Confirmá que BAFT no retiene comisión'
+            : 'Ingresá una comisión válida para BAFT'
         );
         return;
       }

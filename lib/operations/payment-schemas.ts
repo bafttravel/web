@@ -48,8 +48,8 @@ export const providerPaymentBatchSchema = z.object({
   items: z.array(z.object({
     counterpartyId: id, reservationId: id, amount,
   })).min(2).max(MAX_PROVIDER_BATCH_SIZE),
-}).refine(({ items }) => new Set(items.map(({ reservationId, counterpartyId }) => `${reservationId}:${counterpartyId}`)).size === items.length, {
-  path: ['items'], message: 'No se puede repetir el mismo proveedor y reserva en un lote',
+}).refine(({ items }) => new Set(items.map(({ reservationId }) => reservationId)).size === items.length, {
+  path: ['items'], message: 'Solo se puede pagar a un proveedor por reserva en un lote',
 });
 
 export const hotelPaymentBatchSchema = z.object({

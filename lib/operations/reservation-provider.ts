@@ -19,7 +19,7 @@ export function providerRuleLabel(rule: (Pick<CommissionRule, 'type' | 'value'> 
 export function providerRatesRevision(operations: ReservationOperations | undefined) {
   return JSON.stringify([
     operations?.costsComplete === true,
-    ...(operations?.providers ?? []).map(({ providerId, rule, zeroCostConfirmed, rateSource }) =>
-      [providerId, rule?.type, rule?.value, rule?.currency, zeroCostConfirmed === true, rateSource ?? null]),
+    ...(operations?.providers ?? []).map(({ providerId, rule, zeroCostConfirmed, rateSource, rateBasis }) =>
+      [providerId, rule?.type, rule?.value, rule?.currency, zeroCostConfirmed === true, rateSource ?? null, rateBasis ?? null]),
   ]);
 }

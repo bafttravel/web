@@ -98,14 +98,15 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
         occurredAt: `${fixture.reservations[31].date}T12:00:00-03:00`, createdAt: recentCreation,
       });
       fixture.ledger.push({
-        ...fixture.ledger[0], id: 'fixture-ledger-settled', reservationId: 'fixture-r29', amount: 3200000,
+        ...fixture.ledger[0], id: 'fixture-ledger-settled', reservationId: 'fixture-r29', amount: 17800000,
         note: 'Pago completo', receiptUrl: '',
       });
       fixture.reservations[30].operations!.serviceExecuted = false;
-      fixture.reservations[1].operations?.providers.push({
+      const guide = {
         providerId: 'fixture-p2', name: 'Guías de la Patagonia', rule: { type: 'per_booking', value: 10000, currency: 'ARS' },
-      });
-      fixture.reservations[1].operations!.costsComplete = false;
+      } as const;
+      fixture.reservations[2].operations!.providers = [guide];
+      fixture.reservations[7].operations!.providers.push(guide);
       fixture.reservations[31].operations!.providers = [];
       fixture.reservations[1].referredBy = {
         ...fixture.reservations[1].referredBy!, commissionType: 'percent', commissionValue: 5,

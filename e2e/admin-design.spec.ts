@@ -228,14 +228,16 @@ test('reservation operations preview replacement, current and custom supplier ra
   await page.getByRole('button', { name: 'Conservar la asignación actual' }).click();
   const assigned = page.getByRole('group', { name: 'Tarifa · Guía local' });
   await assigned.getByRole('button', { name: 'Usar tarifa vigente' }).click();
-  await expect(assigned).toContainText(/Nuevo costo: \$\s*10\.500,50/);
+  await expect(assigned).toContainText(/BAFT retiene: \$\s*10\.500,50/);
+  await expect(assigned).toContainText(/Nuevo costo: \$\s*189\.499,50/);
   await assigned.getByRole('button', { name: 'Editar tarifa para esta reserva' }).click();
-  const amount = assigned.getByLabel('Tarifa para Guía local: valor');
+  const amount = assigned.getByLabel('Comisión de BAFT con Guía local: valor');
   await expect(amount).toHaveValue('5250.25');
   await amount.clear();
   await expect(assigned).toContainText('Nuevo costo: Por completar');
   await amount.fill('0');
-  await expect(assigned.getByRole('checkbox', { name: 'Confirmo que el costo acordado es cero' })).not.toBeChecked();
+  await expect(assigned.getByRole('checkbox', { name: /Confirmo que BAFT no retiene comisión/ })).not.toBeChecked();
+  await expect(assigned).toContainText(/Nuevo costo: \$\s*200\.000/);
   await assigned.getByRole('button', { name: 'Conservar tarifa guardada' }).click();
   await expect(amount).toHaveCount(0);
   await page.getByLabel('Estado de prueba').selectOption({ label: 'Realizada' });
@@ -514,7 +516,7 @@ test('manual reservation only offers hotels and providers of the selected excurs
     expect(route.request().headers().authorization).toBe('Bearer preview-test-token');
     const id = new URL(route.request().url()).searchParams.get('packageId');
     const providers = id === 'fixture-trekking'
-      ? [{ id: 'ice', name: 'Navegación Sur' }, { id: 'snow', name: 'Patagonia Trek' }]
+      ? [{ id: 'ice', name: 'Navegación Sur', rule: { type: 'percent', value: 20, currency: 'ARS' } }, { id: 'snow', name: 'Patagonia Trek' }]
       : id === 'fixture-glaciers' ? [{ id: 'boat', name: 'Glaciares Aventura' }] : [];
     const sellerHotelIds = id === 'fixture-trekking' ? ['hotel-1'] : id === 'fixture-glaciers' ? ['hotel-0'] : [];
     return route.fulfill({ json: { providers, sellerHotelIds } });
@@ -530,6 +532,8 @@ test('manual reservation only offers hotels and providers of the selected excurs
   const summary = page.getByRole('complementary', { name: 'Resumen de la reserva' });
   await chooseCatalog(provider, 'Navegación Sur');
   await expect(summary).toContainText('Navegación Sur');
+  await expect(summary).toContainText('BAFT retiene: $79.000');
+  await expect(summary).toContainText('Costo del proveedor: $316.000');
   await chooseCatalog(excursion, 'Todo Glaciares');
   await expect(provider).toHaveCount(0);
   await expect(page.getByText(/Se asigna automáticamente/)).toContainText('Glaciares Aventura');
@@ -1067,7 +1071,8 @@ test('payment detail opens from every tab and highlights the movement selected i
     if (hotelTrigger) await dialog.getByText('Cobros del pasajero', { exact: true }).click();
     await expect(dialog.getByRole('region', { name: 'Cobros del pasajero' })).toContainText('Recibió: BAFT');
     if (view !== 'Proveedores') await dialog.getByText('Proveedores', { exact: true }).click();
-    await expect(dialog.getByRole('region', { name: 'Proveedores', exact: true })).toContainText('Guías de la Patagonia');
+    await expect(dialog.getByRole('region', { name: 'Proveedores', exact: true })).toContainText('Navegaciones del Sur');
+    await expect(dialog.getByRole('region', { name: 'Proveedores', exact: true })).toContainText(/Comisión de BAFT\s*32\.000 ARS/);
     await expect(dialog.getByRole('region', { name: 'Hotel · Patagonia Suites' })).toContainText('Saldo por pagar al hotel');
     await expect(dialog.getByRole('link', { name: 'Abrir reserva' })).toHaveAttribute('href', '/admin/ventas/fixture-r1');
     if (hotelTrigger) {
@@ -1137,8 +1142,8 @@ test('liquidation cards and state filter stay in sync and clear alongside search
   await payments.click();
   await expect(state).toHaveValue('payable');
   await expect(rows).toHaveCount(1);
-  await expect(payments.locator('strong')).toHaveText(/\$\s*57\.560/);
-  await expect(payments.locator('b')).toHaveText([/\$\s*41\.000/, /\$\s*16\.560/, /\$\s*0/]);
+  await expect(payments.locator('strong')).toHaveText(/\$\s*121\.560/);
+  await expect(payments.locator('b')).toHaveText([/\$\s*105\.000/, /\$\s*16\.560/, /\$\s*0/]);
   for (const width of [1280, 768, 390, 320]) {
     await page.setViewportSize({ width, height: 980 });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -1160,7 +1165,7 @@ test('liquidation shows the hotel, providers and seller with correct amounts and
   const rows = page.getByRole('table').locator('tbody tr');
   await search.fill('DEMO-1001');
   await expect(rows).toHaveCount(1);
-  await expect(rows.locator('.admin-liquidation-amount')).toHaveText([/\$\s*42\.000$/, /\$\s*138\.000$/, /\$\s*72\.540$/]);
+  await expect(rows.locator('.admin-liquidation-amount')).toHaveText([/\$\s*106\.000$/, /\$\s*138\.000$/, /\$\s*8\.540$/]);
   await expect(rows.first()).toContainText('Patagonia Suites');
   const outgoing = rows.locator('[title^="Por pagar al hotel:"]');
   const incoming = rows.locator('[title^="Por cobrar al hotel:"]');
@@ -1178,7 +1183,7 @@ test('liquidation shows the hotel, providers and seller with correct amounts and
   await expect(hotel).not.toContainText(/Compensado|a favor|Retenido|Entregado/);
   await expect(provider).toContainText('16.000 ARS por pasajero');
   await expect(provider).toContainText('Pago parcial');
-  await expect(provider.locator('article').first().locator('.liquidation-amount')).toHaveText([/Por pagar: \$\s*31\.000/, /Pagado: \$\s*1\.000/]);
+  await expect(provider.locator('article').first().locator('.liquidation-amount')).toHaveText([/Por pagar: \$\s*105\.000/, /Pagado: \$\s*1\.000/]);
   await expect(vendor).toContainText('5%');
   await expect(vendor.locator('.liquidation-amount')).toHaveText([/Pagado: \$\s*6\.900/]);
   await expect(vendor.locator('.liquidation-amount')).toHaveAttribute('title', /· \d{2}\/\d{2}\/\d{4}/);
@@ -1226,6 +1231,7 @@ test('payment lists search live and liquidation keeps matching reservations toge
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText('Navegaciones del Sur');
   await expect(rows.first()).toContainText('Guías de la Patagonia');
+  await expect(rows.first()).toContainText('Seleccioná un único proveedor');
   await expect(page.getByText('1 reserva encontrada', { exact: true })).toBeVisible();
   await chooseCatalog(page.getByRole('combobox', { name: 'Hotel', exact: true }), 'Hotel Lago Austral');
   await expect(rows).toHaveCount(0);
@@ -1406,9 +1412,9 @@ test('payment tasks constrain parties and reset forms without mixing payment con
   await expect(supplier).not.toBeEditable();
   await expect(dialog.getByRole('textbox', { name: 'Reserva del movimiento', exact: true })).toHaveValue(/DEMO-1001/);
   const amount = dialog.getByRole('spinbutton', { name: 'Importe del movimiento', exact: true });
-  await expect(amount).toHaveValue('31000');
-  await expect(amount).toHaveAttribute('max', '31000');
-  await amount.fill('40000');
+  await expect(amount).toHaveValue('105000');
+  await expect(amount).toHaveAttribute('max', '105000');
+  await amount.fill('106000');
   expect(await amount.evaluate((el) => (el as HTMLInputElement).validity.rangeOverflow)).toBe(true);
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
   await providerRow(page).getByRole('button', { name: 'Ver detalle de la reserva DEMO-1001' }).click();
@@ -1559,33 +1565,34 @@ test('provider payment table offers one selection and confirms amounts grouped b
   await expect(table.getByRole('columnheader')).toHaveText(['', 'Proveedor', 'Fecha de excursión', 'Excursión / reserva', 'Monto', 'Acciones']);
   const totals = page.getByRole('region', { name: 'Totales de proveedores listados' });
   await expect(totals.getByRole('heading')).toHaveText(['Por pagar ahora', 'Pagado', 'Sin realizar o por revisar']);
-  await expect(totals).toContainText('1 sin realizar · 0 por revisar');
-  await expect(providerRow(page, 'DEMO-1029')).toContainText('32.000');
+  await expect(totals).toContainText('1 sin realizar · 2 por revisar');
+  await expect(providerRow(page, 'DEMO-1007').getByRole('checkbox')).toBeDisabled();
+  await expect(providerRow(page, 'DEMO-1029')).toContainText('178.000');
   await expect(providerRow(page, 'DEMO-1029')).not.toContainText(',00');
   await expect(providerRow(page, 'DEMO-1029').getByRole('checkbox')).toBeDisabled();
   await expect(providerRow(page, 'DEMO-1030')).toContainText('Servicio sin realizar');
   await expect(providerRow(page, 'DEMO-1030').getByRole('checkbox')).toBeDisabled();
   await providerRow(page).getByRole('checkbox').check();
-  await providerRow(page, 'DEMO-1001', 'Guías de la Patagonia').getByRole('checkbox').check();
+  await providerRow(page, 'DEMO-1002', 'Guías de la Patagonia').getByRole('checkbox').check();
   await page.getByRole('button', { name: 'Pagar selección (2)' }).click();
   const dialog = page.getByRole('dialog', { name: 'Registrar pagos seleccionados' });
-  await expect(dialog.getByLabel('Total del lote')).toHaveText(/41\.000 ARS$/);
+  await expect(dialog.getByLabel('Total del lote')).toHaveText(/251\.000 ARS$/);
   const groups = dialog.getByRole('list', { name: 'Subtotales por proveedor' });
   await expect(groups.getByRole('heading', { name: 'Guías de la Patagonia' })).toBeVisible();
   await expect(groups.getByRole('heading', { name: 'Navegaciones del Sur' })).toBeVisible();
-  await expect(groups).toContainText('31.000');
-  await expect(groups).toContainText('10.000');
+  await expect(groups).toContainText('105.000');
+  await expect(groups).toContainText('146.000');
   await expect(groups).not.toContainText(',00');
   await dialog.getByRole('button', { name: 'Cancelar', exact: true }).click();
   const search = page.getByRole('searchbox', { name: 'Buscar en la lista' });
   const amounts = totals.locator('strong');
   await search.fill('DEMO-1002');
   await expect(page.getByRole('button', { name: 'Pagar selección', exact: false })).toHaveCount(0);
-  await expect(amounts).toHaveText([/\$\s*32\.000$/, /\$\s*0$/, '0']);
+  await expect(amounts).toHaveText([/\$\s*146\.000$/, /\$\s*0$/, '0']);
   await search.fill('DEMO-1001');
-  await expect(amounts).toHaveText([/\$\s*41\.000$/, /\$\s*1\.000$/, '0']);
+  await expect(amounts).toHaveText([/\$\s*105\.000$/, /\$\s*1\.000$/, '0']);
   await chooseCatalog(page.getByRole('combobox', { name: 'Proveedor', exact: true }), 'Navegaciones del Sur');
-  await expect(amounts).toHaveText([/\$\s*31\.000$/, /\$\s*1\.000$/, '0']);
+  await expect(amounts).toHaveText([/\$\s*105\.000$/, /\$\s*1\.000$/, '0']);
   await chooseCatalog(page.getByRole('combobox', { name: 'Excursión', exact: true }), 'El Chaltén');
   await expect(table.locator('tbody tr')).toHaveCount(0);
   await expect(amounts).toHaveText([/\$\s*0$/, /\$\s*0$/, '0']);
@@ -1593,7 +1600,7 @@ test('provider payment table offers one selection and confirms amounts grouped b
   await search.clear();
   await page.getByRole('combobox', { name: 'Estado', exact: true }).selectOption('settled');
   await expect(table.locator('tbody tr')).toHaveCount(1);
-  await expect(amounts).toHaveText([/\$\s*0$/, /\$\s*32\.000$/, '0']);
+  await expect(amounts).toHaveText([/\$\s*0$/, /\$\s*178\.000$/, '0']);
   await page.getByRole('combobox', { name: 'Moneda de pagos' }).selectOption('USD');
   await expect(totals).toContainText('Saldos habilitados de la lista · USD');
   await expect(table.locator('tbody tr')).toHaveCount(0);
@@ -1917,7 +1924,7 @@ test('excursion package: draft keeps departures, content, costs, categories, fil
   await tab('Operación y costos');
   await button('Agregar proveedor').click();
   await chooseCatalog(page.getByRole('combobox',{name:'Proveedor',exact:true}),'Navegaciones','Navegaciones del Sur');
-  await page.getByLabel('Costo del servicio: valor').fill('1200');
+  await page.getByLabel('Comisión de BAFT: valor').fill('1200');
   await tab('Publicación');
   await button('Agregar categoría').click();
   await expect(page.getByLabel(/Clave de categoría/)).toHaveCount(0);
@@ -1928,7 +1935,7 @@ test('excursion package: draft keeps departures, content, costs, categories, fil
   await tab('Publicación');
   await expect(page.getByLabel('Nombre de categoría 3')).toHaveValue('Jóvenes');
   await tab('Operación y costos');
-  await expect(page.getByLabel('Costo del servicio: valor')).toHaveValue('1200');
+  await expect(page.getByLabel('Comisión de BAFT: valor')).toHaveValue('1200');
   await tab('Imágenes');
   const file={name:'foto.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlPAAAAAASUVORK5CYII=','base64')};
   await page.locator('.pk-panel input[type=file]').last().setInputFiles([file,{...file,name:'otra.png'}]);

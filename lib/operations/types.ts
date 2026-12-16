@@ -62,11 +62,15 @@ export type ReservationOperations = Omit<ReservationOperationsInput, 'providerId
   commissions: HotelCommissions | null;
   hotelCommissionParts?: HotelCommissionPart[];
   hotelCommissionPartsSource?: 'catalog' | 'manual';
-  providers: Array<{ providerId: string; name: string; rule: CommissionRule; zeroCostConfirmed?: boolean; rateSource?: 'catalog' | 'manual' }>;
+  providers: Array<{
+    providerId: string; name: string; rule: CommissionRule; zeroCostConfirmed?: boolean; rateSource?: 'catalog' | 'manual';
+    /** Unmarked snapshots predate the inversion. Used for the historical before/after comparison. */
+    rateBasis?: 'baft_commission';
+  }>;
   costsComplete: boolean;
   version: 1;
 };
-export type ReservationProviderOption = { id: string; name: string; rule?: CommissionRule };
+export type ReservationProviderOption = { id: string; name: string; rule?: CommissionRule; zeroCommissionUnconfirmed?: boolean };
 export type ReservationCatalog = { providers: ReservationProviderOption[]; sellerHotelIds: string[] | null };
 export type PaymentRecord = {
   id: string;

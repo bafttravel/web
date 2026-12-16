@@ -1,4 +1,4 @@
-import { commissionRuleForMethod, dateKey, providerCostIssueLabels, recordedPaymentCollector, reservationFinancials, ruleAmount, signedPayment, type BusinessReservation } from './calculations.ts';
+import { commissionRuleForMethod, dateKey, providerCostIssueLabels, providerSplit, recordedPaymentCollector, reservationFinancials, signedPayment, type BusinessReservation } from './calculations.ts';
 import type { ReportData, ReportRow } from './reports';
 import type { CommissionPaymentMethod, CommissionRule, LedgerEntry, PaymentRecord } from './types';
 import { currencyCode, currencyIssues } from './currency.ts';
@@ -29,18 +29,21 @@ export function providerPaymentsTotal(activeLedger: LedgerEntry[], reservationId
 
 export function validateReservationProviderRate(
   reservation: BusinessReservation, payments: PaymentRecord[], ledger: LedgerEntry[], providerId: string, rule: CommissionRule,
+  resolvingAlternatives = false,
 ) {
   const currency = currencyCode(reservation.currency);
   const { base, moneyComplete } = reservationFinancials(reservation, payments, ledger);
-  const cost = ruleAmount(rule, base, reservation.people, currency);
-  if (cost === null || !Number.isSafeInteger(cost) || cost < 0) throw new Error('La tarifa debe ser válida y coincidir con la moneda de la reserva.');
-  if (rule.type === 'percent' && !moneyComplete) throw new Error('Revisá la moneda de los movimientos antes de calcular una tarifa porcentual.');
+  const { amount: cost, issue } = providerSplit(rule, base, reservation.people, currency);
+  if (issue === 'excessive') throw new Error(providerCostIssueLabels.excessive);
+  if (cost === null) throw new Error('La comisión debe ser válida y coincidir con la moneda de la reserva.');
+  if (!moneyComplete) throw new Error('Revisá la moneda de los movimientos antes de calcular el costo del proveedor.');
   const active = effectiveLedger(ledger);
   if (active.some((entry) => entry.kind === 'provider_payment' && entry.reservationId === reservation.id &&
     entry.counterpartyId === providerId && currencyCode(entry.currency) !== currency)) {
     throw new Error('Hay pagos vigentes a este proveedor en otra moneda o sin moneda válida.');
   }
-  if (cost < providerPaymentsTotal(active, reservation.id, providerId, currency)) {
+  // Resolving an ambiguous assignment must keep existing payments visible, including excesses.
+  if (!resolvingAlternatives && cost < providerPaymentsTotal(active, reservation.id, providerId, currency)) {
     throw new Error('El nuevo costo del proveedor no puede ser menor a lo ya pagado.');
   }
   return { base, cost, currency };
@@ -54,7 +57,7 @@ export function providerPaymentLimit(
   if (!finance.moneyComplete) throw new Error('Revisá la moneda de los cobros y movimientos antes de pagar al proveedor');
   if (!finance.serviceExecuted) throw new Error('El pago al proveedor se habilita cuando el servicio figura como realizado');
   const cost = finance.providers.find((provider) => provider.providerId === providerId)?.amount;
-  if (cost == null) throw new Error('Verificá el costo del proveedor');
+  if (cost == null) throw new Error(finance.providerCostIssue ? providerCostIssueLabels[finance.providerCostIssue] : 'Verificá el costo del proveedor');
   return Math.max(0, cost - providerPaymentsTotal(activeLedger, reservation.id, providerId, currency));
 }
 
@@ -161,7 +164,7 @@ type LiquidationPayment = {
   status: keyof typeof liquidationPaymentLabels;
   paymentDate: string | null;
 };
-type LiquidationProvider = LiquidationPayment & { id: string; name: string; rule: CommissionRule; amount: number | null; paymentExcess?: number };
+type LiquidationProvider = LiquidationPayment & { id: string; name: string; rule: CommissionRule; amount: number | null; commission: number | null; paymentExcess?: number };
 type LiquidationHotel = LiquidationPayment & {
   name: string; amount: number | null; retained: number | null; collected: number | null; received: number | null;
   receivable: number | null; compensatedPayable: number | null; compensatedReceivable: number | null; receiptDate: string | null;
@@ -360,24 +363,21 @@ export function buildBaftravelLiquidation(data: ReportData, currency: string): B
       const finance = reservationFinancials(reservation, payments, ledger);
       const hotel = liquidationHotel(reservation, finance, active, currency, hotelNames);
       const vendor = liquidationVendor(reservation, finance);
-      const zeroCostNeedsReview = (provider: typeof finance.providers[number]) => reservation.operations?.costsComplete !== true &&
-        provider.rule?.value === 0 && provider.amount === 0 && !provider.zeroCostConfirmed;
       const providers = finance.providers.map((provider): LiquidationProvider => {
         const movements = active.filter(({ kind, counterpartyId }) => kind === 'provider_payment' && counterpartyId === provider.providerId);
         const paid = movements.some((entry) => currencyCode(entry.currency) !== currency)
           ? null : providerPaymentsTotal(movements, reservation.id, provider.providerId, currency);
-        const amount = zeroCostNeedsReview(provider) ? null : provider.amount;
+        const { amount, commission } = provider;
         const payable = paid === null || amount === null || !finance.moneyComplete ? null : Math.max(0, amount - paid);
         const paymentExcess = payable === null || paid === null || amount === null ? undefined : Math.max(0, paid - amount);
         return {
-          id: provider.providerId, name: provider.name || providerNames.get(provider.providerId) || 'Proveedor sin nombre', rule: provider.rule, amount, paid, payable,
+          id: provider.providerId, name: provider.name || providerNames.get(provider.providerId) || 'Proveedor sin nombre', rule: provider.rule, commission, amount, paid, payable,
           paymentDate: lastLedgerDate(movements),
           status: (!providerNames.has(provider.providerId) && (payable ?? 0) > 0) || paymentExcess ? 'review' : paymentStatus(payable, paid ?? 0, finance.serviceExecuted),
           paymentExcess,
         };
       });
-      const providerCostIssue = finance.providerCostIssue ? providerCostIssueLabels[finance.providerCostIssue]
-        : finance.providers.some(zeroCostNeedsReview) ? 'Costo cero sin confirmar' : null;
+      const providerCostIssue = finance.providerCostIssue ? providerCostIssueLabels[finance.providerCostIssue] : null;
       const sale = computeVentaFinance(reservation, payments);
       const total = Number.isSafeInteger(reservation.amountTotal) && Number.isSafeInteger(sale.billedTotal - sale.refunded)
         ? Math.max(0, sale.billedTotal - sale.refunded) : null;

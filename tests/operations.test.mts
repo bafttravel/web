@@ -87,14 +87,15 @@ test('open reservations inherit excursion and hotel rates, while settlements fre
   const passenger = [p(100000, 'transfer')];
   const open = reservationFinancials(liveCommercialRates(reservation, [], catalog), passenger);
   assert.equal(open.hotelCommission, 12000);
-  assert.equal(open.providers[0].amount, 16000);
+  assert.equal(open.providers[0].commission, 16000);
+  assert.equal(open.providers[0].amount, 84000);
   catalog.excursion!.hotels = [];
   assert.equal(reservationFinancials(liveCommercialRates(reservation, [], catalog), passenger).hotelCommission, 15000);
 
   const ledger = [e('hotel_payment', 3000)];
   const lockedHotel = reservationFinancials(liveCommercialRates(reservation, ledger, catalog), passenger, ledger);
   assert.equal(lockedHotel.hotelPayable, 7000);
-  assert.equal(lockedHotel.providers[0].amount, 16000);
+  assert.equal(lockedHotel.providers[0].amount, 84000);
 });
 
 test('historical recalculation supplies missing rules and preserves recorded payments, offsets and excesses', () => {
@@ -108,12 +109,12 @@ test('historical recalculation supplies missing rules and preserves recorded pay
   const plan = planHistoricalRates(reservation, passenger, ledger, catalog, false);
   assert.equal(plan.rows[0].before?.amount, null);
   assert.deepEqual(plan.rows[0].after, { amount: 12000, paid: 14000, received: 0, payable: 0, receivable: 0, excess: 3000, receiptExcess: 0 });
-  assert.deepEqual(plan.rows[1].after, { amount: 16000, paid: 9000, payable: 7000, excess: 0 });
+  assert.deepEqual(plan.rows[1].after, { amount: 84000, paid: 9000, payable: 75000, excess: 0 });
   const updated = { ...reservation, operations: plan.operations };
   const report = { ...data(), reservations: [updated], payments: passenger, ledger, counterparties: [...catalog.parties.values()] };
   const dashboard = buildFinancialDashboard(report, 'ARS');
   assert.equal(dashboard.obligations[0].paymentExcess, 3000);
-  assert.equal(dashboard.obligations[1].payable, 7000);
+  assert.equal(dashboard.obligations[1].payable, 75000);
   assert.equal(buildHotelAccounts(report.counterparties, dashboard.obligations)[0].status, 'review');
   assert.equal(buildBaftravelLiquidation(report, 'ARS').reservations[0].hotel?.paymentExcess, 3000);
   assert.equal(buildFinanceReservationDetail({ reservation: updated, payments: passenger, ledger }).hotel?.paymentExcess, 3000);
@@ -121,14 +122,15 @@ test('historical recalculation supplies missing rules and preserves recorded pay
   assert.equal(planHistoricalRates(updated, passenger, ledger, catalog, false).operations, undefined);
 });
 
-test('historical recalculation requires explicit replacement of custom rules and flags missing assignments or incompatible currencies', () => {
+test('historical recalculation replaces manual provider rates but keeps custom hotel rules unless requested', () => {
   const reservation = r();
   reservation.operations!.hotelCommissionParts = [{ method: 'cash', share: 10000, rule: { type: 'percent', value: 7, currency: 'ARS' } }];
   reservation.operations!.providers[0].rateSource = 'manual';
   const catalog = commercialCatalog();
   const review = planHistoricalRates(reservation, [], [], catalog, false);
-  assert.equal(review.operations, undefined);
-  assert.ok(review.rows.every((row) => row.review?.includes('particular')));
+  assert.equal(review.operations?.providers[0].rateSource, 'catalog');
+  assert.equal(review.operations?.hotelCommissionParts?.[0].rule.value, 7);
+  assert.ok(review.rows[0].review?.includes('particular'));
   const replacement = planHistoricalRates(reservation, [], [], catalog, true);
   assert.equal(replacement.operations?.hotelCommissionParts?.[0].rule.value, 12);
   assert.equal(replacement.operations?.providers[0].rateSource, 'catalog');
@@ -139,6 +141,91 @@ test('historical recalculation requires explicit replacement of custom rules and
   assert.ok(incompatible.rows.some(({ review: message }) => message?.includes('moneda')));
   const unassigned = { ...reservation, operations: { ...reservation.operations!, providers: [] } };
   assert.ok(planHistoricalRates(unassigned, [], [], catalog, false).rows.some(({ review: message }) => message?.includes('proveedor asignado')));
+});
+
+test('recalcular proveedores invierte una tarifa idéntica una sola vez y muestra excedentes sin modificar los pagos', () => {
+  const reservation = r();
+  const catalog = commercialCatalog();
+  const provider = reservation.operations!.providers[0];
+  provider.rule = { type: 'percent', value: 20, currency: 'ARS' };
+  catalog.excursion!.providers[0].rule = provider.rule;
+  const ledger = [e('provider_payment', 90000)];
+  const original = structuredClone(ledger);
+  const plan = planHistoricalRates(reservation, [], ledger, catalog, false, 'providers');
+  assert.equal(plan.rows.length, 1);
+  assert.equal(plan.rows[0].before?.amount, 20000);
+  assert.equal(plan.rows[0].baftCommission, 20000);
+  assert.deepEqual(plan.rows[0].after, { amount: 80000, paid: 90000, payable: 0, excess: 10000 });
+  assert.deepEqual(plan.operations?.commissions, reservation.operations?.commissions);
+  assert.notEqual(providerRatesRevision(plan.operations), providerRatesRevision(reservation.operations));
+  const updated = { ...reservation, operations: plan.operations };
+  assert.equal(planHistoricalRates(updated, [], ledger, catalog, false, 'providers').operations, undefined);
+  assert.equal(planHistoricalRates(reservation, [], ledger, catalog, true, 'hotels').operations?.providers[0].rateBasis, undefined);
+  assert.deepEqual(ledger, original);
+  catalog.excursion!.providers[0].rule = { ...provider.rule, value: 15 };
+  const next = planHistoricalRates(updated, [], ledger, catalog, false, 'providers');
+  assert.equal(next.rows[0].before?.amount, 80000);
+  assert.equal(next.rows[0].after?.amount, 85000);
+});
+
+test('BAFT retiene la comisión y el proveedor recibe el resto de la base, sin duplicar centavos ni generar saldos negativos', () => {
+  const reservation = r();
+  const ops = reservation.operations!;
+  ops.sellerHotelId = '';
+  ops.commissions = null;
+  ops.serviceExecuted = true;
+  const provider = ops.providers[0];
+  provider.rule = { type: 'percent', value: 20, currency: 'ARS' };
+  const split = () => reservationFinancials(reservation, []);
+  assert.equal(split().margin, 20000);
+  assert.equal(split().providerCost, 80000);
+  assert.equal(providerPaymentLimit(reservation, split(), [e('provider_payment', 22000)], 's1', 'ARS'), 58000);
+  reservation.baseSubtotalAmount = 99999;
+  assert.equal(split().providerCost, 79999);
+  provider.rule.value = 100;
+  assert.equal(split().providerCost, 0);
+  provider.rule.value = 0;
+  assert.equal(split().providerCost, 99999);
+  ops.costsComplete = false;
+  assert.equal(split().margin, null);
+  assert.throws(() => providerPaymentLimit(reservation, split(), [], 's1', 'ARS'), /sin confirmar/);
+  provider.rule = { type: 'per_booking', value: 1000, currency: 'ARS' };
+  assert.equal(split().providerCostIssue, 'excessive');
+  assert.equal(split().providers[0].amount, null);
+  assert.throws(() => validateReservationProviderRate(reservation, [], [], 's1', provider.rule), /supera/);
+});
+
+test('si hay varios proveedores, la deuda queda en revisión hasta elegir uno', () => {
+  const d = data();
+  const reservation = d.reservations[0];
+  reservation.operations!.serviceExecuted = true;
+  reservation.operations!.providers.push({ ...reservation.operations!.providers[0], providerId: 's2' });
+  const f = reservationFinancials(reservation, d.payments);
+  assert.equal(f.margin, null);
+  assert.equal(f.providerCostIssue, 'multiple');
+  assert.throws(() => providerPaymentLimit(reservation, f, [], 's1', 'ARS'), /único proveedor/);
+  assert.equal(buildBaftravelLiquidation(d, 'ARS').reservations[0].providerCost, null);
+  const dashboard = buildFinancialDashboard(d, 'ARS');
+  assert.equal(dashboard.totals.providers, 0);
+  assert.deepEqual(buildProviderPaymentRows(dashboard.obligations, [], d.reservations, [], 'ARS').map(row => row.status), ['review', 'review']);
+  const plan = planHistoricalRates(reservation, [], [], commercialCatalog(), true, 'providers');
+  assert.equal(plan.operations, undefined);
+  assert.match(plan.rows[0].review!, /único proveedor/);
+});
+
+test('una comisión cero nueva necesita confirmación del catálogo aunque la reserva tenga una confirmación anterior', () => {
+  const reservation = r();
+  const catalog = commercialCatalog();
+  catalog.excursion!.providers[0].rule.value = 0;
+  catalog.excursion!.costsComplete = false;
+  const live = () => reservationFinancials(liveCommercialRates(reservation, [], catalog), []);
+  assert.equal(live().providerCostIssue, 'unconfirmed');
+  const plan = () => planHistoricalRates(reservation, [], [], catalog, false, 'providers');
+  assert.equal(plan().operations, undefined);
+  assert.match(plan().rows[0].review!, /sin confirmar/);
+  catalog.excursion!.costsComplete = true;
+  assert.equal(live().providerCost, 100000);
+  assert.equal(plan().rows[0].after?.amount, 100000);
 });
 
 test('finance lists order by creation, preserving excursion and movement dates separately', () => {
@@ -219,7 +306,7 @@ test('marcar un servicio histórico habilita el mismo saldo en proveedores y liq
   reservation.serviceExecutedAt = new Date('2026-11-06T03:00:00Z');
   assert.equal(provider().status, 'ready');
   assert.equal(liquidation().status, 'payable');
-  assert.equal(providerPaymentLimit(reservation, finance(), [], 's1', 'ARS'), 20000);
+  assert.equal(providerPaymentLimit(reservation, finance(), [], 's1', 'ARS'), 80000);
   assert.equal(provider().paid, 0);
 });
 
@@ -238,33 +325,34 @@ test('provider payment rows, totals, and Excel share the open balance, excluding
     e('provider_payment', 3000, { id: 'undone' }),
     e('reversal', 3000, { reversalOf: 'undone', counterpartyId: 's1' }),
     e('provider_payment', 7000, { currency: 'USD' }),
-    e('provider_payment', 20000, { reservationId: settled.id }),
+    e('provider_payment', 80000, { reservationId: settled.id }),
     e('provider_payment', 1000, { reservationId: 'legacy' }),
   ];
   const dashboard = buildFinancialDashboard(d, 'ARS');
   const providers = [{ id: 's1', name: 'Guía', kind: 'provider' as const }];
   const rows = buildProviderPaymentRows(dashboard.obligations, d.ledger, d.reservations, providers, 'ARS');
   assert.deepEqual(rows.map(({ status, pending, paid }) => ({ status, pending, paid })), [
-    { status: 'ready', pending: 14950, paid: 5050 },
-    { status: 'review', pending: 20000, paid: 0 },
-    { status: 'waiting', pending: 20000, paid: 0 },
-    { status: 'settled', pending: 0, paid: 20000 },
+    { status: 'ready', pending: 74950, paid: 5050 },
+    { status: 'review', pending: 80000, paid: 0 },
+    { status: 'waiting', pending: 80000, paid: 0 },
+    { status: 'settled', pending: 0, paid: 80000 },
     { status: 'historical', pending: null, paid: 1000 },
   ]);
-  assert.deepEqual(providerPaymentTotals(rows), { payable: 14950, paid: 26050, waiting: 1, review: 1 });
+  assert.deepEqual(providerPaymentTotals(rows), { payable: 74950, paid: 86050, waiting: 1, review: 1 });
   const history = rows.filter((row) => providerPaymentRowVisible(row, { state: 'settled' }));
   assert.deepEqual(history.map(({ reservationId }) => reservationId), ['settled', 'legacy']);
   assert.deepEqual(history.filter(row => providerPaymentRowVisible(row, { to: settled.date })).map(row => row.reservationId), ['settled']);
   assert.equal(providerPaymentRowVisible(rows[0], { from: ready.date, to: ready.date, state: 'pending' }), true);
   assert.equal(providerPaymentRowVisible(rows[0], { from: '2099-01-01', state: 'pending' }), false);
-  assert.deepEqual(providerPaymentTotals(history), { payable: 0, paid: 21000, waiting: 0, review: 0 });
+  assert.deepEqual(providerPaymentTotals(history), { payable: 0, paid: 81000, waiting: 0, review: 0 });
   const pending = rows.filter((row) => providerPaymentRowVisible(row, { state: 'pending' }));
-  assert.deepEqual(providerPaymentTotals(pending), { payable: 14950, paid: 5050, waiting: 1, review: 1 });
-  assert.equal(providerPaymentLimit(ready, reservationFinancials(ready, d.payments, d.ledger), effectiveLedger(d.ledger), 's1', 'ARS'), 14950);
+  assert.deepEqual(providerPaymentTotals(pending), { payable: 74950, paid: 5050, waiting: 1, review: 1 });
+  assert.equal(providerPaymentLimit(ready, reservationFinancials(ready, d.payments, d.ledger), effectiveLedger(d.ledger), 's1', 'ARS'), 74950);
   assert.throws(() => providerPaymentLimit(waiting, reservationFinancials(waiting, d.payments, d.ledger), effectiveLedger(d.ledger), 's1', 'ARS'), /realizado/);
   const batch = { requestId: crypto.randomUUID(), currency: 'ARS', method: 'transfer', occurredAt: '2026-11-03T15:00:00Z' };
-  const first = { reservationId: ready.id, counterpartyId: 's1', amount: 14950 };
-  assert.equal(providerPaymentBatchSchema.safeParse({ ...batch, items: [first, { ...first, counterpartyId: 's2' }] }).success, true);
+  const first = { reservationId: ready.id, counterpartyId: 's1', amount: 74950 };
+  assert.equal(providerPaymentBatchSchema.safeParse({ ...batch, items: [first, { ...first, counterpartyId: 's2', reservationId: 'other' }] }).success, true);
+  assert.equal(providerPaymentBatchSchema.safeParse({ ...batch, items: [first, { ...first, counterpartyId: 's2' }] }).success, false);
   assert.equal(providerPaymentBatchSchema.safeParse({ ...batch, items: [first, first] }).success, false);
   assert.equal(providerPaymentBatchSchema.safeParse({ ...batch, items: [first] }).success, false);
 
@@ -275,14 +363,14 @@ test('provider payment rows, totals, and Excel share the open balance, excluding
   const [criteria, detail] = workbook.worksheets;
   const exportedCriteria = new Map();
   criteria.eachRow((row) => exportedCriteria.set(row.getCell(1).value, row.getCell(2).value));
-  assert.match(exportedCriteria.get('Por pagar ahora'), /^\$\s*149,50$/);
+  assert.match(exportedCriteria.get('Por pagar ahora'), /^\$\s*749,50$/);
   assert.match(exportedCriteria.get('Pagado'), /^\$\s*50,50$/);
   assert.equal(exportedCriteria.get('Filas sin realizar'), '1');
   assert.equal(exportedCriteria.get('Filas por revisar'), '1');
   assert.deepEqual(detail.getRows(2, 3)?.map((row) => [row.getCell('E').value, row.getCell('F').value, row.getCell('G').value]), [
-    [149.5, 50.5, 'Por pagar'],
-    [200, 0, 'Por revisar'],
-    [200, 0, 'Servicio sin realizar'],
+    [749.5, 50.5, 'Por pagar'],
+    [800, 0, 'Por revisar'],
+    [800, 0, 'Servicio sin realizar'],
   ]);
   assert.match(detail.getCell('F2').numFmt, /0\.00/);
   assert.doesNotMatch(detail.getCell('E3').numFmt, /0\.00/);
@@ -306,9 +394,9 @@ test('provider rate corrections use the reservation cost base and cannot reduce 
   const ledger = [settled, reversed, e('reversal', reversed.amount, { reversalOf: reversed.id, counterpartyId: 's1' })];
   const payments = [p(10000, 'cash', { movementType: 'discount' })];
   const rule = { type: 'percent', value: 20, currency: 'ARS' } as const;
-  assert.deepEqual(validateReservationProviderRate(reservation, payments, ledger, 's1', rule), { base: 90000, cost: 18000, currency: 'ARS' });
-  assert.throws(() => validateReservationProviderRate(reservation, payments, ledger, 's1', { ...rule, value: 10 }), /menor a lo ya pagado/);
-  assert.equal(validateReservationProviderRate(reservation, payments, ledger, 's1', { ...rule, type: 'per_booking', value: 100 }).cost, 10000);
+  assert.deepEqual(validateReservationProviderRate(reservation, payments, ledger, 's1', rule), { base: 90000, cost: 72000, currency: 'ARS' });
+  assert.throws(() => validateReservationProviderRate(reservation, payments, ledger, 's1', { ...rule, value: 90 }), /menor a lo ya pagado/);
+  assert.equal(validateReservationProviderRate(reservation, payments, ledger, 's1', { ...rule, type: 'per_booking', value: 100 }).cost, 80000);
   assert.throws(() => validateReservationProviderRate(reservation, payments, ledger, 's1', { ...rule, type: 'per_person', currency: 'USD' }), /moneda de la reserva/);
   assert.throws(() => validateReservationProviderRate(reservation, payments, [...ledger, e('provider_payment', 500, { currency: 'USD' })], 's1', rule), /pagos vigentes.*otra moneda/);
 
@@ -321,8 +409,8 @@ test('provider rate corrections use the reservation cost base and cannot reduce 
   reservation.operations!.costsComplete = false;
   reservation.operations!.providers[0].zeroCostConfirmed = true;
   const report = buildBaftravelLiquidation({ ...data(), reservations: [reservation], ledger: [], payments }, 'ARS');
-  assert.equal(report.reservations[0].providerCost, 0);
-  assert.equal(report.reservations[0].commission, 81000);
+  assert.equal(report.reservations[0].providerCost, 90000);
+  assert.equal(report.reservations[0].commission, -9000);
 });
 
 test('hotel batch rejects a changed balance atomically and retries without duplicate movements', async () => {
@@ -478,19 +566,19 @@ test('liquidations and Dashboard use registered supplier costs without requiring
   d.payments.push(p(1000, 'cash', { reservationId: unidentifiedCurrency.id, currency: '' }));
 
   const rows = new Map(buildBaftravelLiquidation(d, 'ARS').reservations.map((row) => [row.reservationId, row]));
-  assert.equal(rows.get(valid.id)?.commission, 70000);
-  assert.equal(rows.get(valid.id)?.providerCost, 20000);
+  assert.equal(rows.get(valid.id)?.commission, 10000);
+  assert.equal(rows.get(valid.id)?.providerCost, 80000);
   assert.equal(rows.get(valid.id)?.commissionReviewReason, null);
-  assert.equal(buildReport({ ...d, reservations: [valid] }, filters()).summary.margin, 70000);
+  assert.equal(buildReport({ ...d, reservations: [valid] }, filters()).summary.margin, 10000);
   assert.equal(rows.get(noCost.id)?.commission, null);
   assert.equal(rows.get(noCost.id)?.commissionReviewReason, 'Sin costo de proveedor cargado');
   assert.equal(rows.get(legacyNoCost.id)?.commissionReviewReason, 'Sin costo de proveedor cargado');
-  assert.equal(rows.get(zeroCost.id)?.commission, 90000);
-  assert.equal(rows.get(zeroCost.id)?.providerCost, 0);
+  assert.equal(rows.get(zeroCost.id)?.commission, -10000);
+  assert.equal(rows.get(zeroCost.id)?.providerCost, 100000);
   const provisional = buildBaftravelLiquidation({ ...d, reservations: [unconfirmedZero] }, 'ARS').reservations[0];
   assert.equal(provisional.providerCost, null);
   assert.equal(provisional.commission, null);
-  assert.equal(provisional.commissionReviewReason, 'Costo cero sin confirmar');
+  assert.equal(provisional.commissionReviewReason, 'Comisión cero de BAFT sin confirmar');
   assert.equal(rows.get(foreignCost.id)?.commission, null);
   assert.equal(rows.get(foreignCost.id)?.commissionReviewReason, 'Costo de proveedor inválido o en otra moneda');
   assert.equal(rows.get(unidentifiedCurrency.id)?.commission, null);
@@ -502,7 +590,8 @@ test('liquidations and Dashboard use registered supplier costs without requiring
   const details = report.sections.find((section) => section.title === 'Detalle de reservas')!.rows;
   assert.equal(details[1]['Costo proveedores'], 'Sin costo de proveedor cargado');
   assert.equal(details[1].Margen, null);
-  assert.equal(details[3]['Costo proveedores'], 0);
+  assert.equal(details[3]['Costo proveedores'], 100000);
+  assert.equal(details[3]['Comisión de BAFT sobre la excursión'], 0);
 });
 
 test('liquidation reconciles all counterparties without subtracting retained commission or paid amounts twice', async () => {
@@ -524,12 +613,12 @@ test('liquidation reconciles all counterparties without subtracting retained com
   ];
   const load = () => buildBaftravelLiquidation(d, 'ARS').reservations[0];
   const row = load();
-  assert.equal(row.commission, 65000);
-  assert.deepEqual([row.providers[0].paid, row.providers[0].payable, row.providers[0].status, row.providers[0].paymentDate], [5000, 15000, 'partial', '2026-11-03']);
+  assert.equal(row.commission, 5000);
+  assert.deepEqual([row.providers[0].paid, row.providers[0].payable, row.providers[0].status, row.providers[0].paymentDate], [5000, 75000, 'partial', '2026-11-03']);
   assert.deepEqual([row.hotel?.amount, row.hotel?.paid, row.hotel?.retained, row.hotel?.payable, row.hotel?.receivable], [10000, 2000, 7000, 0, 42000]);
   assert.deepEqual([row.vendor?.amount, row.vendor?.paid, row.vendor?.payable, row.vendor?.status], [5000, 0, 5000, 'payable']);
   const totals = summarizeBaftravelLiquidation([row]);
-  assert.deepEqual([totals.payable, totals.providersPayable, totals.hotelsPayable, totals.vendorsPayable], [20000, 15000, 0, 5000]);
+  assert.deepEqual([totals.payable, totals.providersPayable, totals.hotelsPayable, totals.vendorsPayable], [80000, 75000, 0, 5000]);
   assert.equal(summarizeBaftravelLiquidation([row]).receivable, 42000);
   const criteria = { hotel: '', vendor: 'v1', excursion: '', from: '', to: '', state: 'payable' };
   assert.equal(matchesLiquidationFilters(row, criteria), true);
@@ -541,10 +630,13 @@ test('liquidation reconciles all counterparties without subtracting retained com
   const after = load();
   assert.equal(after.commission, row.commission);
   assert.deepEqual([after.vendor?.paid, after.vendor?.payable, after.vendor?.paymentDate], [5000, 0, '2026-11-06']);
-  assert.equal(summarizeBaftravelLiquidation([after]).payable, 15000);
+  assert.equal(summarizeBaftravelLiquidation([after]).payable, 75000);
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(await baftravelLiquidationWorkbook([after], { currency: 'ARS', period: 'Todos los períodos' }));
-  assert.equal(workbook.worksheets[0].getCell('J5').value, 650);
+  assert.equal(workbook.worksheets[0].getCell('J5').value, 50);
+  const providerSheet = workbook.getWorksheet('1 Proveedores')!;
+  assert.equal(providerSheet.getCell('F2').value, 200);
+  assert.equal(providerSheet.getCell('G2').value, 800);
   assert.equal(workbook.worksheets[0].getCell('P5').value, 420);
   const sellerSheet = workbook.getWorksheet('3 Vendedores')!;
   assert.equal(sellerSheet.getCell('F2').value, 50);
@@ -764,8 +856,8 @@ test('commission uses the reservation method and is independent of collection pr
   assert.equal(f.hotelCashCommission, 10000);
   assert.equal(f.hotelDepositCommission, 20000);
   assert.equal(f.commissionProvisional, false);
-  assert.equal(f.providerCost, 20000);
-  assert.equal(f.margin, 70000);
+  assert.equal(f.providerCost, 80000);
+  assert.equal(f.margin, 10000);
   assert.equal(reservationFinancials(r(), []).hotelCommission, 10000);
   const cancelled = r(); cancelled.status = 'cancelled';
   assert.equal(reservationFinancials(cancelled, []).hotelCommission, 0);
@@ -792,6 +884,7 @@ test('extras are excluded from commissions, discounts and refunds reduce the bas
   assert.equal(reservationFinancials(reservation, [p(100000)]).hotelCommission, 8000);
   const f = reservationFinancials(reservation, [p(100000), p(10000, 'cash', { movementType: 'discount', status: 'recorded' }), p(10000, 'cash', { movementType: 'refund', status: 'refunded' })]);
   assert.equal(f.gross, 80000); assert.equal(f.hotelCommission, 6000); assert.equal(f.netPaid, 90000);
+  assert.equal(f.providerCost, 40000);
   assert.equal(signedPayment(p(10000, 'cash', { movementType: 'extra', status: 'recorded' })), 0);
 });
 test('money retained by hotels is a receivable, never BAFT cash', () => {
@@ -872,12 +965,12 @@ test('a past departure does not imply execution; completing the reservation enab
 });
 test('cancelling a performed service never erases its supplier obligation', () => {
   const d = data(); d.reservations[0].status = 'cancelled'; d.reservations[0].operations!.serviceExecuted = true;
-  assert.equal(reservationFinancials(d.reservations[0], d.payments).providerCost, 20000);
-  assert.equal(buildFinancialDashboard(d, 'ARS').obligations.find((o) => o.type === 'provider')!.payable, 20000);
+  assert.equal(reservationFinancials(d.reservations[0], d.payments).providerCost, 80000);
+  assert.equal(buildFinancialDashboard(d, 'ARS').obligations.find((o) => o.type === 'provider')!.payable, 80000);
 });
 test('allocated expenses reduce margin once; paying a supplier does not double its cost', () => {
   const f = reservationFinancials(r(), [p(100000)], [e('expense', 5000), e('provider_payment', 20000)]);
-  assert.equal(f.margin, 65000);
+  assert.equal(f.margin, 5000);
   assert.equal(f.allocatedExpenses, 5000);
 });
 test('sales channel and payment method filters combine with excursion and dates', () => {

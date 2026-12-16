@@ -442,7 +442,7 @@ test('la operación usa únicamente proveedores activos de la excursión y conse
     await assert.rejects(snapshotOperations({ ...EMPTY_RESERVATION_OPERATIONS, providerId }, packageOps, options), /no está disponible/);
   }
   const operations = await snapshotOperations({ ...EMPTY_RESERVATION_OPERATIONS, providerId: 'sur' }, packageOps, options);
-  assert.deepEqual(operations.providers, [{ providerId: 'sur', name: 'Operador Sur', rule }]);
+  assert.deepEqual(operations.providers, [{ providerId: 'sur', name: 'Operador Sur', rule, rateBasis: 'baft_commission', rateSource: 'catalog' }]);
   assert.equal('providerId' in operations, false);
   const single = await snapshotOperations(EMPTY_RESERVATION_OPERATIONS, { ...packageOps, providers: rules.slice(1) }, options);
   assert.equal(single.providers[0].providerId, 'norte');

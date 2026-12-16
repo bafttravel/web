@@ -1,4 +1,4 @@
-import { commissionRuleForMethod, dateKey, reservationFinancials, ruleAmount, type BusinessReservation } from './calculations.ts';
+import { commissionRuleForMethod, dateKey, providerCostIssueLabels, providerSplit, reservationFinancials, ruleAmount, type BusinessReservation } from './calculations.ts';
 import { currencyCode } from './currency.ts';
 import { effectiveLedger, providerPaymentsTotal } from './finance.ts';
 import { resolveHotelCommissions } from './hotel-commissions.ts';
@@ -37,8 +37,9 @@ function currentProviderRate(provider: Provider, catalog: CommercialCatalog): Pr
   const party = catalog.parties.get(provider.providerId);
   const configured = catalog.excursion?.providers?.find((item) => item.providerId === provider.providerId);
   const rule = commissionRuleSchema.safeParse(configured?.rule);
-  if (party?.kind !== 'provider' || !rule.success || (rule.data.value === 0 && !catalog.excursion?.costsComplete)) return null;
-  return { ...provider, rule: rule.data, rateSource: 'catalog', zeroCostConfirmed: rule.data.value === 0 };
+  if (party?.kind !== 'provider' || !rule.success) return null;
+  return { ...provider, rule: rule.data, rateBasis: 'baft_commission', rateSource: 'catalog',
+    zeroCostConfirmed: rule.data.value === 0 && catalog.excursion?.costsComplete === true };
 }
 
 export function liveCommercialRates<T extends BusinessReservation>(reservation: T, ledger: LedgerEntry[], catalog: CommercialCatalog): T {
@@ -110,10 +111,15 @@ type RateAmounts = { amount: number | null; paid: number | null; payable: number
 export type HistoricalRateRow = {
   id: string; reservationId: string; code: string; excursion: string; date: string; currency: string; party: string;
   review?: string; before?: RateAmounts; after?: RateAmounts;
+  baftCommission?: number;
 };
+
+export const historicalRateScopes = ['providers', 'hotels', 'all'] as const;
+export type HistoricalRateScope = typeof historicalRateScopes[number];
 
 export function planHistoricalRates(
   reservation: BusinessReservation, payments: PaymentRecord[], ledger: LedgerEntry[], catalog: CommercialCatalog, replaceCustom: boolean,
+  scope: HistoricalRateScope = 'all',
 ) {
   const operations = reservation.operations;
   const currency = currencyCode(reservation.currency);
@@ -135,19 +141,20 @@ export function planHistoricalRates(
   const providerAmounts = (cost: number | null, paid: number): RateAmounts => ({
     amount: cost, paid, payable: cost === null ? null : Math.max(0, cost - paid), ...(cost === null ? {} : { excess: Math.max(0, paid - cost) }),
   });
-  const needsProvider = reservation.status !== 'cancelled' || beforeFinance.serviceExecuted;
+  const needsProvider = scope !== 'hotels' && (reservation.status !== 'cancelled' || beforeFinance.serviceExecuted);
+  const needsHotel = scope !== 'providers' && (operations?.sellerHotelId || ledger.some(isHotelSettlement));
   if (!currencySchema.safeParse(currency).success) {
-    if (needsProvider || operations?.sellerHotelId || ledger.some(isHotelSettlement)) review('currency', 'Reserva', 'Moneda de reserva inválida o ausente.');
+    if (needsProvider || needsHotel) review('currency', 'Reserva', 'Moneda de reserva inválida o ausente.');
     return { rows, operations: undefined };
   }
   if (needsProvider && !operations?.providers?.length) review('providers', 'Proveedor', 'No hay un proveedor asignado a la reserva.');
-  if (!operations?.sellerHotelId && active.some(isHotelSettlement)) review('hotel', 'Hotel', 'Hay movimientos de hotel sin un hotel vendedor asignado.');
+  if (needsHotel && !operations?.sellerHotelId && active.some(isHotelSettlement)) review('hotel', 'Hotel', 'Hay movimientos de hotel sin un hotel vendedor asignado.');
   if (!operations) return { rows, operations: undefined };
 
   let next: ReservationOperations = { ...operations };
   let changed = false;
   const hotelId = operations.sellerHotelId;
-  if (hotelId && reservation.status !== 'cancelled') {
+  if (needsHotel && hotelId && reservation.status !== 'cancelled') {
     const name = catalog.parties.get(hotelId)?.name || operations.sellerHotelName || 'Hotel sin nombre';
     const rates = currentHotelRates(hotelId, catalog);
     const wrongMovements = active.some((entry) => isHotelSettlement(entry) &&
@@ -185,30 +192,31 @@ export function planHistoricalRates(
         rows.some((row) => row.id === `${reservation.id}:unassigned:${entry.counterpartyId}`)) continue;
       review(`unassigned:${entry.counterpartyId}`, catalog.parties.get(entry.counterpartyId)?.name || 'Proveedor', 'Hay pagos a un proveedor que no está asignado a la reserva.');
     }
-    next.providers = (operations.providers ?? []).map((provider) => {
+    if (operations.providers?.length > 1) {
+      review('providers', 'Proveedores', providerCostIssueLabels.multiple);
+    } else if (operations.providers?.length === 1) {
+      const [provider] = operations.providers;
       const id = provider.providerId;
       const name = catalog.parties.get(id)?.name || provider.name || 'Proveedor sin nombre';
       const current = currentProviderRate(provider, catalog);
-      const paid = providerPaymentsTotal(active, reservation.id, id, currency);
-      const cost = current && ruleAmount(current.rule, beforeFinance.base, reservation.people, currency);
-      if (!current || !beforeFinance.moneyComplete || cost === null || !Number.isSafeInteger(cost) ||
-        active.some((entry) => entry.kind === 'provider_payment' && entry.counterpartyId === id && currencyCode(entry.currency) !== currency)) {
-        review(id, name, 'No hay tarifa vigente válida o hay una moneda o un movimiento por revisar.');
-        return provider;
+      const { amount, commission, issue } = providerSplit(current?.rule, beforeFinance.base, reservation.people, currency);
+      if (current?.rule.value === 0 && !current.zeroCostConfirmed) {
+        review(id, name, providerCostIssueLabels.unconfirmed);
+      } else if (!current || !beforeFinance.moneyComplete || amount === null ||
+        active.some((entry) => entry.kind === 'provider_payment' && (entry.counterpartyId !== id || currencyCode(entry.currency) !== currency))) {
+        review(id, name, issue === 'excessive' ? providerCostIssueLabels.excessive : 'No hay comisión vigente válida o hay una moneda o un movimiento por revisar.');
+      } else if (!provider.rateBasis || customProviderRate(provider) || !sameProviderRule(provider.rule, current.rule) || beforeFinance.providerCostIssue) {
+        // Older snapshots recorded the rule as the provider's cost, even if its numeric value hasn't changed.
+        const previous = provider.rateBasis ? beforeFinance.providers[0].amount
+          : ruleAmount(provider.rule, beforeFinance.base, reservation.people, currency);
+        const paid = providerPaymentsTotal(active, reservation.id, id, currency);
+        rows.push({ ...common, id: `${reservation.id}:${id}`, party: name, baftCommission: commission,
+          before: providerAmounts(previous, paid), after: providerAmounts(amount, paid),
+        });
+        next.providers = [current];
+        changed = true;
       }
-      const custom = customProviderRate(provider);
-      if (sameProviderRule(provider.rule, current.rule) && (cost !== 0 || provider.zeroCostConfirmed || operations.costsComplete) && !(custom && replaceCustom)) return provider;
-      if (custom && !replaceCustom) {
-        review(id, name, 'Tarifa particular o de origen no confirmado conservada.');
-        return provider;
-      }
-      rows.push({ ...common, id: `${reservation.id}:${id}`, party: name,
-        before: providerAmounts(beforeFinance.providers.find((item) => item.providerId === id)?.amount ?? null, paid),
-        after: providerAmounts(cost, paid),
-      });
-      changed = true;
-      return current;
-    });
+    }
   }
   return { rows, operations: changed ? next : undefined };
 }
