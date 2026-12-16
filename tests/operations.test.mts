@@ -11,7 +11,7 @@ import { baftravelLiquidationWorkbook, excelWorkbook, financeTemplateWorkbook, h
 import { buildHotelAccounts, hotelAccountMatchesFilter, hotelAccountTotals, hotelReservationsWithoutCurrency, parseHotelSettlementAmount } from '../lib/operations/hotel-accounts.ts';
 import { createPaymentSearch } from '../lib/admin/payment-search.ts';
 import { paymentMoneyFormatter } from '../lib/admin/payments.ts';
-import { buildProviderPaymentRows, providerPaymentRowVisible, providerPaymentTotals } from '../lib/operations/provider-payments.ts';
+import { buildProviderPaymentRows, groupProviderPayments, providerPaymentRowVisible, providerPaymentTotals } from '../lib/operations/provider-payments.ts';
 import { hotelPaymentBatchSchema, providerPaymentBatchSchema, type FinancialCorrection } from '../lib/operations/payment-schemas.ts';
 import { recordSettlementBatch } from '../lib/operations/settlement-batch-server.ts';
 import { commissionRuleSchema, packageOperationsSchema, reservationOperationsSchema, reservationProviderRateSchema } from '../lib/operations/schemas.ts';
@@ -273,6 +273,11 @@ test('hotel accounts keep equal opposite debts open and export the same balances
   assert.equal(hotelAccountMatchesFilter(crossed, 'settled'), false);
   assert.deepEqual(crossed.reservations.map((row) => row.reservationId), ['cash', 'transfer']);
   assert.ok(createPaymentSearch('hotel.uno DEMO-123', 'ARS')?.hotelAccount(crossed));
+  const separate = buildHotelAccounts(parties, obligations, hotelReservationsWithoutCurrency(d.reservations), { byReservation: true });
+  assert.deepEqual(separate.map(account => [account.id, account.status]), [['h1', 'receivable'], ['h1', 'payable'], ['h2', 'review']]);
+  assert.deepEqual(hotelAccountTotals(separate), hotelAccountTotals([crossed, review, settled]));
+  const match = createPaymentSearch('hotel.uno DEMO-123', 'ARS')!;
+  assert.deepEqual(hotelAccountTotals(separate.filter(match.hotelAccount)), { payable: 0, receivable: 20000, review: 0 });
   const filtered = buildHotelAccounts(parties, obligations, hotelReservationsWithoutCurrency(d.reservations), { hotelId: 'h1', excursion: 'Glaciares' });
   assert.deepEqual(hotelAccountTotals(filtered), { payable: 0, receivable: 20000, review: 0 });
   assert.deepEqual(filtered[0].reservations.map(({ reservationId }) => reservationId), ['cash']);
@@ -290,6 +295,31 @@ test('hotel accounts keep equal opposite debts open and export the same balances
   assert.deepEqual(workbook.worksheets[1].getRow(2).values, [, 'Hotel 1', 200, 200, 0, 'Ambos tienen saldo pendiente', 'hotel.uno']);
   assert.equal(workbook.worksheets[1].getCell('D3').value, 'Por revisar');
   assert.equal(workbook.worksheets[2].getCell('E4').value, 'Sin moneda válida');
+});
+
+test('agrupar por proveedor suma la venta neta de liquidaciones y distingue lo pendiente de lo habilitado', async () => {
+  const d = data();
+  d.counterparties = [...commercialCatalog().parties.values()];
+  d.reservations[0].serviceExecutedAt = new Date('2026-11-06T03:00:00Z');
+  d.reservations.push({ ...r(), id: 'future' });
+  d.payments.push(p(5000, 'cash', { movementType: 'refund' }), p(2000, 'cash', { movementType: 'discount' }));
+  d.ledger.push(e('provider_payment', 10000));
+  const dashboard = buildFinancialDashboard(d, 'ARS');
+  const reservations = d.reservations.map(row => ({ ...row, netSale: dashboard.netSales.get(row.id) }));
+  const rows = buildProviderPaymentRows(dashboard.obligations, d.ledger, reservations, d.counterparties, 'ARS');
+  const group = groupProviderPayments(rows)[0];
+  assert.equal(group.netSale, 193000);
+  assert.equal(group.netSale, summarizeBaftravelLiquidation(buildBaftravelLiquidation(d, 'ARS').reservations).total);
+  assert.equal(group.paid, 10000);
+  assert.equal(group.pending, 143000);
+  assert.equal(group.payable, 63000);
+  assert.equal(group.waiting, 1);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await providerPaymentsWorkbook(rows, {
+    currency: 'ARS', provider: 'Todos', excursion: 'Todas', state: 'Todos', query: '', warning: '', grouped: true,
+  }));
+  assert.deepEqual(workbook.worksheets[1].getRow(2).values, [, 'Guía', 2, 1930, 100, 1430, 630, 1, 0]);
+  assert.equal(workbook.worksheets[2].getCell('J2').value, 930);
 });
 
 test('marcar un servicio histórico habilita el mismo saldo en proveedores y liquidaciones sin generar pagos', () => {

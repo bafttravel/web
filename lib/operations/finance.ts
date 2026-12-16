@@ -83,6 +83,12 @@ type FinanceObligation = {
   paymentExcess?: number; receiptExcess?: number;
 };
 
+function reservationNetSale(reservation: BusinessReservation, payments: PaymentRecord[]) {
+  const sale = computeVentaFinance(reservation, payments);
+  return Number.isSafeInteger(reservation.amountTotal) && Number.isSafeInteger(sale.billedTotal - sale.refunded)
+    ? Math.max(0, sale.billedTotal - sale.refunded) : null;
+}
+
 export function buildFinancialDashboard(data: ReportData, currency: string) {
   const reservations = sortFinanceRecordsByCreation(data.reservations.filter((r) => {
     const code = currencyCode(r.currency);
@@ -92,8 +98,11 @@ export function buildFinancialDashboard(data: ReportData, currency: string) {
   const paymentsByReservation = groupByReservation(data.payments);
   const ledgerByReservation = groupByReservation(data.ledger);
   const activeByReservation = groupByReservation(activeLedger);
+  const netSales = new Map<string, number | null>();
   const obligations = reservations.flatMap((r) => {
-    const f = reservationFinancials(r, paymentsByReservation.get(r.id) ?? [], ledgerByReservation.get(r.id) ?? []);
+    const payments = paymentsByReservation.get(r.id) ?? [];
+    const f = reservationFinancials(r, payments, ledgerByReservation.get(r.id) ?? []);
+    netSales.set(r.id, reservationNetSale(r, payments));
     const active = activeByReservation.get(r.id) ?? [];
     const rows: FinanceObligation[] = [];
     if (r.operations?.sellerHotelId) rows.push({ id: `${r.id}:hotel`, reservationId: r.id, reservationCode: r.reservationCode || 'Sin código', counterpartyId: r.operations.sellerHotelId, name: r.operations.sellerHotelName, type: 'hotel', date: r.date, excursion: r.packageTitle ?? r.experienceTitle ?? '', customer: r.customerName ?? '', people: r.people, payable: f.hotelPayable, receivable: f.hotelReceivable, provisional: f.hotelPaymentProvisional, receiptStatus: hotelReceiptStatus(f),
@@ -125,7 +134,7 @@ export function buildFinancialDashboard(data: ReportData, currency: string) {
       return { id: e.id, date: dateKey(e.occurredAt), method: e.method, amount: e.amount * sign * (e.kind === 'reversal' ? -1 : 1), note: e.note, reservationId: e.reservationId, counterpartyId: e.counterpartyId, receiptUrl: e.receiptUrl };
     }),
   ].sort((a, b) => b.date.localeCompare(a.date));
-  return { obligations, balances: [...balances.values()], cash, currencyIssues: currencyIssues(data), totals: { payable: obligations.filter((o) => o.type === 'hotel').reduce((s, o) => s + o.payable, 0), receivable: obligations.filter((o) => o.type === 'hotel').reduce((s, o) => s + o.receivable, 0), providers: obligations.filter((o) => o.type === 'provider').reduce((s, o) => s + o.payable, 0) } };
+  return { obligations, netSales, balances: [...balances.values()], cash, currencyIssues: currencyIssues(data), totals: { payable: obligations.filter((o) => o.type === 'hotel').reduce((s, o) => s + o.payable, 0), receivable: obligations.filter((o) => o.type === 'hotel').reduce((s, o) => s + o.receivable, 0), providers: obligations.filter((o) => o.type === 'provider').reduce((s, o) => s + o.payable, 0) } };
 }
 
 export type HotelBalanceObligation = ReturnType<typeof buildFinancialDashboard>['obligations'][number];
@@ -378,9 +387,7 @@ export function buildBaftravelLiquidation(data: ReportData, currency: string): B
         };
       });
       const providerCostIssue = finance.providerCostIssue ? providerCostIssueLabels[finance.providerCostIssue] : null;
-      const sale = computeVentaFinance(reservation, payments);
-      const total = Number.isSafeInteger(reservation.amountTotal) && Number.isSafeInteger(sale.billedTotal - sale.refunded)
-        ? Math.max(0, sale.billedTotal - sale.refunded) : null;
+      const total = reservationNetSale(reservation, payments);
       const commissionReviewReason = [
         providerCostIssue,
         finance.moneyComplete ? null : 'Movimiento sin moneda válida',

@@ -15,7 +15,7 @@ import AdminLayout from '@/components/admin/AdminLayout';
 import AdminPagination from '@/components/admin/AdminPagination';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Plus, Loader2, Search, X, User, Users, Sparkles, Globe2, GraduationCap, CheckCircle2, XCircle, Star, Music } from 'lucide-react';
+import { Plus, Loader2, Search, X, User, Users, Sparkles, Eye, Globe, Globe2, GraduationCap, CheckCircle2, XCircle, Star, Music } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
 import Link from 'next/link';
@@ -320,8 +320,29 @@ export default function PaquetesPage() {
           <DragDropTable
             items={paquetesPaginados}
             collectionName="paquetes"
-            viewPath="/paquete"
-            showActionIcons
+            renderActionLinks={(item, editHref) => (
+              <>
+                <Button asChild variant="ghost" size="icon-sm">
+                  <Link href={`${editHref}?editar=1`} aria-label={`Editar ${item.titulo}`} title="Editar excursión">
+                    <Eye aria-hidden="true" />
+                  </Link>
+                </Button>
+                {item.visible && item.slug ? (
+                  <Button asChild variant="ghost" size="icon-sm">
+                    <Link href={`/excursion/${encodeURIComponent(item.slug)}`} target="_blank" rel="noopener noreferrer"
+                      aria-label={`Ver ${item.titulo} en la web (nueva pestaña)`} title="Ver en la web">
+                      <Globe aria-hidden="true" />
+                    </Link>
+                  </Button>
+                ) : (
+                  <span title="La excursión no está disponible en la web">
+                    <Button type="button" variant="ghost" size="icon-sm" disabled aria-label="Vista web no disponible">
+                      <Globe aria-hidden="true" />
+                    </Button>
+                  </span>
+                )}
+              </>
+            )}
             columns={[
               {
                 key: 'orden',

@@ -35,7 +35,7 @@ export function createPaymentSearch(query: string, currency: string) {
   return {
     provider(row: ProviderPaymentRow) {
       const fields = [row.name, row.excursion, row.customer, row.reservationCode, row.date, adminDateLabel(row.date), providerPaymentStatusLabels[row.status]];
-      const amounts = [row.pending, row.paid];
+      const amounts = [row.pending, row.paid, ...(row.netSale == null ? [] : [row.netSale])];
       return matches(fields, amounts) || row.movements.some(({ payment, reversal }) =>
         matches([...fields, payment.note, payment.recordedBy, adminDateLabel(payment.occurredAt), paymentMethodLabel(payment.method),
           reversal ? 'Anulado' : 'Registrado', reversal?.note, payment.receiptUrl ? 'Comprobante' : undefined], [...amounts, payment.amount]));

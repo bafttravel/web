@@ -101,15 +101,17 @@ export function buildHotelAccounts(
   counterparties: readonly HotelAccountParty[],
   obligations: readonly HotelBalanceObligation[],
   missingCurrency: readonly HotelCurrencyReview[] = [],
-  { hotelId, excursion, from, to }: Omit<HotelBalanceFilters, 'state'> = {},
+  { hotelId, excursion, from, to, byReservation = false }: Omit<HotelBalanceFilters, 'state'> & { byReservation?: boolean } = {},
 ) {
   const matches = (row: HotelBalanceObligation | HotelCurrencyReview) =>
     (!hotelId || row.counterpartyId === hotelId) && (!excursion || row.excursion === excursion)
     && matchesDepartureRange(row.date, from, to);
   const accounts = new Map<string, HotelAccount>();
   const hotels = new Map(counterparties.filter((party) => party.kind === 'hotel').map((party) => [party.id, party]));
-  function getAccount(id: string, name: string) {
-    const existing = accounts.get(id);
+  function getAccount(id: string, name: string, reservationId = id) {
+    // The movement target is always the hotel, even when displaying a single reservation.
+    const key = byReservation ? reservationId : id;
+    const existing = accounts.get(key);
     if (existing) return existing;
     const party = hotels.get(id);
     const account: HotelAccount = {
@@ -117,17 +119,17 @@ export function buildHotelAccounts(
       reservations: [], missingCurrency: [], payable: 0, receivable: 0,
       payableNeedsReview: false, receivableNeedsReview: false, status: 'settled',
     };
-    accounts.set(id, account);
+    accounts.set(key, account);
     return account;
   }
-  if (!excursion && !from && !to) {
+  if (!byReservation && !excursion && !from && !to) {
     for (const party of hotels.values()) {
       if (!hotelId || party.id === hotelId) getAccount(party.id, party.name);
     }
   }
   for (const row of obligations) {
     if (row.type !== 'hotel' || !matches(row)) continue;
-    const account = getAccount(row.counterpartyId, row.name);
+    const account = getAccount(row.counterpartyId, row.name, row.reservationId);
     account.reservations.push(row);
     if (row.provisional) account.payableNeedsReview = true;
     else account.payable += row.payable;
@@ -136,7 +138,7 @@ export function buildHotelAccounts(
   }
   for (const row of missingCurrency) {
     if (!matches(row)) continue;
-    const account = getAccount(row.counterpartyId, row.name);
+    const account = getAccount(row.counterpartyId, row.name, row.reservationId);
     account.missingCurrency.push(row);
     account.payableNeedsReview = true;
     account.receivableNeedsReview = true;
@@ -144,6 +146,7 @@ export function buildHotelAccounts(
   for (const account of accounts.values()) {
     account.status = account.reservations.some((row) => row.paymentExcess || row.receiptExcess) ? 'review' : hotelAccountStatus(account);
   }
+  if (byReservation) return [...accounts.values()];
   return [...accounts.values()].sort((a, b) =>
     Number(a.status === 'settled') - Number(b.status === 'settled') ||
     Math.max(b.receivable, b.payable) - Math.max(a.receivable, a.payable) ||

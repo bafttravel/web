@@ -72,7 +72,7 @@ interface DragDropTableProps<T extends { id: string }> {
   onDuplicate?: (id: string) => void;
   editPath: string;
   viewPath?: string; // Ruta para ver el detalle del elemento
-  showActionIcons?: boolean;
+  renderActionLinks?: (item: T, editHref: string) => React.ReactNode;
   sort?: SortState;
   onSortChange?: (next: SortState) => void;
 }
@@ -85,7 +85,7 @@ interface SortableRowProps<T> {
   onDelete: (id: string) => void;
   onDuplicate?: (id: string) => void;
   isDragDisabled: boolean;
-  showActionIcons: boolean;
+  renderActionLinks?: (item: T, editHref: string) => React.ReactNode;
 }
 
 function SortableRow<T extends { id: string }>({ 
@@ -96,7 +96,7 @@ function SortableRow<T extends { id: string }>({
   onDelete,
   onDuplicate,
   isDragDisabled,
-  showActionIcons,
+  renderActionLinks,
 }: SortableRowProps<T>) {
   const {
     attributes,
@@ -146,20 +146,9 @@ function SortableRow<T extends { id: string }>({
         </TableCell>
       ))}
       <TableCell className="text-right pr-4 py-3">
-        {showActionIcons ? (
+        {renderActionLinks ? (
           <div className="flex items-center justify-end gap-1">
-            {viewHref && (
-              <Button asChild variant="ghost" size="icon-sm">
-                <Link href={viewHref} target="_blank" rel="noopener noreferrer" aria-label="Ver" title="Ver">
-                  <Eye aria-hidden="true" />
-                </Link>
-              </Button>
-            )}
-            <Button asChild variant="ghost" size="icon-sm">
-              <Link href={editHref} aria-label="Editar" title="Editar">
-                <Pencil aria-hidden="true" />
-              </Link>
-            </Button>
+            {renderActionLinks(item, editHref)}
             {onDuplicate && (
               <Button type="button" variant="ghost" size="icon-sm" aria-label="Duplicar" title="Duplicar" onClick={() => onDuplicate(item.id)}>
                 <Copy aria-hidden="true" />
@@ -228,7 +217,7 @@ export default function DragDropTable<T extends { id: string }>({
   onDuplicate,
   editPath,
   viewPath,
-  showActionIcons = false,
+  renderActionLinks,
   sort,
   onSortChange,
 }: DragDropTableProps<T>) {
@@ -496,9 +485,9 @@ export default function DragDropTable<T extends { id: string }>({
                       editPath={editPath}
                       viewPath={viewPath}
                       onDelete={onDelete}
-                       onDuplicate={onDuplicate}
-                       isDragDisabled={!dragMode}
-                       showActionIcons={showActionIcons}
+                      onDuplicate={onDuplicate}
+                      isDragDisabled={!dragMode}
+                      renderActionLinks={renderActionLinks}
                     />
                   ))
                 )}

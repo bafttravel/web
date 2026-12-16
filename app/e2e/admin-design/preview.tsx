@@ -121,7 +121,7 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
   const loadFinance = async (currency: string): Promise<FinanceData> => {
     const dashboard = buildFinancialDashboard(data, currency);
     const reservations = data.reservations.map(({ id, reservationCode, date, packageTitle, experienceTitle, customerName, currency, operations }) => ({
-      id, reservationCode, date, packageTitle, experienceTitle, customerName, currency,
+      id, reservationCode, date, packageTitle, experienceTitle, customerName, currency, netSale: dashboard.netSales.get(id),
       name: paymentReservationLabel({ reservationCode, packageTitle, experienceTitle, customerName }), hotelId: operations?.sellerHotelId ?? '',
     }));
     return { obligations: dashboard.obligations, balances: dashboard.balances, currencyIssues: dashboard.currencyIssues, totals: dashboard.totals, currency,

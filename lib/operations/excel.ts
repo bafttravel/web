@@ -9,7 +9,7 @@ import { liquidationPaymentLabels, type BaftravelLiquidationData } from './finan
 import { moneyMethodLabels, paymentPartsTotal } from './payment-allocation.ts';
 import { providerRuleLabel } from './reservation-provider.ts';
 import { hotelAccountStatusLabels, hotelAccountTotals, type HotelAccount } from './hotel-accounts.ts';
-import { providerPaymentStatusLabels, providerPaymentTotals, type ProviderPaymentRow } from './provider-payments.ts';
+import { groupProviderPayments, providerPaymentStatusLabels, providerPaymentTotals, type ProviderPaymentRow } from './provider-payments.ts';
 
 export type FinanceExcelTemplate = 'proveedores' | 'hoteles' | 'cobros-hoteles' | 'balance' | 'liquidaciones';
 export type FinanceExcelRow = Array<string | number | null>;
@@ -222,16 +222,22 @@ export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, stat
   }, { omitWholeCents: true });
 }
 
-export function providerPaymentsWorkbook(rows: readonly ProviderPaymentRow[], { currency, provider, excursion, state, query, warning, period }: {
-  currency: string; provider: string; excursion: string; state: string; query: string; warning: string; period?: string;
+export function providerPaymentsWorkbook(rows: readonly ProviderPaymentRow[], { currency, provider, excursion, state, query, warning, period, grouped }: {
+  currency: string; provider: string; excursion: string; state: string; query: string; warning: string; period?: string; grouped?: boolean;
 }) {
   const totals = providerPaymentTotals(rows);
   const money = paymentMoneyFormatter(currency);
-  return excelWorkbook([{ title: 'Pagos a proveedores', rows: rows.map((row) => ({
+  const sections: ReportSection[] = [{ title: 'Pagos a proveedores', rows: rows.map((row) => ({
     Proveedor: row.name, 'Fecha de excursión': row.date, Excursión: row.excursion, Reserva: row.reservationCode,
     'Saldo pendiente': row.pending, 'Monto pagado': row.paid, Estado: providerPaymentStatusLabels[row.status],
-    'Costo vigente': row.cost ?? null, 'Pago excedente por revisar': row.paymentExcess || '',
-  })) }], {
+    'Costo vigente': row.cost ?? null, 'Pago excedente por revisar': row.paymentExcess || '', 'Venta neta': row.netSale ?? 'Sin datos',
+  })) }];
+  if (grouped) sections.unshift({ title: 'Resumen por proveedor', rows: groupProviderPayments(rows).map(group => ({
+    Proveedor: group.name, Reservas: group.items.length, 'Venta neta': group.netSale ?? 'Sin datos',
+    'Monto pagado': group.paid, 'Saldo pendiente conocido': group.pending, 'Por pagar ahora': group.payable,
+    'Sin realizar': group.waiting, 'Por revisar': group.review,
+  })) });
+  return excelWorkbook(sections, {
     Moneda: currency, Proveedor: provider, Excursión: excursion, Estado: state, Búsqueda: query,
     'Fecha de excursión': period || 'Todos los períodos',
     'Por pagar ahora': money(totals.payable),

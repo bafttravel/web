@@ -29,11 +29,11 @@ export default function FinanceSkeleton({ view }: { view: PaymentView }) {
           <span className="h-10 w-56 max-w-full" />
         </div>
         <div className="admin-payment-filter-body">
-          <div className={`admin-payment-filters${liquidation ? '' : ' admin-payment-filters-accounts'}`}>
+          <div className="admin-payment-filters">
             <FilterShape />
             <FilterShape />
-            {liquidation && <FilterShape />}
-            <FilterShape className="admin-payment-filter-state" />
+            <FilterShape />
+            <FilterShape />
             <FilterShape />
             <FilterShape />
             <FilterShape className="admin-payment-filter-currency" />
@@ -42,7 +42,7 @@ export default function FinanceSkeleton({ view }: { view: PaymentView }) {
         </div>
       </div>
       {liquidation && <div className="liquidation-summary"><div className="liquidation-totals">
-        {[0, 1, 2].map(index => <div key={index} className="grid gap-3 rounded-xl bg-white p-4">
+        {[0, 1, 2, 3].map(index => <div key={index} className="grid gap-3 rounded-xl bg-white p-4">
           <span className="h-5 w-2/3" /><span className="h-7 w-1/2" /><span className="h-3 w-1/3" />
         </div>)}
       </div></div>}

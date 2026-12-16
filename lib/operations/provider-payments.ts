@@ -20,13 +20,13 @@ export type ProviderPaymentRow = {
   id: string; reservationId: string; reservationCode: string; counterpartyId: string;
   name: string; date: string; excursion: string; customer: string;
   pending: number | null; paid: number; status: ProviderPaymentStatus; movements: ProviderMovement[];
-  cost?: number | null; paymentExcess?: number;
+  cost?: number | null; paymentExcess?: number; netSale?: number | null;
 };
 
 export function buildProviderPaymentRows(
   obligations: readonly HotelBalanceObligation[],
   ledger: readonly LedgerEntry[],
-  reservations: readonly Pick<BusinessReservation, 'id' | 'reservationCode' | 'packageTitle' | 'experienceTitle' | 'date' | 'customerName' | 'currency'>[],
+  reservations: readonly (Pick<BusinessReservation, 'id' | 'reservationCode' | 'packageTitle' | 'experienceTitle' | 'date' | 'customerName' | 'currency'> & { netSale?: number | null })[],
   counterparties: readonly Pick<Counterparty, 'id' | 'name' | 'kind'>[],
   currency: string,
 ) {
@@ -55,7 +55,7 @@ export function buildProviderPaymentRows(
       id: row.id, reservationId: row.reservationId, reservationCode: row.reservationCode, counterpartyId: row.counterpartyId,
       name: providers.get(row.counterpartyId) || row.name || 'Proveedor sin nombre', date: row.date, excursion: row.excursion,
       customer: row.customer, pending: needsReview ? null : row.payable, paid: row.providerPaid ?? 0, status, movements,
-      cost: row.providerCost, paymentExcess: row.paymentExcess,
+      cost: row.providerCost, paymentExcess: row.paymentExcess, netSale: reservationsById.get(row.reservationId)?.netSale,
     });
   }
   // Preserve access to payments for providers or reservations no longer in the live obligations.
@@ -67,7 +67,7 @@ export function buildProviderPaymentRows(
       id, reservationId: payment.reservationId, reservationCode: reservation?.reservationCode || 'Sin código', counterpartyId: payment.counterpartyId,
       name: providers.get(payment.counterpartyId) || 'Proveedor sin nombre', date: reservation?.date ?? '',
       excursion: reservation?.packageTitle ?? reservation?.experienceTitle ?? '',
-      customer: reservation?.customerName ?? '', pending: null, status: 'historical', movements,
+      customer: reservation?.customerName ?? '', pending: null, status: 'historical', movements, netSale: reservation?.netSale,
       paid: movements.reduce((total, entry) => total + (entry.reversal ? 0 : entry.payment.amount), 0),
     });
   }
@@ -94,4 +94,22 @@ export function providerPaymentTotals(rows: readonly ProviderPaymentRow[]) {
     if (row.status === 'review') totals.review += 1;
   }
   return totals;
+}
+
+export function groupProviderPayments(rows: readonly ProviderPaymentRow[]) {
+  const groups = new Map<string, ProviderPaymentRow[]>();
+  for (const row of rows) {
+    const group = groups.get(row.counterpartyId) ?? [];
+    group.push(row);
+    groups.set(row.counterpartyId, group);
+  }
+  return Array.from(groups, ([id, items]) => {
+    const totals = providerPaymentTotals(items);
+    const sales = new Map(items.map(row => [row.reservationId, row.netSale]));
+    const netSale = [...sales.values()].reduce<number | null>((sum, value) =>
+      sum === null || value == null ? null : sum + value, 0);
+    const pending = items.reduce<number | null>((sum, row) =>
+      row.pending === null ? sum : (sum ?? 0) + row.pending, null);
+    return { id, name: items[0].name, items, netSale, pending, ...totals };
+  });
 }

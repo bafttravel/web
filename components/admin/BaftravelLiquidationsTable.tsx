@@ -1,7 +1,7 @@
 'use client';
 
 import { Fragment, useId, useState, type ReactNode } from 'react';
-import { ArrowDownLeft, ArrowRight, ArrowUpRight, Buildings, CaretDown, CheckCircle, CircleHalf, Clock, Handshake, Hourglass, UserCircle, WarningCircle, X } from '@phosphor-icons/react';
+import { ArrowDownLeft, ArrowRight, ArrowUpRight, Buildings, CaretDown, ChartBar, CheckCircle, CircleHalf, Clock, Handshake, Hourglass, UserCircle, WarningCircle, X } from '@phosphor-icons/react';
 import { Button } from '@/components/ui/button';
 import { adminDateLabel } from '@/lib/admin/dates';
 import { paymentMoneyFormatter } from '@/lib/admin/payments';
@@ -35,6 +35,9 @@ export function LiquidationTotals({ rows, money, state, onStateChange }: {
   onStateChange: (state: string) => void;
 }) {
   const summary = summarizeBaftravelLiquidation(rows);
+  const calculated = summary.count - summary.commissionNeedsReview;
+  const resultPending = summary.count > 0 && calculated === 0;
+  const reservationCount = `${summary.count} ${summary.count === 1 ? 'reserva' : 'reservas'}`;
   const cards = [
     { id: 'payable', label: 'Por pagar ahora', value: money(summary.payable), icon: ArrowUpRight, action: 'Ver pagos' },
     { id: 'receivable', label: 'Por cobrar a hoteles', value: money(summary.receivable), icon: ArrowDownLeft, action: 'Ver cobros' },
@@ -58,6 +61,16 @@ export function LiquidationTotals({ rows, money, state, onStateChange }: {
           </span>}
         </button>;
       })}
+      <article data-tone="result" aria-label="Resultado BAFT">
+        <div className="liquidation-total-main">
+          <span className="liquidation-total-label"><ChartBar size={19} weight="bold" aria-hidden="true" />Resultado BAFT</span>
+          <strong>{resultPending ? 'Por revisar' : money(summary.commission)}</strong>
+          <span className="liquidation-total-action">
+            {resultPending ? `${reservationCount} sin calcular`
+              : summary.commissionNeedsReview ? `Parcial · ${calculated} de ${reservationCount}` : reservationCount}
+          </span>
+        </div>
+      </article>
     </div>
   </section>;
 }

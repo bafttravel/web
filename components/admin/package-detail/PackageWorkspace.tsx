@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   ArrowLeft,
   CalendarDays,
@@ -128,7 +129,15 @@ export default function PackageWorkspace({
   orderPending: boolean;
   originalAddons: PackageFormProps['addons'];
 }) {
-  const [editing, setEditing] = useState(false);
+  const startEditing = useSearchParams().get('editar') === '1';
+  const [editing, setEditing] = useState(startEditing);
+  useEffect(() => {
+    // Consume the shortcut once so saving or cancelling can remount the read-only view.
+    if (!startEditing) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('editar');
+    window.history.replaceState(null, '', url);
+  }, [startEditing]);
   const [sub, setSub] = useState(0);
   const [selection, select] = useState('');
   const [reading, setReading] = useState(false);

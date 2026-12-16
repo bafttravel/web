@@ -1,29 +1,31 @@
 'use client';
 
-import { ArrowDownLeft, ArrowUpRight, ArrowsLeftRight, ClockCounterClockwise, Copy, Eye } from '@phosphor-icons/react';
+import { ArrowDownLeft, ArrowUpRight, ArrowsLeftRight, Copy, Eye } from '@phosphor-icons/react';
 import type { ComponentProps } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { adminDateLabel, dateOnly } from '@/lib/admin/dates';
 import type { HotelBalanceObligation } from '@/lib/operations/finance';
-import { canOffsetHotelAccount, hotelAccountStatusLabels, type HotelAccount, type HotelAccountMovement } from '@/lib/operations/hotel-accounts';
+import { canSettleHotelReservation, hotelAccountStatusLabels, type HotelAccount, type HotelAccountMovement } from '@/lib/operations/hotel-accounts';
 
 type Props = {
   accounts: HotelAccount[];
+  grouped: boolean;
+  offsetHotels: ReadonlySet<string>;
   money: (amount: number) => string;
   busy: boolean;
   settle: (kind: HotelAccountMovement, hotelId: string, reservation?: HotelBalanceObligation) => void;
   openDetail: (accountId: string, trigger: HTMLButtonElement) => void;
+  openReservation: (reservationId: string, trigger: HTMLButtonElement) => void;
   emptyMessage: string;
 };
 
 const headers = ['Hotel', 'Fecha de excursión', 'Excursión / reserva', 'Monto', 'Estado', 'Acciones'];
 const hotelActions = {
-  hotel_receipt: { label: 'Registrar recepción', icon: ArrowDownLeft },
-  hotel_payment: { label: 'Registrar pago', icon: ArrowUpRight },
+  hotel_receipt: { label: 'Cobrar', icon: ArrowDownLeft },
+  hotel_payment: { label: 'Pagar', icon: ArrowUpRight },
   offset: { label: 'Compensar', icon: ArrowsLeftRight },
   detail: { label: 'Ver detalle', icon: Eye },
-  history: { label: 'Ver historial', icon: ClockCounterClockwise },
 };
 
 function HotelActionButton({ action, disabled, onClick }: Pick<ComponentProps<typeof Button>, 'disabled' | 'onClick'> & { action: keyof typeof hotelActions }) {
@@ -54,16 +56,16 @@ function summarizeReservations(account: HotelAccount) {
 
 function AccountAmounts({ account, money }: Pick<Props, 'money'> & { account: HotelAccount }) {
   const sides = [
-    { side: 'receivable', label: 'Por cobrar', amount: account.receivable, review: account.receivableNeedsReview },
-    { side: 'payable', label: 'Por pagar', amount: account.payable, review: account.payableNeedsReview },
+    { side: 'receivable', label: 'Por cobrar', icon: ArrowDownLeft, amount: account.receivable, review: account.receivableNeedsReview },
+    { side: 'payable', label: 'Por pagar', icon: ArrowUpRight, amount: account.payable, review: account.payableNeedsReview },
   ];
   return <dl className="admin-hotel-account-amounts">
     <div className="admin-hotel-account-net">
       <dt>Saldo neto</dt>
       <dd>{account.status === 'review' ? <span className="admin-balance-review">Por revisar</span> : money(account.receivable - account.payable)}</dd>
     </div>
-    {sides.map(({ side, label, amount, review }) => <div key={side} data-side={side}>
-      <dt>{label}</dt>
+    {sides.map(({ side, label, icon: Icon, amount, review }) => <div key={side} data-side={side} className="liquidation-amount" data-tone={side} title={label}>
+      <dt><Icon size={15} weight="bold" aria-hidden="true" /><span className="sr-only">{label}</span></dt>
       <dd>
         {(!review || amount > 0) && <span>{money(amount)}</span>}
         {review && <span className="admin-balance-review">{amount > 0 ? 'Importe parcial' : 'Por revisar'}</span>}
@@ -87,27 +89,31 @@ export function HotelPaymentAlias({ alias, hotelName }: { alias: string; hotelNa
   </span>;
 }
 
-export default function HotelAccountsList({ accounts, money, busy, settle, openDetail, emptyMessage }: Props) {
+export default function HotelAccountsList({ accounts, grouped, offsetHotels, money, busy, settle, openDetail, openReservation, emptyMessage }: Props) {
   return <div className="admin-data-table admin-hotel-accounts overflow-x-auto">
-    <table role="table" aria-label="Saldos por hotel">
+    <table role="table" aria-label={grouped ? 'Saldos por hotel' : 'Saldos de hoteles por reserva'}>
       <thead role="rowgroup"><tr role="row">{headers.map((header) => <th key={header} scope="col" role="columnheader">{header}</th>)}</tr></thead>
       <tbody role="rowgroup">{accounts.map((account) => {
         const summary = summarizeReservations(account);
-        return <tr key={account.id} className="admin-hotel-account-row" role="row">
+        const reservation = grouped ? undefined : account.reservations[0];
+        const reservationId = grouped ? undefined : (reservation ?? account.missingCurrency[0]).reservationId;
+        const canOffset = offsetHotels.has(account.id) && (grouped || (reservation && canSettleHotelReservation(reservation, 'offset')));
+        return <tr key={reservationId ?? account.id} className="admin-hotel-account-row" role="row">
           <th scope="row" role="rowheader"><strong>{account.name}</strong>{!account.inCatalog && <p className="admin-cell-secondary">Hotel fuera del catálogo</p>}</th>
           <td role="cell" data-label="Fecha de excursión"><div>
             {summary.date}{summary.dateNote && <p className="admin-cell-secondary">{summary.dateNote}</p>}
           </div></td>
           <td role="cell" data-label="Excursión / reserva"><div>
             <strong>{summary.excursion}</strong>{summary.reservation && <p className="admin-cell-secondary">{summary.reservation}</p>}
+            {reservation?.customer && <p className="admin-cell-secondary">{reservation.customer}</p>}
           </div></td>
           <td role="cell" data-label="Monto"><AccountAmounts account={account} money={money} /></td>
           <td role="cell" data-label="Estado"><span className="admin-hotel-account-status" data-status={account.status}>{hotelAccountStatusLabels[account.status]}</span></td>
           <td role="cell"><div className="admin-hotel-account-actions">
-            {account.inCatalog && account.receivable > 0 && <HotelActionButton action="hotel_receipt" disabled={busy} onClick={() => settle('hotel_receipt', account.id)} />}
-            {account.inCatalog && account.payable > 0 && <HotelActionButton action="hotel_payment" disabled={busy} onClick={() => settle('hotel_payment', account.id)} />}
-            {canOffsetHotelAccount(account) && <HotelActionButton action="offset" disabled={busy} onClick={() => settle('offset', account.id)} />}
-            <HotelActionButton action={account.status === 'settled' ? 'history' : 'detail'} onClick={(event) => openDetail(account.id, event.currentTarget)} />
+            {account.inCatalog && account.receivable > 0 && <HotelActionButton action="hotel_receipt" disabled={busy} onClick={() => settle('hotel_receipt', account.id, reservation)} />}
+            {account.inCatalog && account.payable > 0 && <HotelActionButton action="hotel_payment" disabled={busy} onClick={() => settle('hotel_payment', account.id, reservation)} />}
+            {canOffset && <HotelActionButton action="offset" disabled={busy} onClick={() => settle('offset', account.id, reservation)} />}
+            <HotelActionButton action="detail" onClick={(event) => reservationId ? openReservation(reservationId, event.currentTarget) : openDetail(account.id, event.currentTarget)} />
           </div></td>
         </tr>;
       })}</tbody>

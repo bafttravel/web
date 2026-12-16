@@ -1,17 +1,19 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { Fragment, useRef, useState } from 'react';
+import { ArrowUpRight, CaretDown, CheckCircle, Clock, Eye, WarningCircle } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { adminDateLabel, argentinaDateKey, resolveAdminMovementDate } from '@/lib/admin/dates';
 import { operationsFetch } from '@/lib/operations/client';
-import { MAX_PROVIDER_BATCH_SIZE, providerPaymentStatusLabels, type ProviderPaymentRow } from '@/lib/operations/provider-payments';
+import { MAX_PROVIDER_BATCH_SIZE, providerPaymentStatusLabels, type groupProviderPayments, type ProviderPaymentRow } from '@/lib/operations/provider-payments';
 import AdminDatePicker from './AdminDatePicker';
 
 type Props = {
   rows: ProviderPaymentRow[];
+  groups?: ReturnType<typeof groupProviderPayments>;
   currency: string;
   money: (amount: number) => string;
   busy: boolean;
@@ -110,17 +112,37 @@ function ProviderPaymentBatchDialog({ rows, currency, money, preview, close, ref
   </Dialog>;
 }
 
-export default function ProviderPaymentsList({ rows, currency, money, busy, preview, emptyMessage, view, pay, refresh }: Props) {
+function ProviderAmounts({ paid, pending, money, warning, waiting }: Pick<ProviderPaymentRow, 'paid' | 'pending'> & Pick<Props, 'money'> & {
+  warning?: string; waiting?: string;
+}) {
+  return <div className="provider-amounts">
+    <span className="liquidation-amount" data-tone="settled" title="Pagado">
+      <CheckCircle size={15} weight="bold" aria-hidden="true" /><span className="sr-only">Pagado: </span>{money(paid)}
+    </span>
+    {pending !== null && <span className="liquidation-amount" data-tone="payable" title={waiting || 'Por pagar'}>
+      {waiting ? <Clock size={15} weight="bold" aria-hidden="true" /> : <ArrowUpRight size={15} weight="bold" aria-hidden="true" />}
+      <span className="sr-only">Por pagar: </span>{money(pending)}
+    </span>}
+    {warning && <span className="liquidation-amount" data-tone="review" title={warning}>
+      <WarningCircle size={16} weight="bold" aria-hidden="true" /><span className="sr-only">{warning}</span>
+    </span>}
+  </div>;
+}
+
+export default function ProviderPaymentsList({ rows, groups, currency, money, busy, preview, emptyMessage, view, pay, refresh }: Props) {
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [expanded, setExpanded] = useState<string>();
   const [batch, setBatch] = useState<ProviderPaymentRow[] | null>(null);
   const payableRows = rows.filter((row) => row.status === 'ready');
   const selection = payableRows.filter((row) => selected.has(row.id));
   const selectVisible = payableRows.slice(0, MAX_PROVIDER_BATCH_SIZE);
   const allSelected = selectVisible.length > 0 && selectVisible.every((row) => selected.has(row.id));
-  const toggle = (id: string) => {
+  const toggle = (items: ProviderPaymentRow[], checked: boolean) => {
     const next = new Set(selection.map((row) => row.id));
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
+    for (const { id } of items) {
+      if (!checked) next.delete(id);
+      else if (next.size < MAX_PROVIDER_BATCH_SIZE) next.add(id);
+    }
     setSelected(next);
   };
   const reload = async () => {
@@ -129,40 +151,85 @@ export default function ProviderPaymentsList({ rows, currency, money, busy, prev
     setBatch(null);
   };
 
+  const renderRow = (row: ProviderPaymentRow) => {
+    const canPay = row.status === 'ready';
+    const checked = canPay && selected.has(row.id);
+    const warning = row.paymentExcess ? `Pago excedente: ${money(row.paymentExcess)}` : row.status === 'review' ? 'Por revisar' : undefined;
+    return <tr key={row.id} role="row" className={groups ? 'provider-child' : undefined}>
+      <td role="cell"><input type="checkbox" aria-label={`Seleccionar ${row.reservationCode} · ${row.name}`} checked={checked}
+        disabled={!canPay || busy || (!checked && selection.length >= MAX_PROVIDER_BATCH_SIZE)} onChange={() => toggle([row], !checked)} /></td>
+      <td role="cell">{row.name}<span className="sr-only">{providerPaymentStatusLabels[row.status]}</span></td>
+      <td role="cell" data-label="Fecha de excursión">{row.date === 'sin-fecha' ? 'A coordinar' : adminDateLabel(row.date)}</td>
+      <td role="cell" data-label="Excursión / reserva"><div><strong>{row.excursion || 'Sin excursión'}</strong>
+        <p className="admin-cell-secondary">{[row.reservationCode, row.customer].filter(Boolean).join(' · ')}</p></div></td>
+      <td role="cell" data-label="Venta neta">{row.netSale == null ? '—' : money(row.netSale)}</td>
+      <td role="cell" data-label="Monto"><ProviderAmounts money={money} paid={row.paid} pending={row.pending} warning={warning}
+        waiting={row.status === 'waiting' ? providerPaymentStatusLabels.waiting : undefined} /></td>
+      <td role="cell" data-label="Acciones"><div className="liquidation-row-actions">
+        {canPay && <Button size="icon-sm" variant="outline" title="Pagar" aria-label="Pagar" aria-haspopup="dialog" disabled={busy} onClick={() => pay(row)}>
+          <ArrowUpRight size={16} aria-hidden="true" />
+        </Button>}
+        <Button size="icon-sm" variant="outline" title="Ver detalle" aria-haspopup="dialog" aria-label={`Ver detalle de la reserva ${row.reservationCode}`}
+          onClick={(event) => view(row, event.currentTarget)}><Eye size={16} aria-hidden="true" /></Button>
+      </div></td>
+    </tr>;
+  };
+
   return <div className="space-y-3">
     {selection.length > 0 && <div className="admin-provider-selection">
       <p role="status">{selection.length} {selection.length === 1 ? 'fila seleccionada' : 'filas seleccionadas'} · <strong>{money(selection.reduce((sum, row) => sum + (row.pending ?? 0), 0))}</strong></p>
-      {selection.length > 1 && <Button disabled={busy} onClick={() => setBatch(selection)}>Pagar selección ({selection.length})</Button>}
+      <Button disabled={busy} onClick={() => selection.length === 1 ? pay(selection[0]) : setBatch(selection)}>Pagar selección ({selection.length})</Button>
       <Button variant="ghost" disabled={busy} onClick={() => setSelected(new Set())}>Limpiar selección</Button>
     </div>}
     {payableRows.length > MAX_PROVIDER_BATCH_SIZE && <p className="admin-caption">Se pueden registrar hasta {MAX_PROVIDER_BATCH_SIZE} filas por lote.</p>}
     <div className="admin-data-table admin-provider-payments overflow-x-auto">
-      <table aria-label="Pagos a proveedores"><thead><tr>
+      <table aria-label="Pagos a proveedores" role="table"><thead role="rowgroup"><tr role="row">
         <th scope="col"><input type="checkbox" aria-label={`Seleccionar hasta ${MAX_PROVIDER_BATCH_SIZE} pagos visibles`} checked={allSelected}
           disabled={busy || !selectVisible.length} onChange={() => setSelected(new Set(allSelected ? [] : selectVisible.map((row) => row.id)))} /></th>
-        {['Proveedor', 'Fecha de excursión', 'Excursión / reserva', 'Monto', 'Acciones'].map((label) => <th scope="col" key={label}>{label}</th>)}
-      </tr></thead><tbody>
-        {rows.map((row) => {
-          const canPay = row.status === 'ready';
-          const checked = canPay && selected.has(row.id);
-          const showPaid = row.status === 'settled' || row.status === 'historical';
-          return <tr key={row.id}>
-            <td><input type="checkbox" aria-label={`Seleccionar ${row.reservationCode} · ${row.name}`} checked={checked}
-              disabled={!canPay || busy || (!checked && selection.length >= MAX_PROVIDER_BATCH_SIZE)} onChange={() => toggle(row.id)} /></td>
-            <td>{row.name}</td>
-            <td>{row.date === 'sin-fecha' ? 'A coordinar' : adminDateLabel(row.date)}</td>
-            <td><strong>{row.excursion || 'Sin excursión'}</strong><p className="admin-cell-secondary">{[row.reservationCode, row.customer].filter(Boolean).join(' · ')}</p></td>
-            <td>
-              <strong className="whitespace-nowrap tabular-nums">{showPaid ? money(row.paid) : row.pending === null ? 'Por revisar' : money(row.pending)}</strong>
-              <p className="admin-cell-secondary">{providerPaymentStatusLabels[row.status]}{(canPay || row.status === 'waiting' || row.status === 'review') && row.paid > 0 ? ` · Ya pagado: ${money(row.paid)}` : ''}</p>
-              {!!row.paymentExcess && <p className="admin-balance-review">Pago excedente: {money(row.paymentExcess)}</p>}
-            </td>
-            <td><div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" aria-haspopup="dialog" aria-label={`Ver detalle de la reserva ${row.reservationCode}`}
-                onClick={(event) => view(row, event.currentTarget)}>Ver</Button>
-              {canPay && <Button size="sm" variant="outline" disabled={busy} onClick={() => pay(row)}>Pagar</Button>}
-            </div></td>
-          </tr>;
+        {['Proveedor', 'Fecha de excursión', 'Excursión / reserva', 'Venta neta', 'Monto', 'Acciones'].map((label) => <th scope="col" key={label}>{label}</th>)}
+      </tr></thead><tbody role="rowgroup">
+        {!groups ? rows.map(renderRow) : groups.map(group => {
+          const open = expanded === group.id;
+          const eligible = group.items.filter(row => row.status === 'ready');
+          const chosen = eligible.filter(row => selected.has(row.id));
+          const count = chosen.length;
+          const paymentRows = count ? chosen : eligible;
+          const paymentLabel = count ? `Pagar selección de ${group.name} (${count})` : `Pagar a ${group.name}`;
+          const dates = group.items.map(row => row.date).filter(date => date && date !== 'sin-fecha').sort();
+          const excursions = new Set(group.items.map(row => row.excursion).filter(Boolean));
+          const label = open ? 'Ocultar reservas' : 'Ver reservas';
+          return <Fragment key={group.id}>
+            <tr role="row" className="provider-group" data-expanded={open}>
+              <td role="cell"><input type="checkbox" aria-label={`Seleccionar pagos de ${group.name}`}
+                ref={input => { if (input) input.indeterminate = count > 0 && count < eligible.length; }}
+                checked={count > 0 && count === eligible.length}
+                disabled={busy || !eligible.length || (!count && selection.length >= MAX_PROVIDER_BATCH_SIZE)}
+                onChange={() => toggle(eligible, !count)} /></td>
+              <td role="cell"><strong>{group.name}</strong></td>
+              <td role="cell" data-label="Fecha de excursión">{dates.length ? adminDateLabel(dates[0]) : 'A coordinar'}
+                {dates.length && dates[0] !== dates.at(-1) ? ` – ${adminDateLabel(dates.at(-1)!)}` : null}</td>
+              <td role="cell" data-label="Excursión / reserva"><div>
+                <strong>{excursions.size > 1 ? `${excursions.size} excursiones` : [...excursions][0] || 'Sin excursión'}</strong>
+                <p className="admin-cell-secondary">{group.items.length} {group.items.length === 1 ? 'reserva' : 'reservas'}</p>
+              </div></td>
+              <td role="cell" data-label="Venta neta">{group.netSale == null ? '—' : money(group.netSale)}</td>
+              <td role="cell" data-label="Monto"><ProviderAmounts paid={group.paid} pending={group.pending} money={money}
+                warning={group.review ? `${group.review} por revisar` : undefined}
+                waiting={group.waiting ? `${group.waiting} sin realizar` : undefined} /></td>
+              <td role="cell" data-label="Acciones"><div className="liquidation-row-actions">
+                {paymentRows.length > 0 && paymentRows.length <= MAX_PROVIDER_BATCH_SIZE && <Button size="icon-sm" variant="outline"
+                  title={paymentLabel} aria-label={paymentLabel} aria-haspopup="dialog" disabled={busy}
+                  onClick={() => paymentRows.length === 1 ? pay(paymentRows[0]) : setBatch(paymentRows)}>
+                  <ArrowUpRight size={16} aria-hidden="true" />
+                </Button>}
+                <Button size="icon-sm" variant="outline" title={label} aria-label={`${label} de ${group.name}`} aria-expanded={open}
+                  onClick={() => setExpanded(open ? undefined : group.id)}>
+                  <CaretDown size={16} aria-hidden="true" className={open ? 'rotate-180' : undefined} />
+                </Button>
+              </div></td>
+            </tr>
+            {open && group.items.map(renderRow)}
+          </Fragment>;
         })}
       </tbody></table>
       {!rows.length && <p className="dash-empty">{emptyMessage}</p>}

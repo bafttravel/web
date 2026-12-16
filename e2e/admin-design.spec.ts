@@ -1110,6 +1110,7 @@ test('liquidation cards and state filter stay in sync and clear alongside search
   const state = filters.getByRole('combobox', { name: 'Estado de liquidación' });
   const reset = filters.getByRole('button', { name: 'Limpiar filtros' });
   const totals = page.getByRole('region', { name: 'Saldos de las liquidaciones listadas' });
+  const result = totals.getByRole('article', { name: 'Resultado BAFT' });
   const cards = totals.getByRole('button');
   const table = page.getByRole('table', { name: 'Liquidaciones BAFT' });
   const rows = table.locator('tbody tr');
@@ -1117,8 +1118,10 @@ test('liquidation cards and state filter stay in sync and clear alongside search
   await expect(page.getByRole('heading', { name: /^(Reservas|Resultado BAFT|Canal WhatsApp|Canal Front)$/ })).toHaveCount(0);
   await expect(reset).toHaveCount(0);
   await expect(cards).toHaveCount(3);
-  const colors = await cards.evaluateAll(items => items.map(item => getComputedStyle(item).backgroundColor));
-  expect(new Set(colors).size).toBe(3);
+  await expect(result).toContainText('Parcial · 30 de 32 reservas');
+  await expect(result.locator('strong')).toHaveText(/\$\s*255\.060$/);
+  const colors = await totals.locator('[data-tone]').evaluateAll(items => items.map(item => getComputedStyle(item).backgroundColor));
+  expect(new Set(colors).size).toBe(4);
   await readyForScreenshot(page);
   await page.screenshot({ path: testInfo.outputPath('liquidaciones.png') });
   const review = totals.getByRole('button', { name: /Reservas por revisar/ });
@@ -1126,6 +1129,8 @@ test('liquidation cards and state filter stay in sync and clear alongside search
   expect(reviewCount).toBeGreaterThan(0);
   await review.click();
   await expect(rows).toHaveCount(reviewCount);
+  await expect(result.locator('strong')).toHaveText(/\$\s*246\.520$/);
+  await expect(result).toContainText('Parcial · 29 de 31 reservas');
   await expect(state).toHaveValue('review');
   await expect(review).toHaveAttribute('aria-pressed', 'true');
   await review.press('Enter');
@@ -1143,6 +1148,9 @@ test('liquidation cards and state filter stay in sync and clear alongside search
   await expect(state).toHaveValue('payable');
   await expect(rows).toHaveCount(1);
   await expect(payments.locator('strong')).toHaveText(/\$\s*121\.560/);
+  await expect(result.locator('strong')).toHaveText(/\$\s*8\.540$/);
+  await expect(result).toContainText('1 reserva');
+  await expect(result).not.toContainText('Parcial');
   await expect(payments.locator('b')).toHaveText([/\$\s*105\.000/, /\$\s*16\.560/, /\$\s*0/]);
   for (const width of [1280, 768, 390, 320]) {
     await page.setViewportSize({ width, height: 980 });
@@ -1201,6 +1209,9 @@ test('liquidation shows the hotel, providers and seller with correct amounts and
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText('Sin costo de proveedor cargado');
   await expect(page.getByRole('button', { name: /Reservas por revisar/ }).locator('strong')).toHaveText('1');
+  const result = page.getByRole('article', { name: 'Resultado BAFT' });
+  await expect(result.locator('strong')).toHaveText('Por revisar');
+  await expect(result).toContainText('1 reserva sin calcular');
 });
 
 test('payment lists search live and liquidation keeps matching reservations together', async ({ page }) => {
@@ -1213,7 +1224,7 @@ test('payment lists search live and liquidation keeps matching reservations toge
   await expect(rows.first()).toContainText('DEMO-1000');
   await search.fill('MOVIMIENTO DEMO-1001 1000,00');
   await expect(rows).toHaveCount(1);
-  await expect(rows.first()).toContainText('Ya pagado');
+  await expect(rows.first().locator('[title="Pagado"]')).toContainText(/\$\s*1\.000$/);
 
   await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
   const balance = page.locator('.admin-hotel-balance-metrics > div').first().locator('strong');
@@ -1422,7 +1433,7 @@ test('payment tasks constrain parties and reset forms without mixing payment con
   await dialog.getByRole('button', { name: 'Cerrar', exact: true }).click();
   await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
   const hotelRow = (name: string) => page.locator('.admin-hotel-account-row').filter({ hasText: name });
-  await hotelRow('Hostería del Bosque').getByRole('button', { name: 'Registrar pago', exact: true }).click();
+  await hotelRow('Hostería del Bosque').getByRole('button', { name: 'Pagar', exact: true }).click();
   const hotelPayment = page.getByRole('dialog', { name: 'Pago a hotel', exact: true });
   await expect(hotelPayment).toContainText('Hostería del Bosque · ARS');
   await expect(hotelPayment.getByRole('checkbox', { name: 'Seleccionar DEMO-1000', exact: true })).toHaveCount(0);
@@ -1432,7 +1443,7 @@ test('payment tasks constrain parties and reset forms without mixing payment con
   await expect(hotelPayment.locator('li[data-selected="true"]')).toHaveCount(await hotelPayment.getByRole('listitem').count());
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
   const lago = hotelRow('Hotel Lago Austral');
-  await lago.getByRole('button', { name: 'Registrar recepción', exact: true }).click();
+  await lago.getByRole('button', { name: 'Cobrar', exact: true }).click();
   await expect(dialog).toContainText('Hotel Lago Austral · ARS');
   await dialog.getByRole('checkbox', { name: 'Seleccionar DEMO-1000', exact: true }).check();
   const receiptAmount = dialog.getByRole('textbox', { name: 'Importe de DEMO-1000', exact: true });
@@ -1489,7 +1500,7 @@ test('hotel receipt selects filtered reservations, allows partial amounts, and e
   const excursion = page.getByRole('combobox', { name: 'Excursión', exact: true });
   await chooseCatalog(excursion, 'Perito Moreno');
   const hotel = page.locator('.admin-hotel-account-row').filter({ hasText: 'Hotel Lago Austral' });
-  await hotel.getByRole('button', { name: 'Registrar recepción', exact: true }).click();
+  await hotel.getByRole('button', { name: 'Cobrar', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Pago de hotel a BAFT', exact: true });
   const choices = dialog.getByRole('list', { name: 'Reservas del movimiento' });
   const confirm = dialog.getByRole('button', { name: 'Confirmar recepción', exact: true });
@@ -1558,11 +1569,88 @@ test('financial detail keeps hotel filters when returning and exposes commission
   await expect(dialog.getByLabel('Porcentaje de Transferencia')).toHaveValue('50');
 });
 
+test('payment grouping keeps filtered amounts and opens actions on the correct reservations', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto('/e2e/admin-design?screen=finance');
+  const filters = page.getByRole('region', { name: 'Filtros', exact: true });
+  const search = filters.getByRole('searchbox');
+  const byReservation = filters.getByRole('button', { name: 'Por reserva', exact: true });
+  const rows = page.getByRole('table').locator('tbody tr');
+  const dialog = page.getByRole('dialog');
+  await expect(byReservation).toHaveAttribute('aria-pressed', 'true');
+  await expect(filters.getByRole('button', { name: 'Exportar a Excel' })).toBeVisible();
+  await search.fill('DEMO-1001');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.locator('[data-label="Venta neta"]')).toHaveText(/\$\s*138\.000$/);
+  const paid = rows.locator('[title="Pagado"]');
+  const pending = rows.locator('[title="Por pagar"]');
+  await expect(paid).toContainText(/\$\s*1\.000$/);
+  await expect(paid).toHaveCSS('color', 'rgb(8, 114, 77)');
+  await expect(pending).toContainText(/\$\s*105\.000$/);
+  await expect(pending).toHaveCSS('color', 'rgb(189, 40, 61)');
+  await expect(rows.getByRole('button')).toHaveText(['', '']);
+  await filters.getByRole('button', { name: 'Por proveedor' }).click();
+  await expect(filters).toContainText('1 proveedor encontrado');
+  await expect(rows.locator('[data-label="Venta neta"]')).toHaveText(/\$\s*138\.000$/);
+  await filters.getByRole('button', { name: 'Limpiar filtros' }).click();
+  await expect(rows).toHaveCount(2);
+  await expect(filters).toContainText('2 proveedores encontrados');
+  await page.screenshot({ path: testInfo.outputPath('proveedores-agrupados.png') });
+  await rows.getByRole('button', { name: 'Pagar a Navegaciones del Sur' }).click();
+  await expect(dialog).toContainText('Navegaciones del Sur');
+  await expect(dialog).not.toContainText('Guías de la Patagonia');
+  await expect(dialog).not.toContainText('DEMO-1007');
+  await expect(dialog).not.toContainText('DEMO-1030');
+  await dialog.getByRole('button', { name: 'Cancelar' }).click();
+  await rows.getByRole('button', { name: 'Ver reservas de Navegaciones del Sur' }).click();
+  await providerRow(page).getByRole('checkbox').check();
+  await rows.getByRole('button', { name: 'Pagar selección de Navegaciones del Sur (1)' }).click();
+  await expect(dialog.getByRole('textbox', { name: 'Reserva del movimiento' })).toHaveValue(/DEMO-1001/);
+  await dialog.getByRole('button', { name: 'Cancelar' }).click();
+  await byReservation.click();
+  await expect(providerRow(page).getByRole('checkbox')).toBeChecked();
+  await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
+  await search.fill('DEMO-1002');
+  await expect(filters).toContainText('1 hotel encontrado');
+  await byReservation.click();
+  await expect(filters).toContainText('1 reserva encontrada');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('DEMO-1002');
+  await expect(rows.locator('[data-side="payable"] dd')).toHaveText(/\$\s*2\.620$/);
+  for (const action of ['Cobrar', 'Pagar']) {
+    await rows.getByRole('button', { name: action }).click();
+    await expect(dialog.locator('li[data-selected="true"]')).toHaveCount(1);
+    await expect(dialog.getByRole('checkbox', { name: 'Seleccionar DEMO-1002' })).toBeChecked();
+    await dialog.getByRole('button', { name: 'Cancelar' }).click();
+  }
+  await rows.getByRole('button', { name: 'Compensar' }).click();
+  await expect(dialog.getByRole('combobox', { name: 'Reserva del movimiento' })).toHaveValue(/DEMO-1002/);
+  await dialog.getByRole('button', { name: 'Cancelar' }).click();
+  await rows.getByRole('button', { name: 'Ver detalle' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Reserva · DEMO-1002' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cerrar', exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await readyForScreenshot(page);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: testInfo.outputPath('hotel-reserva-mobile.png'), fullPage: true });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await filters.getByRole('button', { name: 'Limpiar filtros' }).click();
+  await expect(search).toHaveValue('');
+  await expect(byReservation).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Proveedores', exact: true }).click();
+  await search.fill('DEMO-1001');
+  await expect(rows).toHaveCount(1);
+  await readyForScreenshot(page);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: testInfo.outputPath('proveedor-reserva-mobile.png'), fullPage: true });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 test('provider payment table offers one selection and confirms amounts grouped by supplier', async ({ page }) => {
   await page.goto('/e2e/admin-design?screen=finance');
   const table = page.getByRole('table', { name: 'Pagos a proveedores' });
   await expect(page.getByRole('table')).toHaveCount(1);
-  await expect(table.getByRole('columnheader')).toHaveText(['', 'Proveedor', 'Fecha de excursión', 'Excursión / reserva', 'Monto', 'Acciones']);
+  await expect(table.getByRole('columnheader')).toHaveText(['', 'Proveedor', 'Fecha de excursión', 'Excursión / reserva', 'Venta neta', 'Monto', 'Acciones']);
   const totals = page.getByRole('region', { name: 'Totales de proveedores listados' });
   await expect(totals.getByRole('heading')).toHaveText(['Por pagar ahora', 'Pagado', 'Sin realizar o por revisar']);
   await expect(totals).toContainText('1 sin realizar · 2 por revisar');
@@ -1646,7 +1734,7 @@ test('hotel balances lead to the matching settlement and offsets stay with the s
   await expect(row.locator('td[data-label="Excursión / reserva"]')).toContainText('4 excursiones');
   await expect(row.locator('td[data-label="Monto"]')).toContainText('Por cobrar');
   await expect(row.locator('td[data-label="Monto"]')).toContainText('Por pagar');
-  for (const label of ['Registrar recepción', 'Registrar pago', 'Compensar', 'Ver detalle']) {
+  for (const label of ['Cobrar', 'Pagar', 'Compensar', 'Ver detalle']) {
     const action = row.getByRole('button', { name: label, exact: true });
     await expect(action).toHaveAttribute('title', label);
     await expect(action.locator('svg')).toBeVisible();
@@ -1660,8 +1748,8 @@ test('hotel balances lead to the matching settlement and offsets stay with the s
   await expect(page.locator('.admin-hotel-account-row')).toContainText('Estancia del Sur');
   await expect(page.locator('.admin-hotel-account-row')).toContainText('Sin reservas');
   const hotelDetail = page.getByRole('dialog', { name: 'Detalle financiero' });
-  await expect(page.getByRole('button', { name: 'Ver historial', exact: true })).toHaveAttribute('title', 'Ver historial');
-  await page.getByRole('button', { name: 'Ver historial', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Ver detalle', exact: true })).toHaveAttribute('title', 'Ver detalle');
+  await page.getByRole('button', { name: 'Ver detalle', exact: true }).click();
   await expect(hotelDetail.getByRole('button', { name: 'Historial', exact: true })).toHaveAttribute('aria-current', 'page');
   await hotelDetail.getByRole('button', { name: 'Cerrar', exact: true }).click();
   await page.getByRole('combobox', { name: 'Estado', exact: true }).selectOption('pending');
@@ -1953,9 +2041,9 @@ test('excursion package: draft keeps departures, content, costs, categories, fil
   await expect(button('Retrasar imagen 1')).toBeVisible();
 });
 
-test('excursion edit header follows the draft title, visibility and unsaved changes', async ({ page }) => {
+test('excursion edit shortcut opens the draft and the header follows title, visibility and unsaved changes', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/e2e/admin-design?screen=excursion-edit');
+  await page.goto('/e2e/admin-design?screen=excursion-edit&editar=1');
   const header = page.locator('.pk-banner,.pk-action-anchor');
   const title = page.locator('#titulo');
   const nav = page.getByRole('navigation', { name: 'Secciones de la excursión' });
@@ -1965,7 +2053,8 @@ test('excursion edit header follows the draft title, visibility and unsaved chan
   await expect(header.getByText('Cambios sin guardar')).toHaveCount(0);
   await expect(header.getByRole('link', { name: 'Volver a Excursiones' })).toHaveAttribute('href', '/admin/paquetes');
 
-  await header.getByRole('button',{name:'Editar paquete'}).click();
+  await expect(title).toBeEditable();
+  await expect(page).toHaveURL(/screen=excursion-edit$/);
   await expect(header.getByRole('button',{name:'Guardar',exact:true})).toHaveCount(0);
   await title.fill('Pasarelas del glaciar al amanecer');
   await expect(header.getByRole('heading', { name: 'Pasarelas del glaciar al amanecer' })).toBeVisible();
