@@ -3,7 +3,7 @@ import { formatReservationExtras } from '@/lib/reservas/customer-extras';
 
 import { reservationOperationLabels } from '@/lib/admin/reservation-operation-labels';
 import { salesChannelLabel } from '@/lib/admin/sales-channels';
-import { activeSalesStatuses, defaultSalesSort, isRealizedSale, orderSalesStatus, orderStatusLabel, type SalesDaySummary, type SalesReservation, type SalesSort } from '@/lib/admin/sales-page';
+import { defaultSalesSort, isRealizedSale, orderSalesStatus, orderStatusLabel, salesViews, type SalesCounts, type SalesDaySummary, type SalesReservation, type SalesSort, type SalesView } from '@/lib/admin/sales-page';
 import { fractionDigitsForCents } from '@/lib/utils/currency';
 import AdminDatePicker from '@/components/admin/AdminDatePicker';
 import { adminDateLabel, adminDateTimeLabel } from '@/lib/admin/dates';
@@ -17,13 +17,17 @@ import {
   ArrowUpDown,
   Ban,
   Calendar,
+  CalendarClock,
+  CircleCheck,
   Copy,
   CopyPlus,
   Eye,
   FileDown,
+  Layers,
   Loader2,
   Mail,
   Search,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -98,6 +102,12 @@ function getUnitAmountFromReservation(r: Reservation): number | null {
 }
 
 const statusOptions = Object.entries(reservationDisplayStatusLabels) as Array<[ReservationDisplayStatus, string]>;
+const viewOptions = {
+  active: { label: 'Activas', icon: CalendarClock, detail: 'Servicios pendientes y órdenes abiertas.' },
+  realized: { label: 'Realizadas', icon: CircleCheck, detail: 'Excursiones ya realizadas, con o sin saldo pendiente.' },
+  cancelled: { label: 'Canceladas', icon: Ban, detail: 'Reservas canceladas y órdenes fallidas, canceladas o vencidas.' },
+  all: { label: 'Todas', icon: Layers, detail: 'Historial completo, incluidas las ventas realizadas y canceladas.' },
+};
 
 const paymentOptions = [
   { label: 'Todas', value: 'all' },
@@ -149,7 +159,7 @@ export default function ReservasPage() {
 
   const [paquetes, setPaquetes] = useState<Paquete[]>([]);
   const [today, setToday] = useState<SalesDaySummary | null>(null);
-  const [page, setPage] = useState<{ key: string; rows: SaleRow[]; next: string | null; total: number; error?: boolean } | null>(null);
+  const [page, setPage] = useState<{ key: string; rows: SaleRow[]; next: string | null; total: number; counts?: SalesCounts; error?: boolean } | null>(null);
   const [pagination, setPagination] = useState<{ query: string; cursors: string[] }>({ query: '', cursors: [] });
   const [reload, setReload] = useState(0);
 
@@ -161,7 +171,9 @@ export default function ReservasPage() {
   const [extrasFilter, setExtrasFilter] = useState('all');
   const [extraName, setExtraName] = useState('');
   const [extraTerm, setExtraTerm] = useState('');
-  const [statusFilters, setStatusFilters] = useState<readonly ReservationDisplayStatus[] | null>(null);
+  const [selectedView, setSelectedView] = useState<SalesView | null>(null);
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
+  const [statusFilters, setStatusFilters] = useState<ReservationDisplayStatus[]>([]);
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<(typeof paymentOptions)[number]['value']>('all');
 
   const [itemsPerPage, setItemsPerPage] = useState(10);
@@ -192,12 +204,18 @@ export default function ReservasPage() {
     return () => clearTimeout(timer);
   }, [searchInput, extraName]);
 
-  const activeView = statusFilters === activeSalesStatuses || (statusFilters === null && !searchTerm.trim().startsWith('#'));
+  const view = selectedView ?? (searchTerm.trim() || departureFrom || departureTo || statusFilters.length ? 'all' : 'active');
+  const visibleStatuses = statusOptions.filter(([status]) => {
+    if (view === 'all' || statusFilters.includes(status)) return true;
+    return view !== 'cancelled' && status !== 'realized' && status !== 'cancelled';
+  });
+  const moreFilterCount = statusFilters.length + Number(paymentMethodFilter !== 'all') +
+    Number(extrasFilter !== 'all') + Number(Boolean(extraName || extraTerm));
   const hasFilters = Boolean(searchInput || searchTerm || filterPackageId !== 'all' || departureFrom || departureTo ||
-    extrasFilter !== 'all' || extraName || extraTerm || paymentMethodFilter !== 'all' || !activeView);
-  const params = new URLSearchParams({ q: searchTerm, package: filterPackageId, desde: departureFrom, hasta: departureTo, channel: paymentMethodFilter,
+    selectedView || moreFilterCount);
+  const params = new URLSearchParams({ view, q: searchTerm, package: filterPackageId, desde: departureFrom, hasta: departureTo, channel: paymentMethodFilter,
     extras: extrasFilter, extraName: extraTerm, limit: String(itemsPerPage), ...sorting });
-  if (statusFilters) params.set('statuses', statusFilters.join(','));
+  if (statusFilters.length) params.set('statuses', statusFilters.join(','));
   const query = params.toString();
   const cursors = pagination.query === query ? pagination.cursors : [];
   const cursor = cursors.at(-1);
@@ -219,8 +237,8 @@ export default function ReservasPage() {
           signal,
         });
         if (!response.ok) throw new Error('No se pudieron cargar las ventas');
-        const { reservas, orders, sequence, nextCursor, total } = await response.json() as {
-          reservas: SalesReservation[]; orders: Order[]; sequence: Array<['reservation' | 'order', string]>; nextCursor: string | null; total: number;
+        const { reservas, orders, sequence, nextCursor, total, counts } = await response.json() as {
+          reservas: SalesReservation[]; orders: Order[]; sequence: Array<['reservation' | 'order', string]>; nextCursor: string | null; total: number; counts: SalesCounts;
         };
         const entries = new Map<string, SaleRow>();
         for (const reservation of reservas) entries.set(`reservation:${reservation.id}`, { kind: 'reservation', id: reservation.id, reservation });
@@ -233,7 +251,7 @@ export default function ReservasPage() {
           setPagination((previous) => ({ query, cursors: previous.cursors.slice(0, -1) }));
           return;
         }
-        setPage({ key: pageKey, rows, next: nextCursor, total });
+        setPage({ key: pageKey, rows, next: nextCursor, total, counts });
       } catch (error) {
         if (signal.aborted) return;
         console.error('Error cargando ventas:', error);
@@ -278,11 +296,7 @@ export default function ReservasPage() {
   }, [query]);
 
   const toggleStatus = (status: ReservationDisplayStatus) => {
-    setStatusFilters((previous) => {
-      if (!previous || previous === activeSalesStatuses) return [status];
-      if (!previous.includes(status)) return [...previous, status];
-      return previous.length === 1 ? null : previous.filter((value) => value !== status);
-    });
+    setStatusFilters(previous => previous.includes(status) ? previous.filter(value => value !== status) : [...previous, status]);
   };
 
   const clearFilters = () => {
@@ -294,7 +308,8 @@ export default function ReservasPage() {
     setExtrasFilter('all');
     setExtraName('');
     setExtraTerm('');
-    setStatusFilters(null);
+    setSelectedView(null);
+    setStatusFilters([]);
     setPaymentMethodFilter('all');
   };
 
@@ -687,14 +702,21 @@ export default function ReservasPage() {
             </div>
           </section>
 
-          <section aria-label="Filtros de ventas" className="admin-sales-filters rounded-2xl bg-white shadow-sm ring-1 ring-black/5 p-4 space-y-3">
-            <nav className="admin-reservation-filters flex flex-wrap gap-2" aria-label="Vistas de reservas">
-              <Button type="button" variant="outline" aria-pressed={activeView}
-                onClick={() => setStatusFilters(activeSalesStatuses)}>Activas</Button>
-              <Button type="button" variant="outline" aria-pressed={statusFilters?.length === 1 && statusFilters[0] === 'cancelled'}
-                onClick={() => setStatusFilters(['cancelled'])}>Canceladas</Button>
-              <Button asChild variant="outline"><Link href="/admin/auditoria?view=archives">Eliminadas</Link></Button>
-              <div className="ml-auto flex flex-wrap gap-2">
+          <section aria-label="Filtros de ventas" data-expanded={moreFiltersOpen}
+            className="admin-sales-filters rounded-2xl bg-white shadow-sm ring-1 ring-black/5 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <nav className="admin-sales-views" aria-label="Vistas de reservas">
+                {salesViews.map(key => {
+                  const { icon: Icon, label, detail } = viewOptions[key];
+                  return <button key={key} type="button" aria-pressed={view === key} title={detail} data-view={key}
+                    onClick={() => setSelectedView(key)}>
+                    <Icon size={16} aria-hidden="true" />{label}
+                    <span aria-hidden="true">{activePage?.counts?.[key] ?? '–'}</span>
+                  </button>;
+                })}
+              </nav>
+              <div className="flex flex-wrap items-center gap-1">
+                <Button asChild variant="ghost" size="sm"><Link href="/admin/auditoria?view=archives"><Trash2 aria-hidden="true" /> Eliminadas</Link></Button>
                 {(departureFrom || departureTo) && <Button type="button" variant="ghost" onClick={() => {
                   setDepartureFrom('');
                   setDepartureTo('');
@@ -705,7 +727,8 @@ export default function ReservasPage() {
                   <X aria-hidden="true" /> Limpiar filtros
                 </Button>
               </div>
-            </nav>
+            </div>
+            <p className="admin-caption" aria-live="polite">{viewOptions[view].detail}</p>
             <div className="admin-sales-fields">
               <div>
                 <label htmlFor="sales-search">Buscar venta</label>
@@ -716,7 +739,7 @@ export default function ReservasPage() {
                     type="search"
                     aria-label="Buscar ventas por cliente, pasajero, código, excursión, importe u otros datos"
                     title="Combiná palabras para buscar. Usá #000106 para buscar un código exacto."
-                    placeholder="Cliente, código, teléfono…"
+                    placeholder="Cliente, código…"
                     maxLength={200}
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
@@ -742,7 +765,7 @@ export default function ReservasPage() {
               <div>
                 <label htmlFor="sales-excursion">Excursión</label>
                 <AdminCatalogSelect id="sales-excursion" label="Filtrar por excursión" value={filterPackageId} onValueChange={setFilterPackageId}
-                  options={[{ value: 'all', label: 'Todas las excursiones' }, ...paquetes.map((p) => ({ value: p.id, label: p.titulo, detail: p.destino, keywords: p.slug }))]} />
+                  options={[{ value: 'all', label: 'Todas' }, ...paquetes.map((p) => ({ value: p.id, label: p.titulo, detail: p.destino, keywords: p.slug }))]} />
               </div>
 
               <div>
@@ -755,7 +778,13 @@ export default function ReservasPage() {
                 <AdminDatePicker id="sales-to" aria-label="Fecha de excursión hasta" value={departureTo}
                   min={departureFrom || undefined} onValueChange={setDepartureTo} />
               </div>
-              <label>Adicionales
+              <Button type="button" variant="outline" className="admin-sales-expand" aria-expanded={moreFiltersOpen}
+                onClick={() => setMoreFiltersOpen(open => !open)}>
+                <SlidersHorizontal aria-hidden="true" />
+                {moreFiltersOpen ? 'Ocultar filtros' : 'Estado, canal y adicionales'}
+                {moreFilterCount > 0 && ` (${moreFilterCount})`}
+              </Button>
+              <label className="admin-sales-extra">Adicionales
                 <select value={extrasFilter} onChange={(event) => {
                   setExtrasFilter(event.target.value);
                   if (event.target.value === 'without') { setExtraName(''); setExtraTerm(''); }
@@ -763,40 +792,33 @@ export default function ReservasPage() {
                   <option value="all">Todos</option><option value="with">Con adicionales</option><option value="without">Sin adicionales</option>
                 </select>
               </label>
-              {extrasFilter !== 'without' && <label>Nombre del adicional
+              {extrasFilter !== 'without' && <label className="admin-sales-extra">Nombre del adicional
                 <Input type="search" aria-label="Buscar por nombre de adicional" placeholder="Buscar adicional…"
                   value={extraName} maxLength={120} onChange={(event) => setExtraName(event.target.value)} />
               </label>}
             </div>
 
-            <div className="admin-reservation-filters flex flex-wrap gap-2">
-              {statusOptions.map(([value, label]) => (
-                <Button
-                  key={value}
-                  variant="outline"
-                  aria-pressed={!activeView && !!statusFilters?.includes(value)}
-                  size="sm"
-                  className="text-xs rounded-full"
-                  onClick={() => toggleStatus(value)}
-                >
-                  {label}
-                </Button>
-              ))}
-
-              <div className="h-8 w-px bg-black/5 mx-1" />
-
-              {paymentOptions.map((opt) => (
-                <Button
-                  key={opt.value}
-                  variant="outline"
-                  aria-pressed={paymentMethodFilter === opt.value}
-                  size="sm"
-                  className="text-xs rounded-full"
-                  onClick={() => setPaymentMethodFilter(opt.value)}
-                >
-                  {opt.label}
-                </Button>
-              ))}
+            <div className="admin-reservation-filters flex flex-wrap items-center justify-between gap-3">
+              {visibleStatuses.length > 0 && (
+                <div role="group" aria-label="Estados de la venta" className="flex flex-wrap items-center gap-1.5">
+                  <span className="admin-caption mr-1">Estado</span>
+                  {visibleStatuses.map(([value, label]) => (
+                    <Button key={value} variant="outline" aria-pressed={statusFilters.includes(value)}
+                      size="sm" className="text-xs rounded-full" onClick={() => toggleStatus(value)}>
+                      {label}
+                    </Button>
+                  ))}
+                </div>
+              )}
+              <div role="group" aria-label="Canal de venta" className="flex flex-wrap items-center gap-1.5">
+                <span className="admin-caption mr-1">Canal</span>
+                {paymentOptions.map((opt) => (
+                  <Button key={opt.value} variant="outline" aria-pressed={paymentMethodFilter === opt.value}
+                    size="sm" className="text-xs rounded-full" onClick={() => setPaymentMethodFilter(opt.value)}>
+                    {opt.value === 'all' ? 'Todos' : opt.label}
+                  </Button>
+                ))}
+              </div>
             </div>
           </section>
 
@@ -857,6 +879,10 @@ export default function ReservasPage() {
                     <TableCell colSpan={6} className="px-4 py-10 text-center text-gray-500" aria-live="polite">
                       {!activePage ? 'Buscando ventas…'
                         : activePage.error ? <Button variant="outline" onClick={() => setReload((value) => value + 1)}>No se pudieron cargar las ventas. Reintentar</Button>
+                        : activePage.counts?.all ? <div className="flex flex-wrap items-center justify-center gap-3">
+                            No hay coincidencias en {viewOptions[view].label}.
+                            <Button variant="outline" onClick={() => setSelectedView('all')}>Ver en Todas ({activePage.counts.all})</Button>
+                          </div>
                         : hasFilters ? 'No hay ventas que coincidan con los filtros' : 'No hay ventas para mostrar'}
                     </TableCell>
                   </TableRow>

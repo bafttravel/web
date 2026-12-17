@@ -3,8 +3,10 @@ import type { Order } from '@/types';
 import { reservationServiceExecuted } from '../reservas/business-status.ts';
 
 export const commercialSalesStatuses = ['pending', 'reserved', 'completed'] as const;
-export const activeSalesStatuses = [...commercialSalesStatuses, 'realized'] as const;
-export const salesStatuses = [...activeSalesStatuses, 'cancelled'] as const;
+export const salesStatuses = [...commercialSalesStatuses, 'realized', 'cancelled'] as const;
+export const salesViews = ['active', 'realized', 'cancelled', 'all'] as const;
+export type SalesView = typeof salesViews[number];
+export type SalesCounts = Record<SalesView, number>;
 export const salesSortFields = ['package', 'code', 'customer', 'date', 'createdAt', 'amount'] as const;
 export type SalesSort = { sort: typeof salesSortFields[number]; direction: 'asc' | 'desc' };
 export const defaultSalesSort: SalesSort = { sort: 'createdAt', direction: 'desc' };

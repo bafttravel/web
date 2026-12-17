@@ -720,7 +720,11 @@ test('complete manual editor keeps excursion dates, pickup time and one live sum
   await calendar.getByRole('button', { name: /12 de febrero de 2030/ }).click();
   await expect(summary).toContainText('12/02/2030');
   await expect(summary).toContainText('07:30');
+  await excursion.click(); await page.getByRole('option', { name: 'Temporada anterior', exact: true }).click();
+  await expect(page.getByLabel('Fecha de la excursión', { exact: true })).toHaveText('Sin salidas disponibles');
+  await expect(page.getByRole('button', { name: 'Crear reserva', exact: true })).toBeDisabled();
   await excursion.click(); await page.getByRole('option', { name: 'Servicio a coordinar', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Crear reserva', exact: true })).toBeEnabled();
   await expect(page.getByLabel('Fecha de la excursión', { exact: true })).toHaveText('A coordinar');
   await expect(page.getByRole('button', { name: 'Fecha de la excursión', exact: true })).toHaveCount(0);
   await expect(page.getByText('La excursión no tiene salidas programadas.', { exact: true })).toBeVisible();

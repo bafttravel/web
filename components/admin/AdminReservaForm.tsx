@@ -7,7 +7,7 @@ import ReservationProviderField, { useReservationCatalog } from './ReservationPr
 import { providerCostIssueLabels, providerSplit } from '@/lib/operations/calculations';
 import { isHotelSellerAllowed } from '@/lib/operations/hotel-commissions';
 import AddonDisclosureButton from './AddonDisclosureButton';
-import { initialReservationStatusError, type InitialPayment } from '@/lib/admin/manual-reservation';
+import { initialReservationStatusError, manualDepartureError, type InitialPayment } from '@/lib/admin/manual-reservation';
 import AdminDatePicker from './AdminDatePicker';
 import AdminFilePicker from './AdminFilePicker';
 import { RESERVATION_ATTACHMENT_ACCEPT } from '@/lib/admin/files';
@@ -15,7 +15,7 @@ import { attachReservationFile } from '@/lib/reservas/attachment-client';
 import { MAX_MULTIPART_FILE_BYTES } from '@/lib/utils/imageValidation';
 import { adminDateLabel, argentinaDateKey } from '@/lib/admin/dates';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EMPTY_RESERVATION_OPERATIONS, type ReservationOperationsInput, type Counterparty } from '@/lib/operations/types';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -160,7 +160,8 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
       ? paquetes.find((pkg) => pkg.id === initialData.packageId)?.id ?? ''
       : paquetes[0]?.id ?? ''
   );
-  const [date, setDate] = useState<string>(initialData?.date ?? 'sin-fecha');
+  const [chosenDate, setChosenDate] = useState(initialData?.date);
+  const [today, setToday] = useState(argentinaDateKey);
   const [adults, setAdults] = useState<number>(() => {
     const val = initialData?.peopleAdults;
     return typeof val === 'number' && val >= 0 ? val : 1;
@@ -262,7 +263,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
     return () => {
       cancelled = true;
     };
-  }, [vendorId]);
+  }, [vendorId, hideReferral, hideVendorSelect]);
 
   const referralLinksForPackage = useMemo(() => {
     const packageId = String(selectedPaquete?.id ?? '').trim();
@@ -299,18 +300,18 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
     load();
   }, [hideVendorSelect, user, vendorId]);
 
-  const dateOptions = useMemo<string[]>(() => {
-    if (!selectedPaquete) return [];
-    return getOperationalDepartureDates(selectedPaquete);
-  }, [selectedPaquete]);
-
   useEffect(() => {
-    if (dateOptions.length > 0) {
-      setDate((prev) => (dateOptions.includes(prev) ? prev : dateOptions[0]));
-      return;
-    }
-    if (date !== 'sin-fecha') setDate('sin-fecha');
-  }, [dateOptions]);
+    const refreshDay = () => setToday(argentinaDateKey());
+    const timer = setInterval(refreshDay, 60_000);
+    window.addEventListener('focus', refreshDay);
+    return () => { clearInterval(timer); window.removeEventListener('focus', refreshDay); };
+  }, []);
+
+  const departures = useMemo(() => selectedPaquete ? getOperationalDepartureDates(selectedPaquete) : [], [selectedPaquete]);
+  const dateOptions = useMemo(() => departures.filter(day => day !== 'sin-fecha' && !manualDepartureError(day, today)), [departures, today]);
+  const noDepartures = departures.length > 0 && dateOptions.length === 0;
+  const date = chosenDate && dateOptions.includes(chosenDate) ? chosenDate : dateOptions[0] ?? 'sin-fecha';
+  const replacedDate = chosenDate && chosenDate !== 'sin-fecha' && chosenDate !== date && dateOptions.length > 0;
 
   const handleFormChange = (field: keyof FormState, value: string) => {
     if (field === 'customerEmail' && value.trim()) setWhatsappOnly(false);
@@ -328,9 +329,10 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
   const selectedDialCode = getCountryDialCode(form.customerCountry) || '+54';
 
   const formattedDateLabel = useMemo(() => {
+    if (noDepartures) return 'Sin salidas disponibles';
     if (!date || date === 'sin-fecha') return hideVendorSelect ? 'Sin fecha específica' : 'A coordinar';
     return adminDateLabel(date);
-  }, [date, hideVendorSelect]);
+  }, [date, hideVendorSelect, noDepartures]);
 
   const resolvedSelectedDeparture = useMemo(() => {
     if (!selectedPaquete) return null;
@@ -459,7 +461,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
     setSelectedExtraCodes((prev) => prev.filter((code) => validCodes.has(code as any)));
   }, [seatExtraOptions]);
 
-  const fetchSeatMap = async () => {
+  const fetchSeatMap = useCallback(async () => {
     if (!user || !selectedPaquete?.id || !date || date === 'sin-fecha' || !seatsEnabled) return;
     setSeatLoading(true);
     try {
@@ -484,13 +486,13 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
     } finally {
       setSeatLoading(false);
     }
-  };
+  }, [seatsEnabled, selectedPaquete?.id, date, user]);
 
   useEffect(() => {
     setSeatData(null);
     setSelectedSeatIds([]);
     if (seatsEnabled) void fetchSeatMap();
-  }, [seatsEnabled, selectedPaquete?.id, date, user]);
+  }, [seatsEnabled, fetchSeatMap]);
 
   const seatLabelById = useMemo(() => {
     const map = new Map<string, string>();
@@ -569,7 +571,9 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
       toast.error('Seleccioná un paquete antes de continuar');
       return;
     }
-    if (!hideVendorSelect && dateOptions.length && !dateOptions.includes(date)) { toast.error('Seleccioná una salida de la excursión elegida'); return; }
+    if (noDepartures) { toast.error('No quedan salidas disponibles. Elegí otra excursión.'); return; }
+    const dateError = manualDepartureError(date);
+    if (dateError) { setToday(argentinaDateKey()); toast.error(dateError); return; }
     if (!hideVendorSelect && providerCatalog.status !== 'ready') {
       toast.error('Revisá que se hayan cargado los hoteles y proveedores de la excursión.');
       return;
@@ -749,7 +753,8 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                        placeholder="Buscá una excursión…"
                        value={selectedPackageId}
                        onValueChange={(value) => {
-                          setSelectedPackageId(value);
+                           setSelectedPackageId(value);
+                           setChosenDate(undefined);
                           setManualExtras((items) => items.filter((item) => item.key.startsWith('catalog:')));
                           if (!hideVendorSelect) {
                             setOperations((current) => ({ ...current, providerId: undefined }));
@@ -782,8 +787,26 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label>Fecha de la excursión</Label>
-                  {hideVendorSelect || dateOptions.length > 1 ? <AdminDatePicker aria-label="Fecha de la excursión" required={!hideVendorSelect && dateOptions.length > 1} value={date === 'sin-fecha' ? '' : date} allowedDates={dateOptions.length ? dateOptions : undefined} onValueChange={(value) => { if (hideVendorSelect || dateOptions.includes(value)) setDate(value || 'sin-fecha'); }} /> : <div className="admin-reservation-departure"><CalendarDays size={16} aria-hidden="true" /><output aria-label="Fecha de la excursión">{dateOptions.length === 1 ? adminDateLabel(dateOptions[0]) : 'A coordinar'}</output></div>}
-                  <p className="admin-caption">{hideVendorSelect ? formattedDateLabel : dateOptions.length === 1 ? 'Asignada desde la excursión elegida.' : dateOptions.length > 1 ? 'Elegí una de las salidas programadas.' : selectedPaquete ? 'La excursión no tiene salidas programadas.' : 'Seleccioná una excursión para ver su salida.'}</p>
+                  {dateOptions.length > 1 ? (
+                    <AdminDatePicker aria-label="Fecha de la excursión" required value={date}
+                      min={dateOptions[0]} max={dateOptions.at(-1)} allowedDates={dateOptions.length ? dateOptions : undefined}
+                      onValueChange={setChosenDate} />
+                  ) : (
+                    <div className="admin-reservation-departure">
+                      <CalendarDays size={16} aria-hidden="true" />
+                      <output aria-label="Fecha de la excursión">{formattedDateLabel}</output>
+                    </div>
+                  )}
+                  {noDepartures || replacedDate ? (
+                    <p role="status" className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                      {noDepartures ? 'Ya pasaron todas las salidas. Elegí otra excursión.'
+                        : `La salida del ${adminDateLabel(chosenDate)} ya no está disponible. Revisá la nueva fecha antes de guardar.`}
+                    </p>
+                  ) : (
+                    <p className="admin-caption">{dateOptions.length === 1 ? 'Única salida disponible.' : dateOptions.length > 1
+                      ? `${dateOptions.length} salidas disponibles desde el ${adminDateLabel(dateOptions[0])}.`
+                      : selectedPaquete ? 'La excursión no tiene salidas programadas.' : 'Seleccioná una excursión para ver su salida.'}</p>
+                  )}
                 </div>
                 <div className="space-y-1.5">
                   <div className="grid grid-cols-2 gap-2">
@@ -1359,7 +1382,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
               {hideVendorSelect && <div className="space-y-3">
                 <Button
                   type="submit"
-                   disabled={submitting}
+                   disabled={submitting || noDepartures}
                   className="group h-12 w-full rounded-full bg-neutral-900 text-[15px] font-semibold tracking-[-0.01em] text-white transition-all duration-300 hover:bg-neutral-700 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-40"
                 >
                   {submitting ? (
@@ -1490,7 +1513,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                 )}
               </div>
             </div>
-             {!hideVendorSelect && <Button form="manual-reservation-form" type="submit" disabled={submitting} className="admin-create-reservation w-full">{submitting ? <><Loader2 className="h-4 w-4 animate-spin" />Guardando reserva</> : 'Crear reserva'}</Button>}
+             {!hideVendorSelect && <Button form="manual-reservation-form" type="submit" disabled={submitting || noDepartures} className="admin-create-reservation w-full">{submitting ? <><Loader2 className="h-4 w-4 animate-spin" />Guardando reserva</> : 'Crear reserva'}</Button>}
           </CardContent>
         </Card>
         </aside>

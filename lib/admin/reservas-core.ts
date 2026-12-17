@@ -58,7 +58,7 @@ import { changeReservationItinerary, itinerarySchema } from '@/lib/admin/reserva
 import { reservationExtraLineAmount } from '@/lib/reservas/extra-pricing';
 import { computeVentaFinance } from '@/lib/sales/finance';
 import { argentinaDateKey, resolveAdminMovementDate } from '@/lib/admin/dates';
-import { initialReservationStatusError } from '@/lib/admin/manual-reservation';
+import { initialReservationStatusError, manualDepartureError } from '@/lib/admin/manual-reservation';
 import { calculateVoucherReminderSchedule, voucherScheduleFields } from '@/lib/vouchers/schedule';
 import { appendAuditEvent } from './audit-server';
 import type { AuditActor } from './audit';
@@ -555,6 +555,8 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
     if (people > maxPeople) {
       return NextResponse.json({ error: `Máximo permitido por reserva: ${maxPeople}` }, { status: 400 });
     }
+    const dateError = manualDepartureError(payload.date);
+    if (dateError) return NextResponse.json({ error: dateError }, { status: 400 });
     const departureAvailable = isVendor ? departureConfig.enabled : departureConfig.exists;
     if (!departureAvailable || payload.date === 'sin-fecha' && paquete.salidas?.some((departure) => departure.fecha)) {
       return NextResponse.json({ error: 'La fecha seleccionada no está habilitada para este paquete.' }, { status: 400 });

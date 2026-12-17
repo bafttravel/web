@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { guardAdmin } from '@/lib/vendor-admin';
 import { archiveReservation, ReservationArchiveConflict } from '@/lib/admin/reservation-deletion';
 import { auditActor } from '@/lib/admin/audit-server';
-import { canCompleteService, serviceCompletionDueAt } from '@/lib/reservas/service-completion';
+import { serviceCompletionDueAt } from '@/lib/reservas/service-completion';
+import { canReviewService, serviceForCompletion } from '@/lib/operations/complete-services';
 import { shortReservationStatusUrl } from '@/lib/reservas/status-link';
 import { legacyBaseUnitAmountAt, reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
@@ -29,9 +30,9 @@ export async function GET(request: Request, { params }: RouteContext) {
     const reservation = snapshot.data();
     if (!reservation) return NextResponse.json({ error: 'Reserva inexistente' }, { status: 404 });
     const includePayments = new URL(request.url).searchParams.get('payments') === '1';
-    const service = reservation as Parameters<typeof serviceCompletionDueAt>[0];
+    const candidate = reservation as Parameters<typeof canReviewService>[0];
     const packageId = reservation.packageId || reservation.experienceId;
-    const checkSchedule = includePayments && canCompleteService(service);
+    const checkSchedule = includePayments && canReviewService(candidate);
     const email = typeof reservation.customerEmail === 'string' ? reservation.customerEmail.trim() : '';
     const shareLink = includePayments && email && reservation.status !== 'cancelled'
       ? shortReservationStatusUrl(guard.db, snapshot.id, email, reservation.statusLinkVersion, Date.now()).catch((error) => {
@@ -47,7 +48,8 @@ export async function GET(request: Request, { params }: RouteContext) {
       includePayments ? legacyBaseUnitAmountAt(snapshot) : null,
       currentSales(guard.db, [{ ...reservation, id: snapshot.id }]),
     ]);
-    const serviceDueAt = checkSchedule
+    const service = checkSchedule ? serviceForCompletion(candidate, payments) : null;
+    const serviceDueAt = service
       ? serviceCompletionDueAt(service, settings?.data() as PackageOperations | undefined)
       : null;
     return NextResponse.json(

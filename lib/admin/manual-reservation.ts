@@ -7,6 +7,12 @@ export type InitialPayment = {
   occurredOn?: string;
 };
 
+export function manualDepartureError(date: string, today = argentinaDateKey()) {
+  if (date === 'sin-fecha') return;
+  if (!dateOnly(date)) return 'Elegí una fecha de salida válida.';
+  if (date < today) return 'Esa salida ya pasó. Elegí una fecha de hoy en adelante.';
+}
+
 export function initialReservationStatusError(
   status: ReservationBusinessStatus,
   total: number,

@@ -7,7 +7,7 @@ import { formatReservationExtras } from '../reservas/customer-extras.ts';
 import { computeVentaFinance, type VentaFinance } from '../sales/finance.ts';
 import { reservationPaymentsAt } from '../sales/reservation-payments-server.ts';
 import { adminCreationTime, dateOnly, matchesDepartureRange } from './dates.ts';
-import { activeSalesStatuses, commercialSalesStatuses, defaultSalesSort, isRealizedSale, orderSalesStatus, reservationSalesChannel, salesSortFields, salesStatuses, type SalesReservation, type SalesSort } from './sales-page.ts';
+import { commercialSalesStatuses, defaultSalesSort, isRealizedSale, orderSalesStatus, reservationSalesChannel, salesSortFields, salesStatuses, salesViews, type SalesCounts, type SalesReservation, type SalesSort, type SalesView } from './sales-page.ts';
 import { createSalesSearch } from './sales-match.ts';
 import { matchesSalesExtras, normalizeSalesReservationCode, salesExtrasFilters, salesReservationCodeQuery, salesReservationCodeValues } from './sales-search.ts';
 
@@ -19,13 +19,13 @@ const cursorSchema = sortSchema.extend({
   value: z.union([z.string(), z.number()]).nullable(),
 });
 type Cursor = z.infer<typeof cursorSchema>;
-type Entry = Cursor & { doc: QueryDocumentSnapshot; finance?: VentaFinance };
+type Entry = Cursor & { doc: QueryDocumentSnapshot; finance?: VentaFinance; view: Exclude<SalesView, 'all'> };
 const batchSize = 24;
 const collator = new Intl.Collator('es-AR', { numeric: true, sensitivity: 'base' });
 
 function entry(collection: Cursor['collection'], doc: QueryDocumentSnapshot, sort: SalesSort): Entry {
   const createdAt = adminCreationTime(doc.get('createdAt')) ?? null;
-  return { ...sort, collection, doc, id: doc.id, createdAt, value: createdAt };
+  return { ...sort, collection, doc, id: doc.id, createdAt, value: createdAt, view: 'active' };
 }
 
 function sortValue(item: Entry, row: Reservation | Order, total: number | null) {
@@ -155,7 +155,10 @@ export async function readSalesPage(db: Firestore, params: URLSearchParams) {
   const matches = (row: { packageId?: string; date?: string; channel?: string }) =>
     (packageId === 'all' || row.packageId === packageId) && (channel === 'all' || row.channel === channel) &&
     (!date || row.date === date) && matchesDepartureRange(row.date, from, to);
-  const allowed = new Set(selected.data.length ? selected.data : exactOnly ? salesStatuses : activeSalesStatuses);
+  const history = exactOnly || search || from || to || date || selected.data.length;
+  const view = z.enum(salesViews).safeParse(params.get('view') ?? (history ? 'all' : 'active'));
+  if (!view.success) return { error: 'Vista de ventas inválida' };
+  const allowed = new Set(selected.data.length ? selected.data : salesStatuses);
   const commercial = commercialSalesStatuses.filter(status => allowed.has(status));
 
   function matchesEntry(item: Entry) {
@@ -165,6 +168,7 @@ export async function readSalesPage(db: Firestore, params: URLSearchParams) {
       const first = order.items?.[0];
       if (order.reservationIds?.length || !allowed.has(orderSalesStatus(order)) ||
           !matches({ packageId: first?.packageId, date: first?.date, channel: 'mercadopago' })) return false;
+      if (orderSalesStatus(order) === 'cancelled') item.view = 'cancelled';
       const labels = (order.items ?? []).flatMap((line) => formatReservationExtras(line.selectedExtras));
       const extrasPresent = labels.length > 0 || !!order.items?.some((line) => (line.extrasTotalAmount ?? 0) > 0);
       item.value = sortValue(item, order, order.amountTotal);
@@ -180,8 +184,9 @@ export async function readSalesPage(db: Firestore, params: URLSearchParams) {
 
     const cancelled = reservation.status === 'cancelled';
     if (cancelled && !allowed.has('cancelled')) return false;
+    item.view = cancelled ? 'cancelled' : isRealizedSale(reservation) ? 'realized' : 'active';
     const checkStatus = !cancelled && commercial.length !== commercialSalesStatuses.length &&
-      !(allowed.has('realized') && isRealizedSale(reservation));
+      !(allowed.has('realized') && item.view === 'realized');
     if (checkStatus && !commercial.length) return false;
     const storedExtras = hasExtras(reservation, undefined, labels);
     if (storedExtras && extrasFilter === 'without') return false;
@@ -201,7 +206,7 @@ export async function readSalesPage(db: Firestore, params: URLSearchParams) {
   }
 
   // Count every match, retaining just the requested page and one lookahead row.
-  let total = 0;
+  const counts: SalesCounts = { active: 0, realized: 0, cancelled: 0, all: 0 };
   const page: Entry[] = [];
   async function collect(collection: Cursor['collection'], docs: QueryDocumentSnapshot[]) {
     const candidates = docs.map(doc => {
@@ -218,7 +223,9 @@ export async function readSalesPage(db: Firestore, params: URLSearchParams) {
     }
     for (const { item, match } of candidates) {
       if (typeof match === 'function' ? !match(item.finance!) : !match) continue;
-      total++;
+      counts[item.view]++;
+      counts.all++;
+      if (view.data !== 'all' && view.data !== item.view) continue;
       if (!cursor || compareSales(item, cursor) > 0) page.push(item);
     }
     page.sort(compareSales);
@@ -261,5 +268,5 @@ export async function readSalesPage(db: Firestore, params: URLSearchParams) {
       }
     }
   }
-  return { reservas, orders, sequence, total, nextCursor };
+  return { reservas, orders, sequence, counts, total: counts[view.data], nextCursor };
 }

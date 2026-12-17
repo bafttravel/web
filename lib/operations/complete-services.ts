@@ -1,6 +1,8 @@
-import { FieldPath, FieldValue, Timestamp, type DocumentReference, type Firestore } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue, Timestamp, type DocumentReference, type Firestore, type QuerySnapshot } from 'firebase-admin/firestore';
 import { canCompleteService, SERVICE_COMPLETION_JOB_ID, serviceCompletionDateBounds, serviceCompletionDueAt } from '../reservas/service-completion.ts';
 import { canCancelEmailJob } from '../sales/email-jobs.ts';
+import { computeVentaFinance } from '../sales/finance.ts';
+import { reservationPaymentsAt } from '../sales/reservation-payments-server.ts';
 import type { PackageOperations } from './types';
 import type { AuditActor } from '@/lib/admin/audit';
 import { appendAuditEvent } from '../admin/audit-server.ts';
@@ -8,6 +10,10 @@ import { appendAuditEvent } from '../admin/audit-server.ts';
 type ServiceReservation = Parameters<typeof serviceCompletionDueAt>[0] & {
   packageId?: string;
   experienceId?: string;
+  amountTotal?: number;
+  currency?: string;
+  mercadoPagoStatus?: string;
+  wetravelStatus?: string;
   emailDelivery?: { customerVoucher?: { jobId?: string | null } };
 };
 
@@ -15,6 +21,27 @@ type DateBounds = ReturnType<typeof serviceCompletionDateBounds>;
 type Cursor = { id: string; date?: string };
 type Progress = { cursor: Cursor | null; bounds: DateBounds | null; nextRunMs: number };
 const systemActor: AuditActor = { role: 'system', uid: SERVICE_COMPLETION_JOB_ID, email: null, ip: null, browser: null };
+
+// Some older sales still say pending after payment in full.
+// Only normalize them when the actual movements prove payment, never on a paidAt fallback.
+export function canReviewService(reservation: ServiceReservation) {
+  if (reservation.status !== 'pending') return canCompleteService(reservation);
+  return Number.isSafeInteger(reservation.amountTotal) && Number(reservation.amountTotal) > 0 &&
+    !['refunded', 'charged_back', 'cancelled', 'in_mediation'].includes(reservation.mercadoPagoStatus ?? '') &&
+    !['refunded', 'disputed'].includes(reservation.wetravelStatus ?? '') &&
+    canCompleteService({ ...reservation, status: 'reserved' });
+}
+
+export function serviceForCompletion(reservation: ServiceReservation, payments?: QuerySnapshot | null) {
+  if (!canReviewService(reservation)) return null;
+  if (reservation.status !== 'pending') return reservation;
+  if (!payments?.docs.length) return null;
+  const finance = computeVentaFinance(reservation as Parameters<typeof computeVentaFinance>[0],
+    payments.docs.map(doc => doc.data()) as Parameters<typeof computeVentaFinance>[1]);
+  if (!Number.isSafeInteger(finance.billedTotal) || !Number.isSafeInteger(finance.totalPaid) ||
+      finance.billedTotal <= 0 || finance.totalPaid < finance.billedTotal) return null;
+  return { ...reservation, status: 'reserved' };
+}
 
 function packageOperationsRef(db: Firestore, reservation: ServiceReservation) {
   const id = reservation.packageId || reservation.experienceId;
@@ -25,10 +52,13 @@ async function completeService(db: Firestore, ref: DocumentReference, nowMs: num
   return db.runTransaction(async (tx) => {
     const snapshot = await tx.get(ref);
     const current = snapshot.data() as ServiceReservation | undefined;
-    if (!current || !canCompleteService(current)) return false;
+    if (!current || !canReviewService(current)) return false;
+    const pending = current.status === 'pending';
+    const service = serviceForCompletion(current, pending ? await tx.get(ref.collection('payments')) : null);
+    if (!service) return false;
     const packageRef = packageOperationsRef(db, current);
     const packageOps = packageRef ? (await tx.get(packageRef)).data() as PackageOperations | undefined : undefined;
-    const dueAtMs = serviceCompletionDueAt(current, packageOps);
+    const dueAtMs = serviceCompletionDueAt(service, packageOps);
     if (dueAtMs === null || dueAtMs > nowMs) return false;
 
     const jobId = current.emailDelivery?.customerVoucher?.jobId;
@@ -37,13 +67,15 @@ async function completeService(db: Firestore, ref: DocumentReference, nowMs: num
     const cancelVoucher = !!jobRef && job?.get('reservationId') === ref.id && canCancelEmailJob(job.get('status'));
     const now = Timestamp.fromMillis(nowMs);
     const automatic = actor.role === 'system';
-    const note = automatic ? 'Servicio realizado automáticamente' : 'Servicio realizado por verificación de pendientes';
+    const note = (automatic ? 'Servicio realizado automáticamente' : 'Servicio realizado por verificación de pendientes') +
+      (pending ? '. Reserva pendiente regularizada por cobro total acreditado.' : '');
     tx.update(ref, {
+      ...(pending && { status: service.status }),
       serviceExecutedAt: now,
       // serviceExecutedAt is sufficient for legacy records. Never assign today's providers or rates to them.
       ...(current.operations ? { 'operations.serviceExecuted': true } : {}),
       updatedAt: now,
-      statusHistory: FieldValue.arrayUnion({ status: current.status, event: 'service_executed', actor: automatic ? 'system' : 'admin', note, createdAt: now }),
+      statusHistory: FieldValue.arrayUnion({ status: service.status, event: 'service_executed', actor: automatic ? 'system' : 'admin', note, createdAt: now }),
       ...(cancelVoucher ? {
         'emailDelivery.customerVoucher.status': 'cancelled',
         'emailDelivery.customerVoucher.error': note,
@@ -55,7 +87,8 @@ async function completeService(db: Firestore, ref: DocumentReference, nowMs: num
     }
     appendAuditEvent(db, tx, actor, {
       module: 'reservations', action: 'update', recordId: ref.id, label: String(snapshot.get('reservationCode') || ref.id),
-      before: { serviceExecuted: false }, after: { serviceExecuted: true, serviceExecutedAt: now, note },
+      before: { status: current.status, serviceExecuted: false },
+      after: { status: service.status, serviceExecuted: true, serviceExecutedAt: now, note },
     });
     return true;
   });
@@ -87,9 +120,18 @@ export async function reviewServicePage(db: Firestore, cursor: Cursor | null, bo
   if (cursor) query = bounds ? query.startAfter(cursor.date, cursor.id) : query.startAfter(cursor.id);
   const page = await query.select('date', 'status', 'createdByAdmin', 'statusHistory', 'serviceExecutedAt',
     'operations.serviceExecuted', 'operations.pickupTime', 'pickupPointTime', 'cancelledByOperator', 'packageId',
-    'experienceId', 'departureTime', 'serviceStartTime', 'timeZone', 'timezone', 'paymentMethod').limit(size).get();
-  const pending = page.docs.map(doc => ({ id: doc.id, reservation: doc.data() as ServiceReservation }))
-    .filter(({ reservation }) => canCompleteService(reservation));
+    'experienceId', 'departureTime', 'serviceStartTime', 'timeZone', 'timezone', 'paymentMethod',
+    'amountTotal', 'currency', 'mercadoPagoStatus', 'wetravelStatus').limit(size).get();
+  const pending: { id: string; reservation: ServiceReservation }[] = [];
+  for (let start = 0; start < page.docs.length; start += 10) {
+    const batch = await Promise.all(page.docs.slice(start, start + 10).map(async doc => {
+      const row = doc.data() as ServiceReservation;
+      if (!canReviewService(row)) return null;
+      const reservation = row.status === 'pending' ? serviceForCompletion(row, await reservationPaymentsAt(doc)) : row;
+      return reservation && { id: doc.id, reservation };
+    }));
+    for (const item of batch) if (item) pending.push(item);
+  }
   const refs = new Map<string, DocumentReference>();
   for (const { reservation } of pending) {
     const ref = packageOperationsRef(db, reservation);

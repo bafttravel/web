@@ -364,16 +364,67 @@ body[data-admin-ui='true'] .admin-hotel-commission-dialog { width: min(620px, ca
 .admin-search-input { position: relative; width: min(100%, 430px); color: var(--admin-muted); }
 .admin-search-input > svg { position: absolute; top: 12px; left: 12px; }
 .admin-content .admin-search-input input { padding-left: 38px; }
-.admin-sales-filters { container: sales-filters / inline-size; }
+.admin-sales-filters { container: sales-filters / inline-size; scroll-margin-top: 80px; }
+.admin-sales-views {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+  gap: 4px;
+  padding: 4px;
+  background: var(--admin-field);
+  border-radius: 12px;
+}
+.admin-sales-views button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 10px;
+  min-height: 40px;
+  border-radius: 9px;
+  color: var(--admin-muted);
+  font-size: var(--admin-text-body);
+  font-weight: 500;
+  cursor: pointer;
+}
+.admin-sales-views button:hover { background: #e7ecf6; color: var(--admin-ink); }
+.admin-sales-views button:focus-visible { outline: 2px solid var(--admin-primary); outline-offset: 1px; }
+.admin-sales-views button[aria-pressed='true'] { background: var(--admin-primary); color: white; font-weight: 600; }
+.admin-sales-views button[data-view='realized'][aria-pressed='true'] { background: #047857; }
+.admin-sales-views button span {
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: #ffffffcf;
+  font-size: var(--admin-text-caption);
+  font-variant-numeric: tabular-nums;
+}
+.admin-sales-views button[aria-pressed='true'] span { background: #ffffff30; }
+@container sales-filters (min-width: 610px) {
+  .admin-sales-views { grid-template-columns: repeat(4, auto); width: auto; }
+}
+@container sales-filters (max-width: 355px) {
+  .admin-sales-views button { padding-inline: 2px; font-size: 13px; gap: 4px; }
+  .admin-sales-views svg { display: none; }
+}
 .admin-sales-fields { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
 .admin-sales-fields > * { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-@container sales-filters (min-width: 350px) {
+.admin-sales-fields .admin-sales-expand { grid-column: 1 / -1; flex-direction: row; white-space: normal; }
+@container sales-filters (min-width: 300px) {
   .admin-sales-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+@container sales-filters (max-width: 430px) {
+  .admin-sales-fields > :nth-child(-n+2), .admin-sales-fields > label { grid-column: 1 / -1; }
+  .admin-content .admin-sales-fields .admin-datepicker-trigger { padding-inline: 7px; gap: 5px; }
+}
+@container sales-filters (width < 760px) {
+  .admin-sales-filters[data-expanded='false'] .admin-sales-extra,
+  .admin-sales-filters[data-expanded='false'] .admin-reservation-filters { display: none; }
+}
 @container sales-filters (min-width: 760px) {
+  .admin-sales-fields .admin-sales-expand { display: none; }
   .admin-sales-fields { grid-template-columns: 1.4fr 1.4fr 1fr 1fr; }
 }
-@container sales-filters (min-width: 1140px) {
+@container sales-filters (min-width: 1030px) {
   .admin-sales-fields { grid-template-columns: 1.4fr 1.4fr 1fr 1fr 1.1fr 1.2fr; }
 }
 .admin-content .admin-sales-search input { padding-inline-start: 40px; }

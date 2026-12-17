@@ -14,7 +14,8 @@ import { changeReservationItinerary, itinerarySchema } from '../lib/admin/reserv
 import { manualPassengerSchema, optionalReservationEmail, passengerAge, reservationPassengerSummaries, webPassengerSchema } from '../lib/reservas/passengers.ts';
 import { matchesReservationRecipient, readReservationStatusToken, readShortReservationStatusToken, reservationStatusUrl, shortReservationStatusUrl } from '../lib/reservas/status-link.ts';
 import { computeVentaFinance } from '../lib/sales/finance.ts';
-import { initialReservationStatusError } from '../lib/admin/manual-reservation.ts';
+import { initialReservationStatusError, manualDepartureError } from '../lib/admin/manual-reservation.ts';
+import { argentinaDateKey } from '../lib/admin/dates.ts';
 import { packageOperationsSchema } from '../lib/operations/schemas.ts';
 import { serviceCompletionDateBounds, serviceCompletionDueAt } from '../lib/reservas/service-completion.ts';
 import { applyDueServices, completeDueServices, reviewServicePage } from '../lib/operations/complete-services.ts';
@@ -84,13 +85,19 @@ test('Ventas encuentra la 000106 por salida, pago o realización aunque esté de
   assert.equal((await search({ q: '106' })).total, 2);
   assert.deepEqual((await search({ q: '#000106' })).sequence, [['reservation', 'target']]);
   assert.equal((await search({ q: '106', desde: '2026-12-04', hasta: '2026-12-04' })).total, 0);
+  assert.deepEqual((await search({ view: 'active' })).counts, { active: 261, realized: 1, cancelled: 1, all: 263 });
+  assert.equal((await search({ view: 'active', q: '#000106' })).total, 0);
+  assert.deepEqual((await search({ view: 'realized', statuses: 'completed' })).sequence, [['reservation', 'target']]);
+  assert.deepEqual((await search({ view: 'cancelled' })).sequence, [['reservation', 'cancelled']]);
+  assert.equal((await readSalesPage(db, new URLSearchParams())).total, 261);
+  assert.ok('error' in await readSalesPage(db, new URLSearchParams({ view: 'unknown' })));
 
   // A reservation and an order with the same instant and ID straddle a page boundary.
   const seen = new Set<string>();
   let cursor = '';
   do {
     const page = await search({ limit: '25', cursor });
-    assert.equal(page.total, 262);
+    assert.equal(page.total, 263);
     assert.equal(page.sequence.length, Math.min(25, page.total - seen.size));
     for (const row of page.sequence) {
       const key = row.join(':');
@@ -99,7 +106,8 @@ test('Ventas encuentra la 000106 por salida, pago o realización aunque esté de
     }
     cursor = page.nextCursor ?? '';
   } while (cursor);
-  assert.equal(seen.size, 262);
+  assert.equal(seen.size, 263);
+  assert.ok(seen.has('reservation:cancelled'));
   assert.ok(seen.has('order:recent249') && seen.has('reservation:recent249'));
 });
 
@@ -275,6 +283,49 @@ test('la revisión incluye el historial, revalida cambios y registra una sola ve
   assert.deepEqual(audits.sort(), ['old', 'yesterday']);
 });
 
+test('el cierre de pendientes exige cobro total vigente, lo revalida y audita el cambio de estado', async () => {
+  const now = Date.parse('2026-12-17T03:00Z');
+  const sale = { status: 'pending', date: '2026-12-02', amountTotal: 10000, currency: 'ars', paidAt: now - 1 };
+  const paid = { amount: 10000, status: 'paid', method: 'cash', currency: 'ars' };
+  const payments: Record<string, object[]> = {
+    full: [paid], partial: [{ ...paid, amount: 9000 }], reversed: [paid, { ...paid, movementType: 'refund' }],
+    voided: [{ ...paid, status: 'voided' }], missing: [], wrongCurrency: [{ ...paid, currency: 'usd' }],
+    pending: [{ ...paid, status: 'pending' }], changed: [paid], future: [paid], disputed: [paid], cancelled: [paid],
+  };
+  const records: Record<string, Record<string, unknown>> = Object.fromEntries(Object.keys(payments).map(id => [id, { ...sale }]));
+  records.future.date = '2026-12-17';
+  records.disputed.wetravelStatus = 'disputed';
+  records.cancelled.cancelledByOperator = true;
+  const audits: { changes: { field: string; before: unknown; after: unknown }[] }[] = [];
+  const snapshot = (id: string) => saleDoc(id, { ...records[id] }, payments[id]);
+  const db = {
+    collection: () => ({
+      doc: (id: string) => ({ id, collection: () => ({ id, payment: true }) }),
+      orderBy: () => ({ select: () => ({ limit: () => ({ get: () => ({
+        docs: Object.keys(records).map(snapshot), size: Object.keys(records).length,
+      }) }) }) }),
+    }),
+    runTransaction: async (run: (tx: unknown) => Promise<unknown>) => run({
+      get: ({ id, payment }: { id: string; payment?: boolean }) =>
+        payment ? { docs: payments[id].map(data => ({ data: () => data })) } : snapshot(id),
+      update: ({ id }: { id: string }, fields: Record<string, unknown>) => Object.assign(records[id], fields),
+      create: (_ref: unknown, data: typeof audits[number]) => audits.push(data),
+    }),
+  } as unknown as Firestore;
+  const actor = { uid: 'cron', role: 'system' as const, email: null, ip: null, browser: null };
+  const review = await reviewServicePage(db, null, null, now);
+  assert.deepEqual(review.ids, ['full', 'changed']);
+  assert.equal(review.upcoming, 1);
+  payments.changed = [{ ...paid, correctedBy: 'replacement' }];
+  assert.deepEqual(await applyDueServices(db, review.ids, actor, now), { completed: 1, skipped: 1, failed: 0 });
+  assert.equal(records.full.status, 'reserved');
+  assert.ok(records.full.serviceExecutedAt);
+  assert.equal(records.changed.status, 'pending');
+  assert.equal(audits.length, 1);
+  assert.deepEqual(audits[0].changes.find(change => change.field === 'status'), { field: 'status', before: 'pending', after: 'reserved' });
+  assert.deepEqual((await reviewServicePage(db, null, null, now)).ids, []);
+});
+
 test('el cron retoma el historial por ID sin bloquear las salidas recientes y vuelve a recorrerlo al día siguiente', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-10T12:00Z') });
   const checkpoints = new Map<string, unknown>();
@@ -401,6 +452,15 @@ test('WhatsApp usa el teléfono guardado más reciente y permite elegir destinat
   assert.equal(url('+54').pathname, '/');
   assert.equal(url('12345678').pathname, '/');
   assert.equal(url('+1 (202) 555-0142 ext 40').pathname, '/');
+});
+
+test('el alta manual admite hoy en Argentina y descarta salidas pasadas o inválidas', () => {
+  const midnight = new Date('2026-12-17T03:00:00Z');
+  const today = argentinaDateKey(midnight);
+  assert.equal(manualDepartureError('2026-12-16', argentinaDateKey(new Date(+midnight - 1))), undefined);
+  assert.match(manualDepartureError('2026-12-16', today)!, /ya pasó/);
+  assert.match(manualDepartureError('2027-02-29', today)!, /válida/);
+  for (const date of ['2026-12-17', '2027-01-01', 'sin-fecha']) assert.equal(manualDepartureError(date, today), undefined);
 });
 
 test('el alta manual exige que el estado elegido coincida con el cobro real', () => {
