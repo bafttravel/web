@@ -23,15 +23,26 @@ export async function operationsDownload(path: string): Promise<Blob> {
   return response.blob();
 }
 
-export async function uploadFinanceReceipt(file: File): Promise<string> {
+export async function uploadFinanceReceipt(file: File, onProgress?: (percent: number) => void): Promise<string> {
   const token = await getAuthInstance().currentUser?.getIdToken();
   if (!token) throw new Error('Iniciá sesión para adjuntar el comprobante.');
   const body = new FormData();
   body.set('file', file);
-  const response = await fetch('/api/admin/comprobantes', { method: 'POST', body, headers: { Authorization: `Bearer ${token}` } });
-  const result = await response.json().catch(() => null);
-  if (response.status === 413) throw new Error(`El comprobante no puede superar ${fileSizeLabel(RECEIPT_MAX_SIZE)}.`);
-  if (!response.ok) throw new Error(result?.error ?? 'No se pudo adjuntar el comprobante.');
+  const { status, result } = await new Promise<{ status: number; result: { url?: string; error?: string } | null }>((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('POST', '/api/admin/comprobantes');
+    request.setRequestHeader('Authorization', `Bearer ${token}`);
+    request.responseType = 'json';
+    request.timeout = 120000;
+    request.upload.onprogress = ({ loaded, total, lengthComputable }) => {
+      if (lengthComputable && total) onProgress?.(Math.floor(loaded * 100 / total));
+    };
+    request.onload = () => resolve({ status: request.status, result: request.response });
+    request.onerror = request.onabort = request.ontimeout = () => reject(new Error('No se pudo subir el comprobante. Intentá de nuevo.'));
+    request.send(body);
+  });
+  if (status === 413) throw new Error(`El comprobante no puede superar ${fileSizeLabel(RECEIPT_MAX_SIZE)}.`);
+  if (status < 200 || status >= 300) throw new Error(result?.error ?? 'No se pudo adjuntar el comprobante.');
   if (typeof result?.url !== 'string' || !result.url.startsWith('https://')) throw new Error('No se pudo adjuntar el comprobante.');
   return result.url;
 }

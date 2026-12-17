@@ -703,7 +703,7 @@ test('provider rate corrections use the reservation cost base and cannot reduce 
   assert.equal(report.reservations[0].commission, -9000);
 });
 
-test('hotel batch rejects a changed balance atomically and retries without duplicate movements', async () => {
+function settlementFixture() {
   const records = new Map<string, object>([
     ['counterparties/h1', { kind: 'hotel', name: 'Hotel 1', commissions: r().operations!.commissions }],
     ['reservas/r1', { ...r(), reservationCode: 'BAFT-01' }],
@@ -743,6 +743,44 @@ test('hotel batch rejects a changed balance atomically and retries without dupli
     writes.forEach((write) => write());
   } } as unknown as Firestore;
 
+  const ledger = () => [...records].filter(([path]) => path.startsWith('operationsLedger/')).map(([, entry]) => entry as LedgerEntry);
+  return { records, db, updated, ledger };
+}
+
+test('partial provider payments validate the live balance, preserve receipts and retry all methods atomically', async () => {
+  const { records, db, updated, ledger } = settlementFixture();
+  const catalog = commercialCatalog();
+  records.set('packageOperations/p1', catalog.excursion!);
+  records.set('counterparties/s1', catalog.parties.get('s1')!);
+  const reservation = r();
+  reservation.operations!.serviceExecuted = true;
+  records.set('reservas/r1', reservation);
+  const item = { counterpartyId: 's1', reservationId: 'r1', amount: 12001, expectedBalance: 84000,
+    parts: [{ method: 'transfer', amount: 10000 }, { method: 'cash', amount: 2001 }] };
+  const input = { requestId: crypto.randomUUID(), currency: 'ARS', occurredAt: '2026-11-03T15:00:00Z',
+    method: 'transfer', note: 'Parcial', receiptUrl: 'https://example.test/parcial.pdf', items: [item] };
+  for (const patch of [{ amount: 12000 }, { expectedBalance: 10000 }, { parts: [item.parts[0], item.parts[0]] }]) {
+    assert.equal(providerPaymentBatchSchema.safeParse({ ...input, items: [{ ...item, ...patch }] }).success, false);
+  }
+  const post = (body: typeof input) => {
+    const parsed = providerPaymentBatchSchema.parse(body);
+    return recordSettlementBatch(db, 'admin@example.test', { ...parsed, kind: 'provider_payment', receiptUrl: parsed.receiptUrl! }, parsed);
+  };
+  await assert.rejects(post({ ...input, items: [{ ...item, expectedBalance: 80000 }] }), /El saldo cambió/);
+  await assert.rejects(post({ ...input, currency: 'USD' }), /moneda/);
+  assert.deepEqual(ledger(), []);
+  await post(input);
+  await post(input);
+  assert.deepEqual(updated, ['reservas/r1']);
+  assert.deepEqual(ledger().map(({ method, amount, receiptUrl }) => [method, amount, receiptUrl]), [
+    ['transfer', 10000, input.receiptUrl], ['cash', 2001, input.receiptUrl],
+  ]);
+  await assert.rejects(post({ ...input, requestId: crypto.randomUUID() }), /El saldo cambió/);
+  await assert.rejects(post({ ...input, note: 'Otra referencia' }), /ya fue registrado/);
+});
+
+test('hotel batch rejects a changed balance atomically and retries without duplicate movements', async () => {
+  const { records, db, updated, ledger } = settlementFixture();
   const input = {
     requestId: crypto.randomUUID(), kind: 'hotel_receipt' as const, counterpartyId: 'h1', currency: 'ARS',
     occurredAt: '2026-11-03T15:00:00Z', method: 'cash', note: 'Recepción parcial', receiptUrl: 'https://example.test/lote.pdf',
@@ -755,8 +793,6 @@ test('hotel batch rejects a changed balance atomically and retries without dupli
   const post = (body: typeof input) => recordSettlementBatch(db, 'admin@example.test', {
     ...body, items: body.items.map((item) => ({ ...item, counterpartyId: body.counterpartyId })),
   }, body);
-  const ledger = () => [...records].filter(([path]) => path.startsWith('operationsLedger/')).map(([, entry]) => entry as LedgerEntry);
-
   await assert.rejects(post({ ...input, items: [input.items[0], { ...input.items[1], expectedBalance: 50100 }] }), /BAFT-02.*El saldo cambió/);
   assert.deepEqual(ledger(), []);
   assert.deepEqual(updated, []);

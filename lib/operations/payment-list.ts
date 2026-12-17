@@ -9,10 +9,13 @@ import type { LedgerEntry } from './types';
 
 export function paymentCurrencyData(data: ReportData, currency: string, includeMissing = true) {
   const { obligations, balances, totals, currencyIssues, netSales } = buildFinancialDashboard(data, currency);
+  const images = new Map(data.packages.map(pkg => [pkg.id,
+    [pkg.imagenTarjeta, pkg.imagenPrincipal, pkg.imagenPortadaMobile, pkg.imagenPortada]
+      .find((url): url is string => typeof url === 'string' && /^(https:\/\/|\/[^/])/.test(url))]));
   const reservations = data.reservations.filter(r => currencyCode(r.currency) === currency).map(r => ({
     id: r.id, name: paymentReservationLabel(r), hotelId: r.operations?.sellerHotelId ?? '', netSale: netSales.get(r.id),
     reservationCode: r.reservationCode, date: r.date, packageTitle: r.packageTitle, experienceTitle: r.experienceTitle,
-    customerName: r.customerName, currency: r.currency,
+    customerName: r.customerName, currency: r.currency, image: images.get(r.packageId || r.experienceId || ''),
   }));
   const kinds = new Set<LedgerEntry['kind']>(['hotel_payment', 'hotel_receipt', 'provider_payment', 'offset']);
   const entries = sortFinanceRecordsByCreation(data.ledger.filter(entry => currencyCode(entry.currency) === currency));

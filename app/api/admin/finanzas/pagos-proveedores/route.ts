@@ -19,7 +19,7 @@ export async function POST(request: Request) {
 
   try {
     const user = await guard.auth.verifyIdToken((request.headers.get('authorization') ?? '').slice(7));
-    await recordSettlementBatch(guard.db, user.email ?? user.uid, { ...input, kind: 'provider_payment', receiptUrl: '' }, input, auditActor(request, guard.user));
+    await recordSettlementBatch(guard.db, user.email ?? user.uid, { ...input, kind: 'provider_payment', receiptUrl: input.receiptUrl ?? '' }, input, auditActor(request, guard.user));
     return NextResponse.json({ id: input.requestId, count: input.items.length });
   } catch (error) {
     if (error instanceof SettlementConflict) return NextResponse.json({ error: error.message }, { status: 409 });

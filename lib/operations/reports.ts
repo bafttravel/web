@@ -13,7 +13,8 @@ export type ReportFilters = {
 };
 export type ReportData = {
   reservations: BusinessReservation[]; payments: PaymentRecord[]; ledger: LedgerEntry[];
-  counterparties: Counterparty[]; packages: Array<{ id: string; titulo?: unknown; visible?: unknown }>;
+  counterparties: Counterparty[]; packages: Array<{ id: string; titulo?: unknown; visible?: unknown;
+    imagenTarjeta?: unknown; imagenPrincipal?: unknown; imagenPortadaMobile?: unknown; imagenPortada?: unknown }>;
 };
 export type ReportRow = Record<string, string | number | null>;
 export type ReportSection = { title: string; rows: ReportRow[] };

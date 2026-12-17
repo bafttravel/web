@@ -35,7 +35,7 @@ function fixtureData(): ReportData {
     { ...base, id: 'fixture-p1', kind: 'provider', name: 'Navegaciones del Sur' },
     { ...base, id: 'fixture-p2', kind: 'provider', name: 'Guías de la Patagonia' },
   ];
-  const packages = [{ id: 'fixture-x1', titulo: 'Perito Moreno' }, { id: 'fixture-x2', titulo: 'Todo Glaciares' }, { id: 'fixture-x3', titulo: 'El Chaltén' }, { id: 'fixture-x4', titulo: 'Safari náutico' }];
+  const packages = [{ id: 'fixture-x1', titulo: 'Perito Moreno' }, { id: 'fixture-x2', titulo: 'Todo Glaciares', imagenTarjeta: '/images/reservation-andes.webp' }, { id: 'fixture-x3', titulo: 'El Chaltén' }, { id: 'fixture-x4', titulo: 'Safari náutico' }];
   const reservations: BusinessReservation[] = []; const payments: PaymentRecord[] = [];
   for (let i = 0; i < 32; i++) {
     const monthOffset = Math.floor(i / 8);

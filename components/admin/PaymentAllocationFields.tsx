@@ -1,5 +1,7 @@
 'use client';
 
+import type { ReactNode } from 'react';
+import { Bank, CreditCard, Money, Stack } from '@phosphor-icons/react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { parseHotelSettlementAmount } from '@/lib/operations/hotel-accounts';
@@ -25,16 +27,18 @@ export function paymentAllocation(draft: PaymentAllocationDraft, total: number):
   return parts.every(({ amount }) => amount > 0) ? parts : null;
 }
 
-export default function PaymentAllocationFields({ draft, total, onChange, money, methods = moneyMethods }: {
+export default function PaymentAllocationFields({ draft, total, onChange, money, methods = moneyMethods, dateField }: {
   draft: PaymentAllocationDraft;
   total: number;
   onChange: (draft: PaymentAllocationDraft) => void;
   money: (amount: number) => string;
   methods?: readonly CommissionPaymentMethod[];
+  dateField?: ReactNode;
 }) {
   const split = draft.mode !== 'single';
   const unused = methods.filter((method) => !draft.rows.some((row) => row.method === method));
   const parts = paymentAllocation(draft, total);
+  const MethodIcon = split ? Stack : { cash: Money, transfer: Bank, card: CreditCard }[draft.rows[0].method];
 
   function changeMode(mode: PaymentAllocationDraft['mode']) {
     if (mode === 'single') { onChange(singlePayment(draft.rows[0].method)); return; }
@@ -50,14 +54,27 @@ export default function PaymentAllocationFields({ draft, total, onChange, money,
   }
 
   return <div className="finance-edit-allocation">
-    {methods.length > 1 && <label>Distribución del pago
+    {dateField && <div className="settlement-controls">
+      <label>Medio de pago
+        <span className="settlement-method">
+          <MethodIcon size={18} aria-hidden="true" />
+          <select aria-label="Medio del movimiento" value={split ? 'combined' : draft.rows[0].method}
+            onChange={({ target }) => target.value === 'combined' ? changeMode('amount') : onChange(singlePayment(target.value as CommissionPaymentMethod))}>
+            {methods.map(method => <option key={method} value={method}>{moneyMethodLabels[method]}</option>)}
+            <option value="combined">Pago combinado</option>
+          </select>
+        </span>
+      </label>
+      {dateField}
+    </div>}
+    {methods.length > 1 && (!dateField || split) && <label>Distribución del pago
       <select value={draft.mode} onChange={(event) => changeMode(event.target.value as PaymentAllocationDraft['mode'])}>
-        <option value="single">Un solo medio</option>
+        {!dateField && <option value="single">Un solo medio</option>}
         <option value="amount">Varios medios · por importe</option>
         <option value="percent">Varios medios · por porcentaje</option>
       </select>
     </label>}
-    {draft.rows.map(({ method, value }, index) => <div className="finance-edit-allocation-row" key={index}>
+    {(!dateField || split) && draft.rows.map(({ method, value }, index) => <div className="finance-edit-allocation-row" key={index}>
       <label>Medio{split ? ` ${index + 1}` : ' del movimiento'}
         <select aria-label={split ? `Medio ${index + 1}` : 'Medio del movimiento'} value={method}
           onChange={(event) => onChange({ ...draft, rows: draft.rows.map((row, i) => i === index

@@ -5,36 +5,30 @@ import { toast } from 'sonner';
 import { ArrowCounterClockwise, ArrowDownLeft, ArrowUpRight, Buildings, Clock, Coins, Eye, FileText, Handshake, ListChecks, MagnifyingGlass, MicrosoftExcelLogo, Money, Rows, SlidersHorizontal, SuitcaseSimple, UserCircle, X } from '@phosphor-icons/react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
-import { operationsFetch, uploadFinanceReceipt } from '@/lib/operations/client';
+import { operationsFetch } from '@/lib/operations/client';
 import { getAuthInstance } from '@/lib/firebase';
-import { canOffsetHotelAccount, canSettleHotelReservation, hotelAccountTotals, type HotelAccountFilter, type HotelAccountMovement, type HotelMoneyMovement } from '@/lib/operations/hotel-accounts';
+import { canOffsetHotelAccount, canSettleHotelReservation, hotelAccountTotals, type HotelAccountFilter, type HotelAccountMovement } from '@/lib/operations/hotel-accounts';
 import { providerPaymentTotals, type ProviderPaymentRow } from '@/lib/operations/provider-payments';
 import { paymentScope, paymentStates, type FinanceData } from '@/lib/operations/payment-list';
 import { currencySchema } from '@/lib/operations/schemas';
 import type { FinanceDetailTarget, FinanceReservationDetail } from '@/lib/operations/finance-detail';
 import type { LedgerEntry } from '@/lib/operations/types';
 import { currencyWarning } from '@/lib/operations/currency';
-import { matchesDepartureRange, paymentSections, paymentPartyKind, paymentLimit, paymentMoneyFormatter, parsePaymentView, paymentEntryLabels, type PaymentView } from '@/lib/admin/payments';
+import { matchesDepartureRange, paymentSections, paymentPartyKind, paymentMoneyFormatter, parsePaymentView, type PaymentView } from '@/lib/admin/payments';
 import { PAYMENT_SEARCH_MAX_LENGTH } from '@/lib/admin/payment-search';
 import AdminDatePicker from './AdminDatePicker';
-import AdminFilePicker from './AdminFilePicker';
 import AdminCatalogSelect from './AdminCatalogSelect';
 import FinanceDetailDialog, { type FinanceDetailLoader } from './FinanceDetailDialog';
 import FinanceSkeleton from './FinanceSkeleton';
 import HotelAccountsList from './HotelAccountsList';
-import HotelSettlementDialog from './HotelSettlementDialog';
+import SettlementDialog, { type SettlementTarget } from './SettlementDialog';
 import ProviderPaymentsList from './ProviderPaymentsList';
 import BaftravelLiquidationsTable, { LiquidationTotals } from './BaftravelLiquidationsTable';
 import ServiceReviewDialog from './ServiceReviewDialog';
 import type { HotelAccountSection } from './HotelAccountDetail';
-import { RECEIPT_ACCEPT, RECEIPT_MAX_SIZE } from '@/lib/admin/files';
 
 type Obligation = FinanceData['obligations'][number];
-type PaymentFormKind = 'provider_payment' | 'offset';
 const paymentSectionIcons = { proveedores: Handshake, 'cuentas-hoteles': Buildings, liquidaciones: FileText };
-const day = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
-const newEntry = (kind: PaymentFormKind, counterpartyId = '') => ({ kind, counterpartyId, reservationId: '', pairedReservationId: '', amount: '', method: kind === 'offset' ? 'credit_balance' : 'transfer', note: '', occurredAt: day(), receiptUrl: '' });
 const loadFinancials = () => operationsFetch<{ currencies: FinanceData[] }>('/api/admin/finanzas?currency=all');
 const loadReservationDetail: FinanceDetailLoader = (target, signal) => {
   const params = new URLSearchParams(target.reservationId ? { reserva: target.reservationId } : { movimiento: target.movementId ?? '' });
@@ -59,18 +53,13 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   const [settled, setSettled] = useState<string>(initialView === 'cuentas-hoteles' ? initialHotelFilter : 'all');
   const [grouped, setGrouped] = useState(false);
   const [departureFrom, setDepartureFrom] = useState(''); const [departureTo, setDepartureTo] = useState('');
-  const [showForm, setShowForm] = useState(false);
+  const [settlement, setSettlement] = useState<SettlementTarget | null>(null);
   const [showServiceReview, setShowServiceReview] = useState(false);
-  const [hotelSettlement, setHotelSettlement] = useState<{ kind: HotelMoneyMovement; hotelId: string; reservationId?: string } | null>(null);
-  const [entry, setEntry] = useState(() => newEntry('provider_payment'));
-  const [receiptFile, setReceiptFile] = useState<File | undefined>();
   const [detailTarget, setDetailTarget] = useState<FinanceDetailTarget | null>(null);
   const [hotelDetail, setHotelDetail] = useState<{ id: string; section: HotelAccountSection } | null>(null);
   const [providerDetailId, setProviderDetailId] = useState<string | null>(null);
   const detailTrigger = useRef<HTMLButtonElement>(null);
-  const hotelSettlementTrigger = useRef<HTMLElement | null>(null);
-  const requestId = useRef(crypto.randomUUID());
-  const attemptedDate = useRef<{ date: string; occurredAt: string } | null>(null);
+  const settlementTrigger = useRef<HTMLElement | null>(null);
   const sequence = useRef(0);
   const load = useCallback(async () => {
     const n = ++sequence.current; setLoading(true); setError('');
@@ -80,11 +69,11 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   }, [loader]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
-    if (preview || showForm || hotelSettlement) return;
+    if (preview || settlement) return;
     const onFocus = () => { void load(); };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [hotelSettlement, load, preview, showForm]);
+  }, [settlement, load, preview]);
   const search = query.trim();
   const section = paymentSections.find((item) => item.id === view);
   const partyKind = paymentPartyKind(view);
@@ -105,7 +94,6 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   }).filter(item => item.count), [scopes, settled]);
   const active = scopes.find(scope => scope.data.currency === operationCurrency);
   const data = active?.data ?? scopes[0]?.data;
-  const money = useMemo(() => paymentMoneyFormatter(operationCurrency || 'ARS'), [operationCurrency]);
   const parties = (data?.counterparties ?? []).filter((p) => p.kind === partyKind);
   const partyLabel = partyKind === 'provider' ? 'Proveedor' : 'Hotel';
   const providerDetail = active?.providers.find(row => row.id === providerDetailId);
@@ -123,38 +111,17 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
     for (const { hotelId, hotel } of liquidationRows) if (hotelId && hotel) partyOptions.set(hotelId, hotel.name);
   }
   for (const item of parties) if (partyOptions.has(item.id)) partyOptions.set(item.id, item.name || `${partyLabel} sin nombre`);
-  const partyNames = useMemo(() => new Map(data?.counterparties.map(({ id, name }) => [id, name])), [data]);
   const reservationNames = useMemo(() => new Map(data?.reservations.map(({ id, name }) => [id, name])), [data]);
   const scopedReservationIds = (excursion || departureFrom || departureTo) && detailAccount
     ? new Set([...detailAccount.reservations, ...detailAccount.missingCurrency].map((row) => row.reservationId)) : null;
   const hotelLedger = scopedReservationIds ? data?.ledger.filter((entry) => scopedReservationIds.has(entry.reservationId)
     || !!entry.pairedReservationId && scopedReservationIds.has(entry.pairedReservationId)) : data?.ledger;
-  const hotelSettlementRows = hotelSettlement ? (active?.data.obligations ?? []).filter((row) =>
-    row.type === 'hotel' && row.counterpartyId === hotelSettlement.hotelId && matchesDepartureRange(row.date, departureFrom, departureTo)
-    && canSettleHotelReservation(row, hotelSettlement.kind)) : [];
   const searchResultCount = visible.reduce((count, item) => count + item.count, 0);
   const resultLabel = !grouped ? (searchResultCount === 1 ? 'reserva encontrada' : 'reservas encontradas')
     : visible.length > 1 ? 'cuentas por moneda'
     : isHotelAccounts ? (searchResultCount === 1 ? 'hotel encontrado' : 'hoteles encontrados')
     : (searchResultCount === 1 ? 'proveedor encontrado' : 'proveedores encontrados');
   const searchEmpty = 'No hay resultados que coincidan con la búsqueda y los filtros.';
-  const formPartyKind = entry.kind === 'provider_payment' ? 'provider' : 'hotel';
-  const hotelObligations = hotelAccounts.find((account) => account.id === entry.counterpartyId)?.reservations ?? [];
-  const kind = entry.kind;
-  const linkedObligations = kind === 'provider_payment'
-    ? (active?.data.obligations ?? []).filter((o) => o.type === 'provider' && o.counterpartyId === entry.counterpartyId &&
-      !o.provisional && o.payable > 0 && matchesDepartureRange(o.date, departureFrom, departureTo))
-    : hotelObligations.filter((o) => canSettleHotelReservation(o, kind));
-  const linkedReservationIds = new Set(linkedObligations.map((o) => o.reservationId));
-  const formReservations = (data?.reservations ?? []).filter((r) => linkedReservationIds.has(r.id));
-  const selectedObligation = linkedObligations.find((o) => o.reservationId === entry.reservationId && o.counterpartyId === entry.counterpartyId);
-  const offsetReceivables = kind === 'offset' ? hotelObligations.filter((o) =>
-    !o.provisional && canSettleHotelReservation(o, 'hotel_receipt')) : [];
-  const pairedObligation = offsetReceivables.find((o) => o.reservationId === (entry.pairedReservationId || entry.reservationId));
-  const limit = selectedObligation ? paymentLimit(entry.kind, {
-    payable: selectedObligation.payable, receivable: entry.kind === 'offset' ? pairedObligation?.receivable ?? 0 : selectedObligation.receivable,
-  }) : undefined;
-  const blocked = !selectedObligation || selectedObligation.provisional;
   const chooseView = (next: PaymentView, keepDates = false) => {
     setView(next); setQuery(''); setParty(''); setVendor(''); setExcursion(''); setSettled('all'); setGrouped(false);
     if (!keepDates) { setDepartureFrom(''); setDepartureTo(''); }
@@ -163,55 +130,18 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
     if (next === currency) return;
     setCurrency(next); setParty(''); setVendor(''); setExcursion('');
   };
-  const openEntry = (next: ReturnType<typeof newEntry>) => {
-    requestId.current = crypto.randomUUID(); attemptedDate.current = null;
-    setReceiptFile(undefined); setEntry(next); setShowForm(true);
-  };
-  const startSettlement = (o: Obligation, kind: PaymentFormKind) => {
-    const amount = paymentLimit(kind, o);
-    openEntry({ ...newEntry(kind, o.counterpartyId), reservationId: o.reservationId, amount: amount ? String(amount / 100) : '' });
-  };
-  const startProviderPayment = (scope: typeof scopes[number], row: ProviderPaymentRow) => {
-    setOperationCurrency(scope.data.currency);
-    const obligation = scope.data.obligations.find((item) => item.id === row.id && item.type === 'provider');
-    if (row.status === 'ready' && obligation) startSettlement(obligation, 'provider_payment');
+  const startSettlement = (target: SettlementTarget) => {
+    settlementTrigger.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    setOperationCurrency(target.data.currency);
+    setSettlement(target);
   };
   const startHotelMovement = (scope: typeof scopes[number], kind: HotelAccountMovement, hotelId: string, reservation?: Obligation) => {
-    setOperationCurrency(scope.data.currency);
-    if (kind !== 'offset') {
-      hotelSettlementTrigger.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
-      setHotelSettlement({ kind, hotelId, reservationId: reservation?.reservationId });
-      return;
-    }
-    const eligible = scope.hotels.find((account) => account.id === hotelId)?.reservations.filter((row) => canSettleHotelReservation(row, kind));
-    const selected = reservation ?? (eligible?.length === 1 ? eligible[0] : undefined);
-    if (selected) startSettlement(selected, kind);
-    else openEntry(newEntry(kind, hotelId));
-  };
-  const selectReservation = (reservationId: string) => {
-    const o = linkedObligations.find((row) => row.reservationId === reservationId);
-    const amount = o ? paymentLimit(entry.kind, o) : 0;
-    setEntry({ ...entry, reservationId, pairedReservationId: '', counterpartyId: o?.counterpartyId ?? entry.counterpartyId, amount: amount ? String(amount / 100) : '' });
-  };
-  const save = async () => {
-    if (preview) { toast.info('Vista de prueba: no se registran movimientos'); return; }
-    const amount = Math.round(Number(entry.amount) * 100);
-    if (!Number.isSafeInteger(amount) || amount <= 0) { toast.error('Ingresá un importe válido'); return; }
-    if (blocked || limit === undefined || amount > limit) { toast.error('Revisá la reserva y el importe pendiente antes de continuar'); return; }
-    setBusy(true);
-    try {
-      if (attemptedDate.current?.date !== entry.occurredAt) {
-        const occurredAt = entry.occurredAt === day() ? new Date().toISOString() : new Date(`${entry.occurredAt}T12:00:00-03:00`).toISOString();
-        attemptedDate.current = { date: entry.occurredAt, occurredAt };
-      }
-      const { occurredAt } = attemptedDate.current;
-      await operationsFetch('/api/admin/finanzas', { method: 'POST', body: JSON.stringify({ ...entry, amount, currency: operationCurrency, occurredAt, expectedBalance: limit, requestId: requestId.current }) });
-      requestId.current = crypto.randomUUID();
-      toast.success('Movimiento registrado');
-      await load();
-      setShowForm(false);
-      setEntry(newEntry(entry.kind));
-    } catch (e) { toast.error(e instanceof Error ? e.message : 'No se pudo guardar'); } finally { setBusy(false); }
+    const hotel = scope.hotels.find(account => account.id === hotelId);
+    if (!hotel?.inCatalog) return;
+    const candidates = kind === 'offset' ? hotel.reservations : scope.data.obligations.filter(row =>
+      row.type === 'hotel' && row.counterpartyId === hotelId && matchesDepartureRange(row.date, departureFrom, departureTo));
+    startSettlement({ kind, hotel, data: scope.data, excursion, rows: candidates.filter(row => canSettleHotelReservation(row, kind)),
+      initialIds: reservation ? [reservation.id] : [] });
   };
   const exportExcel = async () => {
     setBusy(true);
@@ -229,14 +159,6 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
          ?? `${fileNames[view]}-${currency}-${Date.now()}.xlsx`;
        const url = URL.createObjectURL(await response.blob()); const a = document.createElement('a'); a.href = url; a.download = fileName; a.click(); URL.revokeObjectURL(url);
     } catch (e) { toast.error(e instanceof Error ? e.message : 'Error de exportación'); } finally { setBusy(false); }
-  };
-  const uploadReceipt = async (file: File) => {
-    if (preview) { setReceiptFile(file); return; }
-    setBusy(true);
-    try {
-      const receiptUrl = await uploadFinanceReceipt(file);
-      setEntry((e) => ({ ...e, receiptUrl })); setReceiptFile(file); toast.success('Comprobante adjuntado');
-    } finally { setBusy(false); }
   };
   const reverse = async (original: LedgerEntry) => {
     if (preview) { toast.info('Vista de prueba: no se anulan movimientos'); return; }
@@ -356,7 +278,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
                </select></label>
              <label><span>Fecha de excursión <span>desde</span></span><AdminDatePicker aria-label="Fecha de excursión desde" value={departureFrom} max={departureTo || undefined} onValueChange={setDepartureFrom} /></label>
              <label><span>Fecha de excursión <span>hasta</span></span><AdminDatePicker aria-label="Fecha de excursión hasta" value={departureTo} min={departureFrom || undefined} onValueChange={setDepartureTo} /></label>
-             <label className="admin-payment-filter-currency"><span><Coins aria-hidden="true" />Moneda</span><select aria-label="Moneda de pagos" disabled={busy || showForm} value={currency} onChange={(e) => changeCurrency(e.target.value)}><option value="all">Todas las monedas</option>{currencySchema.options.map((c) => <option key={c}>{c}</option>)}</select></label>
+             <label className="admin-payment-filter-currency"><span><Coins aria-hidden="true" />Moneda</span><select aria-label="Moneda de pagos" disabled={busy || !!settlement} value={currency} onChange={(e) => changeCurrency(e.target.value)}><option value="all">Todas las monedas</option>{currencySchema.options.map((c) => <option key={c}>{c}</option>)}</select></label>
            </div>
            <div className="admin-payment-search">
             <div className="admin-payment-search-heading">
@@ -402,45 +324,22 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
               money={format} busy={busy || loading} settle={(...args) => startHotelMovement(scope, ...args)}
               openDetail={(...args) => openHotelDetail(scope, ...args)} emptyMessage={searchEmpty} />}
             {isProvider && <ProviderPaymentsList key={JSON.stringify([currency, party, excursion, departureFrom, departureTo, settled, query])}
-              rows={rows} groups={groups} currency={code} money={format} busy={busy || loading} preview={preview}
-              view={(...args) => { setOperationCurrency(code); openProviderDetail(...args); }} pay={row => startProviderPayment(scope, row)}
-              refresh={load} emptyMessage={searchEmpty} />}
+              rows={rows} groups={groups} money={format} busy={busy || loading} emptyMessage={searchEmpty}
+              view={(...args) => { setOperationCurrency(code); openProviderDetail(...args); }}
+              pay={(items, clearSelection) => {
+                const candidates = items.length > 1 ? items : rows.filter(row => row.counterpartyId === items[0].counterpartyId);
+                const ready = new Map(candidates.filter(row => row.status === 'ready').map(row => [row.id, row.name]));
+                startSettlement({ kind: 'provider_payment', data: scope.data, initialIds: items.map(row => row.id), clearSelection,
+                  rows: scope.data.obligations.filter(row => row.type === 'provider' && ready.has(row.id) && !row.provisional)
+                    .map(row => ({ ...row, name: ready.get(row.id)! })) });
+              }} />}
           </div>)}
     </div>}
-        <Dialog open={showForm} onOpenChange={(open) => { if (!busy) setShowForm(open); }}><DialogContent className="admin-finance-dialog"><DialogHeader><DialogTitle>{paymentEntryLabels[entry.kind]}</DialogTitle><DialogDescription>Completá los datos del movimiento.</DialogDescription></DialogHeader>
-      <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); void save(); }}><div className="grid gap-4 md:grid-cols-2">
-         <p className="admin-payment-concept md:col-span-2">Concepto: <strong>{paymentEntryLabels[entry.kind]}</strong></p>
-          <label>{formPartyKind === 'hotel' ? 'Hotel del movimiento' : 'Proveedor del pago'}
-            <Input readOnly value={partyNames.get(entry.counterpartyId) ?? 'No disponible'} />
-          </label>
-          {entry.kind === 'provider_payment' ? <label>Reserva del movimiento<Input readOnly value={reservationNames.get(entry.reservationId) ?? 'No disponible'} /></label>
-             : <label>Reserva con saldo a pagar por BAFT<AdminCatalogSelect label="Reserva del movimiento" required value={entry.reservationId} onValueChange={selectReservation}
-              options={formReservations.map((r) => ({ value: r.id, label: r.name }))} /></label>}
-         {entry.kind === 'offset' && <label className="md:col-span-2">Reserva cuyo dinero debe entregar el hotel
-           <AdminCatalogSelect label="Reserva a compensar" disabled={!selectedObligation} value={entry.pairedReservationId} onValueChange={(pairedReservationId) => {
-            const paired = offsetReceivables.find((o) => o.reservationId === (pairedReservationId || entry.reservationId));
-            const amount = selectedObligation && paired ? Math.min(selectedObligation.payable, paired.receivable) : 0;
-            setEntry({ ...entry, pairedReservationId, amount: amount ? String(amount / 100) : '' });
-          }} options={offsetReceivables.map((row) => row.reservationId === entry.reservationId
-            ? { value: '', label: 'La misma reserva' }
-            : { value: row.reservationId, label: reservationNames.get(row.reservationId) ?? row.reservationCode })} />
-        </label>}
-        <label>Importe en {operationCurrency}<Input aria-label="Importe del movimiento" required type="number" min="0.01" step="0.01" max={limit === undefined ? undefined : limit / 100} value={entry.amount} onChange={(e) => setEntry({ ...entry, amount: e.target.value })} /></label>
-        <label>Fecha<AdminDatePicker aria-label="Fecha del movimiento" required max={day()} value={entry.occurredAt} onValueChange={(occurredAt) => setEntry({ ...entry, occurredAt })} /></label>
-          {entry.kind !== 'offset' ? <label>Medio<select aria-label="Medio del movimiento" value={entry.method} onChange={(e) => setEntry({ ...entry, method: e.target.value })}><option value="cash">Efectivo</option><option value="transfer">Transferencia</option><option value="card">Tarjeta</option></select></label> : <p>Compensación sin movimiento de dinero.</p>}
-        <AdminFilePicker className="md:col-span-2" label="Comprobante" description="PDF, JPG o PNG" accept={RECEIPT_ACCEPT} maxSize={RECEIPT_MAX_SIZE} busy={busy} processingLabel="Subiendo comprobante…" successLabel={preview ? 'Seleccionado en vista de prueba, sin subir' : 'Comprobante adjunto'} files={receiptFile ? [receiptFile] : []} onFilesSelected={async ([file]) => { if (file) await uploadReceipt(file); }} onRemove={() => { setReceiptFile(undefined); setEntry((current) => ({ ...current, receiptUrl: '' })); }} />
-        <label className="md:col-span-2">Detalle / referencia (opcional)<Input maxLength={1000} value={entry.note} onChange={(e) => setEntry({ ...entry, note: e.target.value })} /></label>
-      </div>
-         <div className="admin-dialog-actions"><Button type="button" variant="outline" disabled={busy} onClick={() => setShowForm(false)}>Cancelar</Button><Button disabled={busy || blocked || !limit}>{busy ? 'Registrando…' : entry.kind === 'offset' ? 'Confirmar compensación' : 'Confirmar pago'}</Button></div></form>
-      </DialogContent></Dialog>
-      {hotelSettlement && <HotelSettlementDialog kind={hotelSettlement.kind} hotelId={hotelSettlement.hotelId}
-        hotelName={partyNames.get(hotelSettlement.hotelId) ?? 'Hotel'} currency={operationCurrency} excursion={excursion}
-        rows={hotelSettlementRows} initialReservationId={hotelSettlement.reservationId} money={money} preview={preview}
-        refresh={load} onClose={() => setHotelSettlement(null)}
+      {settlement && <SettlementDialog target={settlement} preview={preview} refresh={load} onClose={() => setSettlement(null)}
         onCloseFocus={() => {
-          if (!hotelDetail) (hotelSettlementTrigger.current?.isConnected ? hotelSettlementTrigger.current : searchInput.current)?.focus({ preventScroll: true });
+          if (!hotelDetail) (settlementTrigger.current?.isConnected ? settlementTrigger.current : searchInput.current)?.focus({ preventScroll: true });
         }} />}
-         <FinanceDetailDialog target={detailTarget} loader={detailLoader} onClose={closeDetail} suspended={showForm || !!hotelSettlement}
+         <FinanceDetailDialog target={detailTarget} loader={detailLoader} onClose={closeDetail} suspended={!!settlement}
            demo={preview} onEdited={() => void load()}
           restoreFocus={() => (detailTrigger.current?.isConnected ? detailTrigger.current : searchInput.current)?.focus({ preventScroll: true })}
           providerDetail={providerDetail ? {

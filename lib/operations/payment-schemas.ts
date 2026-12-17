@@ -42,13 +42,19 @@ export const financeEntrySchema = z.object({
   reversalOf: z.union([id, z.literal('')]).default(''), pairedReservationId: z.union([id, z.literal('')]).default(''),
 }).refine((entry) => entry.kind !== 'reversal' || entry.note.length >= 3, { path: ['note'], message: 'Indicá el motivo de la anulación (al menos 3 caracteres)' });
 
+const settlementItem = z.object({ reservationId: id, amount, expectedBalance: amount, parts: paymentParts.optional() });
+function validSettlementItem(item: { amount: number; expectedBalance?: number; parts?: Array<{ amount: number }> }) {
+  return (item.expectedBalance === undefined || item.amount <= item.expectedBalance) &&
+    (!item.parts || item.parts.reduce((total, part) => total + part.amount, 0) === item.amount);
+}
+
 export const providerPaymentBatchSchema = z.object({
   requestId: z.string().uuid(), currency: currencySchema, occurredAt: z.string().datetime(),
-  method: z.enum(['cash', 'transfer', 'card']), note: z.string().trim().max(1000).default(''),
-  items: z.array(z.object({
-    counterpartyId: id, reservationId: id, amount,
-  })).min(2).max(MAX_PROVIDER_BATCH_SIZE),
-}).refine(({ items }) => new Set(items.map(({ reservationId }) => reservationId)).size === items.length, {
+  method: moneyMethod, note: z.string().trim().max(1000).default(''), receiptUrl: receiptUrl.optional(),
+  items: z.array(z.object({ counterpartyId: id, ...settlementItem.shape, expectedBalance: amount.optional() })
+    .refine(validSettlementItem)).min(1).max(MAX_PROVIDER_BATCH_SIZE),
+}).refine(({ items }) => items.length > 1 || items[0]?.expectedBalance !== undefined)
+  .refine(({ items }) => new Set(items.map(({ reservationId }) => reservationId)).size === items.length, {
   path: ['items'], message: 'Solo se puede pagar a un proveedor por reserva en un lote',
 });
 
@@ -56,9 +62,7 @@ export const hotelPaymentBatchSchema = z.object({
   requestId: z.string().uuid(), kind: z.enum(['hotel_payment', 'hotel_receipt']), counterpartyId: id,
   currency: currencySchema, occurredAt: z.string().datetime(), method: moneyMethod,
   note: z.string().trim().max(1000).default(''), receiptUrl,
-  items: z.array(z.object({ reservationId: id, amount, expectedBalance: amount, parts: paymentParts.optional() })
-    .refine((item) => item.amount <= item.expectedBalance && (!item.parts ||
-      item.parts.reduce((total, part) => total + part.amount, 0) === item.amount))).min(1).max(MAX_HOTEL_BATCH_SIZE),
+  items: z.array(settlementItem.refine(validSettlementItem)).min(1).max(MAX_HOTEL_BATCH_SIZE),
 }).refine((batch) => batch.kind !== 'hotel_receipt' || batch.items.every(({ parts }) =>
   parts ? parts.every(({ method }) => method !== 'card') : batch.method !== 'card'), {
   path: ['method'], message: 'La entrega del hotel a BAFT admite efectivo o transferencia',

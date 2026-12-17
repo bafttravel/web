@@ -67,7 +67,8 @@ export async function recordSettlementBatch(db: Firestore, recordedBy: string, b
         const balance = kind === 'provider_payment'
           ? providerPaymentLimit(reservation, finance, ledger, item.counterpartyId, currency)
           : hotelMovementLimit(reservation, finance, kind, item.counterpartyId, currency);
-        const expected = kind === 'provider_payment' ? item.amount : item.expectedBalance;
+        // Older provider batches always settled the entire outstanding balance.
+        const expected = item.expectedBalance ?? (kind === 'provider_payment' ? item.amount : undefined);
         if (balance !== expected || item.amount > balance) throw new Error('El saldo cambió');
       } catch (error) {
         throw new SettlementConflict(`${context}: ${error instanceof Error ? error.message : 'no se pudo validar el saldo'}. No se guardó el lote.`);

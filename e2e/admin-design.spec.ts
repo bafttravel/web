@@ -753,8 +753,12 @@ test('secondary text retains hierarchy in directories, commissions and payment d
     for (let i = 0; i < await captions.count(); i++) await expect(captions.nth(i)).toHaveCSS('font-size', '12px');
   }
   await providerRow(page).getByRole('button', { name: 'Pagar', exact: true }).click();
-  await expect(page.getByRole('dialog').getByRole('heading')).toHaveCSS('font-size', '18px');
-  await expect(page.getByRole('dialog').getByRole('textbox', { name: 'Proveedor del pago', exact: true })).toHaveCSS('font-size', '14px');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: 'Pago a proveedor' })).toHaveCSS('font-size', '18px');
+  await expect(dialog.getByRole('heading', { name: 'Navegaciones del Sur' })).toHaveCSS('font-size', '18px');
+  await expect(dialog.getByText(/Reserva #DEMO-1001/)).toHaveCSS('font-size', '14px');
+  await expect(dialog.getByText(/2 pasajeros/)).toHaveCSS('font-size', '12px');
+  await expect(dialog.getByRole('textbox', { name: 'Importe del movimiento' })).toHaveCSS('font-size', '28px');
 });
 import type { Page } from '@playwright/test';
 
@@ -940,11 +944,11 @@ test('pagos multimoneda: estados, agrupación y lotes respetan la moneda de cada
   await usd.getByRole('checkbox').first().check();
   await usd.getByRole('button', { name: 'Pagar selección (2)' }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText(/USD\s*249\.900/);
+  await expect(dialog.locator('.settlement-number')).toHaveText(/249\.900USD/);
   await expect(dialog).not.toContainText('ARS');
   await dialog.getByRole('button', { name: 'Cancelar' }).click();
   await usd.getByRole('button', { name: 'Pagar', exact: true }).first().click();
-  await expect(dialog).toContainText('Importe en USD');
+  await expect(dialog.locator('.settlement-number strong')).toHaveText('USD');
   await dialog.getByRole('button', { name: 'Cancelar' }).click();
   await page.getByRole('button', { name: 'Por proveedor' }).click();
   await expect(usd.locator('tbody tr')).toHaveCount(1);
@@ -965,14 +969,14 @@ test('pagos multimoneda: estados, agrupación y lotes respetan la moneda de cada
   await dialog.getByRole('button', { name: 'Cancelar' }).click();
   await page.getByRole('button', { name: 'Por hotel', exact: true }).click();
   await usd.getByRole('button', { name: 'Compensar', exact: true }).click();
-  await expect(dialog).toContainText('Importe en USD');
+  await expect(dialog.locator('.settlement-number strong')).toHaveText('USD');
   await chooseCatalog(dialog.getByRole('combobox', { name: 'Reserva del movimiento' }), 'DEMO-1003');
   const other = dialog.getByRole('combobox', { name: 'Reserva a compensar' });
   await other.fill('DEMO-1012');
   await expect(page.getByText('No hay coincidencias.', { exact: true })).toBeVisible();
   await other.press('Escape');
   await chooseCatalog(other, 'DEMO-1006');
-  await expect(dialog.getByRole('spinbutton', { name: 'Importe del movimiento' })).toHaveValue('17400');
+  await expect(dialog.getByRole('textbox', { name: 'Importe del movimiento' })).toHaveValue('17.400');
   await dialog.getByRole('button', { name: 'Cancelar' }).click();
   for (const tab of ['Hoteles', 'Liquidaciones', 'Proveedores']) {
     await page.getByRole('button', { name: tab, exact: true }).click();
@@ -1021,7 +1025,7 @@ test('payments show three sections and focused dialogs', async ({ page }, testIn
   await expect(page.getByRole('button', { name: 'Pagos realizados', exact: true })).toHaveCount(0);
   await providerRow(page).getByRole('button', { name: 'Pagar', exact: true }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
-  await expect(page.getByRole('dialog').getByRole('textbox', { name: 'Proveedor del pago', exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog').getByRole('heading', { name: 'Navegaciones del Sur' })).toBeVisible();
   await expect(page.getByRole('dialog').getByRole('combobox', { name: 'Concepto del movimiento', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
   await page.getByRole('button', { name: 'Liquidaciones', exact: true }).click();
@@ -1570,15 +1574,23 @@ test('payment tasks constrain parties and reset forms without mixing payment con
   const dialog = page.getByRole('dialog');
   await providerRow(page).getByRole('button', { name: 'Pagar', exact: true }).click();
   await expect(dialog.getByRole('heading', { name: 'Pago a proveedor', exact: true })).toBeVisible();
-  const supplier = dialog.getByRole('textbox', { name: 'Proveedor del pago', exact: true });
-  await expect(supplier).toHaveValue('Navegaciones del Sur');
-  await expect(supplier).not.toBeEditable();
-  await expect(dialog.getByRole('textbox', { name: 'Reserva del movimiento', exact: true })).toHaveValue(/DEMO-1001/);
-  const amount = dialog.getByRole('spinbutton', { name: 'Importe del movimiento', exact: true });
-  await expect(amount).toHaveValue('105000');
-  await expect(amount).toHaveAttribute('max', '105000');
+  await expect(dialog.getByRole('heading', { name: 'Navegaciones del Sur' })).toBeVisible();
+  await expect(dialog.locator('.settlement-card')).toContainText('Reserva #DEMO-1001 · Pasajero de prueba 2');
+  await expect(dialog.locator('.settlement-avatar img')).toHaveAttribute('src', /\/images\/reservation-andes\.webp$/);
+  await expect.poll(() => dialog.locator('.settlement-avatar img').evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  const amount = dialog.getByRole('textbox', { name: 'Importe del movimiento', exact: true });
+  await expect(amount).toHaveValue('105.000');
+  const save = dialog.getByRole('button', { name: 'Registrar pago', exact: true });
   await amount.fill('106000');
-  expect(await amount.evaluate((el) => (el as HTMLInputElement).validity.rangeOverflow)).toBe(true);
+  await expect(amount).toHaveAttribute('aria-invalid', 'true');
+  await expect(save).toBeDisabled();
+  await amount.fill('');
+  await amount.pressSequentially('100000,50');
+  await expect(amount).toHaveValue('100.000,50');
+  await expect(dialog).toContainText(/Saldo restante: \$\s*4\.999,50/);
+  await dialog.getByRole('button', { name: 'Usar saldo completo' }).click();
+  await expect(amount).toHaveValue('105.000');
+  await expect(save).toBeEnabled();
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
   await providerRow(page).getByRole('button', { name: 'Ver detalle de la reserva DEMO-1001' }).click();
   await expect(dialog.getByRole('button', { name: 'Anular pago', exact: true })).toHaveCount(1);
@@ -1591,7 +1603,7 @@ test('payment tasks constrain parties and reset forms without mixing payment con
   await expect(hotelPayment).toContainText('Hostería del Bosque · ARS');
   await expect(hotelPayment.getByRole('checkbox', { name: 'Seleccionar DEMO-1000', exact: true })).toHaveCount(0);
   await hotelPayment.getByRole('checkbox', { name: 'Seleccionar DEMO-1002', exact: true }).check();
-  await expect(hotelPayment.getByRole('textbox', { name: 'Importe de DEMO-1002', exact: true })).toHaveValue('2620');
+  await expect(hotelPayment.getByRole('textbox', { name: 'Importe de DEMO-1002', exact: true })).toHaveValue('2.620');
   await hotelPayment.getByRole('checkbox', { name: 'Seleccionar todas las visibles' }).check();
   await expect(hotelPayment.locator('li[data-selected="true"]')).toHaveCount(await hotelPayment.getByRole('listitem').count());
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
@@ -1600,15 +1612,18 @@ test('payment tasks constrain parties and reset forms without mixing payment con
   await expect(dialog).toContainText('Hotel Lago Austral · ARS');
   await dialog.getByRole('checkbox', { name: 'Seleccionar DEMO-1000', exact: true }).check();
   const receiptAmount = dialog.getByRole('textbox', { name: 'Importe de DEMO-1000', exact: true });
-  await expect(receiptAmount).toHaveValue('43000');
-  await expect(dialog.getByRole('button', { name: 'Confirmar recepción', exact: true })).toBeVisible();
+  await expect(receiptAmount).toHaveValue('43.000');
+  await expect(dialog.getByRole('button', { name: 'Registrar cobro', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('combobox', { name: 'Medio del movimiento' }).locator('option[value=card]')).toHaveCount(0);
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
   await lago.getByRole('button', { name: 'Ver detalle', exact: true }).click();
   const hotelDetail = page.getByRole('dialog', { name: 'Detalle financiero' });
   const account = hotelDetail.getByRole('region', { name: 'Cuenta de Hotel Lago Austral' });
   await account.getByRole('listitem').filter({ hasText: 'DEMO-1000' }).getByRole('button', { name: 'Registrar entrega del hotel', exact: true }).click();
   await expect(hotelDetail).toBeHidden();
-  await expect(receiptAmount).toHaveValue('43000');
+  await expect(amount).toHaveValue('43.000');
+  await expect(dialog.locator('.settlement-card')).toContainText('DEMO-1000');
+  await expect(dialog.locator('.settlement-avatar')).toHaveText('HL');
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
   await expect(account).toBeVisible();
   await account.getByRole('button', { name: 'Historial', exact: true }).click();
@@ -1629,10 +1644,10 @@ test('catalog input text stays clear of both icons inside payment dialogs', asyn
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.locator('.admin-hotel-account-row').filter({ hasText: 'Hotel Lago Austral' }).getByRole('button', { name: 'Compensar', exact: true }).click();
     const dialog = page.getByRole('dialog');
-    const hotel = dialog.getByRole('textbox', { name: 'Hotel del movimiento', exact: true });
+    const hotel = dialog.locator('.settlement-card h3');
     const reservation = dialog.getByRole('combobox', { name: 'Reserva del movimiento', exact: true });
 
-    await expect(hotel).toHaveValue('Hotel Lago Austral');
+    await expect(hotel).toHaveText('Hotel Lago Austral');
     await expect(reservation).toHaveCSS('padding-left', '36px');
     await expect(reservation).toHaveCSS('padding-right', '32px');
     await expect(reservation).toHaveCSS('text-overflow', 'ellipsis');
@@ -1643,7 +1658,7 @@ test('catalog input text stays clear of both icons inside payment dialogs', asyn
     await expect(option).toBeVisible();
     await option.click();
     await expect(reservation).toHaveValue(/DEMO-1003.*Safari náutico/);
-    await expect(hotel).toHaveValue('Hotel Lago Austral');
+    await expect(hotel).toHaveText('Hotel Lago Austral');
   }
 });
 
@@ -1658,7 +1673,7 @@ test('hotel receipt selects filtered reservations, allows partial amounts, and e
   await hotel.getByRole('button', { name: 'Cobrar', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Pago de hotel a BAFT', exact: true });
   const choices = dialog.getByRole('list', { name: 'Reservas del movimiento' });
-  const confirm = dialog.getByRole('button', { name: 'Confirmar recepción', exact: true });
+  const confirm = dialog.getByRole('button', { name: /^Registrar (\d+ )?cobros?$/ });
   await expect(confirm).toBeInViewport();
   await expect.poll(() => dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   await expect(choices.getByRole('listitem')).toHaveCount(3);
@@ -1773,7 +1788,7 @@ test('payment grouping keeps filtered amounts and opens actions on the correct r
   await rows.getByRole('button', { name: 'Ver reservas de Navegaciones del Sur' }).click();
   await providerRow(page).getByRole('checkbox').check();
   await rows.getByRole('button', { name: 'Pagar selección de Navegaciones del Sur (1)' }).click();
-  await expect(dialog.getByRole('textbox', { name: 'Reserva del movimiento' })).toHaveValue(/DEMO-1001/);
+  await expect(dialog.locator('.settlement-card')).toContainText('DEMO-1001');
   await dialog.getByRole('button', { name: 'Cancelar' }).click();
   await byReservation.click();
   await expect(providerRow(page).getByRole('checkbox')).toBeChecked();
@@ -1794,6 +1809,8 @@ test('payment grouping keeps filtered amounts and opens actions on the correct r
   await expect(rows.locator('[data-side="payable"] dd')).toHaveText(/ARS\s*2\.620$/);
   for (const action of ['Cobrar', 'Pagar']) {
     await rows.getByRole('button', { name: action }).click();
+    await expect(dialog.locator('.settlement-card')).toContainText('DEMO-1002');
+    await dialog.getByRole('button', { name: 'Editar selección de reservas' }).click();
     await expect(dialog.locator('li[data-selected="true"]')).toHaveCount(1);
     await expect(dialog.getByRole('checkbox', { name: 'Seleccionar DEMO-1002' })).toBeChecked();
     await dialog.getByRole('button', { name: 'Cancelar' }).click();
@@ -1847,13 +1864,19 @@ test('provider payment table offers one selection and confirms amounts grouped b
   await expect(page.locator('.admin-provider-selection')).toContainText(/251\.000/);
   await paySelected.click();
   const dialog = page.getByRole('dialog', { name: 'Registrar pagos seleccionados' });
-  await expect(dialog.getByLabel('Total del lote')).toHaveText(/ARS\s*251\.000$/);
+  await expect(dialog.locator('.settlement-number')).toHaveText(/251\.000ARS$/);
   const groups = dialog.getByRole('list', { name: 'Subtotales por proveedor' });
   await expect(groups.getByRole('heading', { name: 'Guías de la Patagonia' })).toBeVisible();
   await expect(groups.getByRole('heading', { name: 'Navegaciones del Sur' })).toBeVisible();
   await expect(groups).toContainText('105.000');
   await expect(groups).toContainText('146.000');
   await expect(groups).not.toContainText(',00');
+  await dialog.getByRole('button', { name: 'Editar selección de reservas' }).click();
+  await dialog.getByRole('textbox', { name: 'Importe de DEMO-1001' }).fill('100000');
+  await expect(groups).toContainText('100.000');
+  await dialog.getByRole('button', { name: 'Editar selección de reservas' }).click();
+  await expect(dialog.locator('.settlement-number')).toHaveText(/246\.000ARS$/);
+  await expect(dialog.getByRole('button', { name: 'Registrar 2 pagos' })).toBeEnabled();
   await dialog.getByRole('button', { name: 'Cancelar', exact: true }).click();
   const search = page.getByRole('searchbox', { name: 'Buscar en la lista' });
   const amounts = totals.locator('strong');
@@ -1956,7 +1979,7 @@ test('hotel balances lead to the matching settlement and offsets stay with the s
   await row.getByRole('button', { name: 'Compensar', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: 'Compensación con hotel', exact: true })).toBeVisible();
-  await expect(dialog.getByRole('textbox', { name: 'Hotel del movimiento', exact: true })).toHaveValue('Hotel Lago Austral');
+  await expect(dialog.locator('.settlement-card h3')).toHaveText('Hotel Lago Austral');
   await chooseCatalog(dialog.getByRole('combobox', { name: 'Reserva del movimiento', exact: true }), 'demo-1003', 'DEMO-1003');
   const pairedReservation = dialog.getByRole('combobox', { name: 'Reserva a compensar', exact: true });
   await pairedReservation.fill('demo-1001');
@@ -1966,9 +1989,51 @@ test('hotel balances lead to the matching settlement and offsets stay with the s
   await expect(dialog.getByRole('combobox', { name: 'Medio del movimiento', exact: true })).toHaveCount(0);
   await expect(dialog).toContainText('sin movimiento de dinero');
   await chooseCatalog(pairedReservation, 'demo-1000', 'DEMO-1000');
-  await expect(dialog.getByRole('spinbutton', { name: 'Importe del movimiento' })).toHaveValue('17400');
+  await expect(dialog.getByRole('textbox', { name: 'Importe del movimiento' })).toHaveValue('17.400');
   await readyForScreenshot(page);
   await page.screenshot({ path: testInfo.outputPath('admin_pagos_liquidacion_dialog.png'), fullPage: true });
+});
+
+test('payment modal keeps combined methods, notes and confirmation accessible on small screens', async ({ page }, testInfo) => {
+  await page.goto('/e2e/admin-design?screen=finance');
+  const trigger = providerRow(page).getByRole('button', { name: 'Pagar', exact: true });
+  await trigger.click();
+  const dialog = page.getByRole('dialog');
+  const confirm = dialog.getByRole('button', { name: 'Registrar pago', exact: true });
+  await readyForScreenshot(page);
+  await dialog.screenshot({ path: testInfo.outputPath('payment-desktop.png') });
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 680 });
+    await expect(confirm).toBeInViewport({ ratio: 1 });
+    await expect(dialog.getByRole('combobox', { name: 'Medio del movimiento' })).toHaveCSS('font-size', '14px');
+    await expect.poll(() => dialog.locator('.settlement-method').evaluate(el => el.clientWidth)).toBeGreaterThan(200);
+    await expect.poll(() => dialog.locator('.settlement-scroll').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await dialog.screenshot({ path: testInfo.outputPath(`payment-${width}.png`) });
+  }
+  await dialog.getByRole('combobox', { name: 'Medio del movimiento' }).selectOption('combined');
+  await expect(confirm).toBeEnabled();
+  await dialog.getByLabel('Distribución del pago').selectOption('percent');
+  await dialog.getByLabel('Porcentaje de Transferencia').fill('70');
+  await expect(confirm).toBeDisabled();
+  await dialog.getByLabel('Porcentaje de Efectivo').fill('30');
+  await expect(confirm).toBeEnabled();
+  await expect(dialog).toContainText(/73\.500/);
+  await dialog.getByRole('button', { name: 'Agregar nota' }).click();
+  await dialog.getByRole('textbox', { name: 'Nota' }).fill('Pago combinado');
+  await dialog.getByRole('button', { name: 'Editar nota' }).click();
+  await dialog.getByRole('button', { name: 'Editar nota' }).click();
+  await expect(dialog.getByRole('textbox', { name: 'Nota' })).toHaveValue('Pago combinado');
+  await expect(confirm).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => dialog.locator('.settlement-scroll').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
+  await page.locator('.admin-hotel-account-row').filter({ hasText: 'DEMO-1003' }).getByRole('button', { name: 'Pagar', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Copiar alias de Hotel Lago Austral' })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Pago a hotel' })).toBeVisible();
+  await expect(confirm).toBeInViewport({ ratio: 1 });
+  await dialog.screenshot({ path: testInfo.outputPath('hotel-mobile.png'), animations: 'disabled' });
 });
 
 test('payment receipts are files only with Spanish controls and no editable URL', async ({ page }, testInfo) => {
@@ -1978,6 +2043,7 @@ test('payment receipts are files only with Spanish controls and no editable URL'
   const dialog = page.getByRole('dialog');
   await expect(dialog.locator('input[type="url"]')).toHaveCount(0);
   await expect(dialog).not.toContainText(/Enlace al comprobante|Choose File|No file chosen/);
+  await dialog.getByRole('button', { name: 'Adjuntar comprobante' }).click();
   const input = dialog.locator('input[type="file"]');
   await expect(input).toHaveCSS('display', 'none');
   await expect(dialog.getByRole('button', { name: 'Seleccionar archivo', exact: true })).toBeVisible();
@@ -1986,6 +2052,7 @@ test('payment receipts are files only with Spanish controls and no editable URL'
   atLimit.write('%PDF-1.4\nComprobante de prueba');
   await input.setInputFiles({ name: 'pago_proveedor.pdf', mimeType: 'application/pdf', buffer: atLimit });
   await expect(dialog.getByText('pago_proveedor.pdf', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('link', { name: 'Ver comprobante' })).toHaveAttribute('href', /^blob:/);
   await expect(dialog.getByText('Seleccionado en vista de prueba, sin subir', { exact: true })).toBeVisible();
   await readyForScreenshot(page);
   await dialog.screenshot({ path: testInfo.outputPath('admin_comprobante_sin_enlace.png') });
