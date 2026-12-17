@@ -1,8 +1,112 @@
 import { test, expect, type Locator } from '@playwright/test';
 import { jsPDF } from 'jspdf';
+import ExcelJS from 'exceljs';
 import type { EmailQueueJob } from '../lib/admin/email-queue';
 import type { ReservationCommunication } from '../lib/admin/reservation-communication';
 import { voucherFixture } from '../app/e2e/admin-design/voucher-fixture';
+
+test('Ventas: listado operativo, filtros combinados, selección y exportación', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 980 });
+  await page.goto('/e2e/admin-design?screen=sales');
+  const table = page.getByRole('table', { name: 'Listado de ventas' });
+  const rows = table.locator('tr[data-sale]');
+  await expect(rows).toHaveCount(4);
+  await expect(rows.first()).toContainText('María de Prueba');
+  await expect(table.getByRole('columnheader').first()).toHaveAttribute('aria-sort', 'descending');
+  await expect(table).not.toContainText(/ARS|USD|BRL|EUR|\$/);
+  await expect(page.getByRole('article', { name: 'Reservas' })).toHaveText('Reservas3');
+  await expect(page.getByRole('article', { name: 'Pasajeros' })).toHaveText('Pasajeros6');
+  await expect(page.getByRole('article', { name: 'Total vendido' })).toContainText(/ARS.*USD/);
+  await rows.first().getByRole('button', { name: /Ver desglose/ }).click();
+  const detail = table.getByRole('region', { name: 'Retiro y logística' });
+  await expect(detail).toContainText('Avenida del Lago 100');
+  await expect(detail).toContainText('Esperar en recepción');
+  await expect(table.getByRole('region', { name: 'Información comercial' })).toContainText('Hotel Lago Austral');
+  await expect(table).toContainText('Navegación (por pasajero) × 2');
+  await expect(table).not.toContainText(/LEGACY-ROOM|ARS|USD|\$/);
+  await rows.first().getByRole('button', { name: /Más acciones/ }).click();
+  await expect(page.getByRole('menuitem', { name: 'Editar operación' })).toHaveAttribute('href', '/admin/ventas/venta-0#editar-operacion');
+  await page.getByRole('menuitem', { name: 'Cancelar reserva' }).click();
+  await expect(page.getByRole('alertdialog')).toContainText('000106');
+  await page.getByRole('button', { name: 'Volver', exact: true }).click();
+  await table.getByLabel('Seleccionar reservas filtradas').check();
+  await expect(page.getByText('3 reservas seleccionadas')).toBeVisible();
+  await expect(rows.last().getByRole('checkbox')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Eliminar selección' }).click();
+  await expect(page.getByRole('alertdialog')).toContainText('Auditoría');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Más filtros' }).click();
+  await page.getByRole('combobox', { name: 'Hotel de retiro' }).click();
+  await page.getByRole('option', { name: 'Hostería de Prueba' }).click();
+  await page.getByRole('combobox', { name: 'Moneda' }).selectOption('USD');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('BAFT · venta directa');
+  await expect(page.getByRole('article', { name: 'Total vendido' })).not.toContainText('ARS');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Exportar a Excel' }).click();
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.readFile(await (await download).path());
+  const sheet = workbook.getWorksheet('Ventas')!;
+  expect(sheet.rowCount).toBe(2);
+  expect(sheet.getCell('C2').value).toBe('000107');
+  expect(sheet.getCell('J2').value).toBe('BAFT · venta directa');
+  await page.getByRole('button', { name: 'Limpiar filtros' }).click();
+  await page.getByRole('searchbox').fill('#109');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Realizada');
+  await page.getByRole('button', { name: 'Limpiar búsqueda' }).click();
+  await page.getByRole('button', { name: /Canceladas/ }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(page.getByRole('article', { name: 'Total vendido' })).toContainText('—');
+});
+
+test('Ventas: carga continua, búsqueda y selección incluyen reservas fuera de pantalla', async ({ page }) => {
+  await page.goto('/e2e/admin-design?screen=sales&legacy=large-batch');
+  await expect(page.getByRole('article', { name: 'Reservas' })).toHaveText('Reservas125');
+  await page.getByLabel('Seleccionar reservas filtradas').check();
+  await expect(page.getByText('125 reservas seleccionadas')).toBeVisible();
+  await page.getByText('Titular 59', { exact: true }).scrollIntoViewIfNeeded();
+  await expect(page.getByLabel('Seleccionar reserva L-60', { exact: true })).toBeChecked();
+  await page.getByRole('searchbox').fill('#L-124');
+  await expect(page.locator('tr[data-sale]')).toHaveCount(1);
+  await expect(page.getByLabel('Seleccionar reserva L-124')).not.toBeChecked();
+});
+
+test('Ventas: el atajo de edición abre Operación en modo editable', async ({ page }) => {
+  await page.route('**/api/admin/**', route => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname.endsWith('/fixture-voucher')) return route.fulfill({ json: { reservation: voucherFixture, payments: [], serviceDueAt: null, statusLink: null } });
+    if (pathname.endsWith('/emails')) return route.fulfill({ json: { rows: [], sendingAvailable: false } });
+    if (pathname.endsWith('/reservation-operations')) return route.fulfill({ json: { providers: [], sellerHotelIds: null } });
+    return route.fulfill({ json: { reservations: [] } });
+  });
+  await page.goto('/e2e/admin-design?screen=detail#editar-operacion');
+  await expect(page.getByRole('tab', { name: 'Operación' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('button', { name: 'Guardar', exact: true })).toBeVisible();
+  await expect(page.locator('.rd-operations')).toContainText('Operación y retiro');
+});
+
+test('Ventas: tabla y desglose adaptables de escritorio a celular', async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  await page.goto('/e2e/admin-design?screen=sales');
+  await page.getByRole('button', { name: 'Ver desglose de 000106' }).click();
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [1440, 1280, 1024, 390, 320]) {
+    await page.setViewportSize({ width, height: 980 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({ path: info.outputPath(`ventas-${width}.png`), fullPage: true, animations: 'disabled' });
+    const overflow = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('.sales-table, .sales-row td, .sales-tabs button, .sales-breakdown section, .sales-status-trigger')]
+      .filter(el => el.scrollWidth > el.clientWidth + 1).map(el => [el.className, el.scrollWidth, el.clientWidth]));
+    expect.soft(overflow, `desborde a ${width}px`).toEqual([]);
+  }
+  await page.getByRole('button', { name: 'Ocultar desglose de 000106' }).click();
+  await page.getByRole('button', { name: 'Más filtros' }).click();
+  await page.getByLabel('Nombre del adicional').fill('navegacion');
+  await expect(page.locator('tr[data-sale]')).toHaveCount(2);
+  expect(errors).toEqual([]);
+});
 
 test('detalle de venta: navegación, cambios persistentes y conciliación sin duplicados', async ({page}, info) => {
   let reads = 0;

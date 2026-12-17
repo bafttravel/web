@@ -223,6 +223,12 @@ export function ReservationWorkspace({
   const [compact, setCompact] = useState(false);
   const hero = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (busy || window.location.hash !== '#editar-operacion') return;
+    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+    navigate('Operación');
+    edit();
+  }, [busy, navigate, edit]);
+  useEffect(() => {
     const observer = new IntersectionObserver(([entry]) => setCompact(entry.boundingClientRect.bottom <= 64), {
       rootMargin: '-64px 0px 0px',
     });

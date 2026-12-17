@@ -19,7 +19,7 @@ export function reservationSalesChannel(reservation: Reservation) {
   return reservation.createdByAdmin ? 'admin' : (reservation.paymentMethod ?? 'mercadopago');
 }
 
-export function orderSalesStatus(order: Order) {
+export function orderSalesStatus(order: Order): typeof commercialSalesStatuses[number] | 'cancelled' {
   if (order.status === 'paid') return 'completed';
   if (order.status === 'failed' || order.status === 'cancelled' || order.status === 'expired') return 'cancelled';
   return 'pending';

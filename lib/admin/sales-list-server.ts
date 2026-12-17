@@ -9,6 +9,7 @@ import { reservationPaymentsAt } from '../sales/reservation-payments-server.ts';
 import { adminCreationTime, dateOnly, matchesDepartureRange } from './dates.ts';
 import { commercialSalesStatuses, defaultSalesSort, isRealizedSale, orderSalesStatus, reservationSalesChannel, salesSortFields, salesStatuses, salesViews, type SalesCounts, type SalesReservation, type SalesSort, type SalesView } from './sales-page.ts';
 import { createSalesSearch } from './sales-match.ts';
+import { workspaceOrder, workspaceReservation, type SalesRow } from './sales-workspace.ts';
 import { matchesSalesExtras, normalizeSalesReservationCode, salesExtrasFilters, salesReservationCodeQuery, salesReservationCodeValues } from './sales-search.ts';
 
 const sortSchema = z.object({ sort: z.enum(salesSortFields), direction: z.enum(['asc', 'desc']) });
@@ -112,6 +113,37 @@ async function* batches(query: Query) {
 function hasExtras(reservation: Reservation, finance?: VentaFinance, labels = formatReservationExtras(reservation.selectedExtras)) {
   return (reservation.extrasTotalAmount ?? 0) > 0 || labels.length > 0 ||
     !!finance?.priceMovements.some((movement) => movement.kind === 'extra');
+}
+
+/** Bound both the response size and Firestore work independently of the size of the history.
+ * An absent cursor starts a collection; an empty cursor means it has already finished. */
+export async function readSalesWorkspace(db: Firestore, current: (rows: Reservation[]) => Promise<Reservation[]>, params = new URLSearchParams()) {
+  const limit = 240;
+  async function read(collection: 'reservas' | 'orders') {
+    const after = params.get(collection);
+    if (after === '') return [];
+    const query = db.collection(collection).orderBy(FieldPath.documentId());
+    return (await (after ? query.startAfter(after) : query).limit(limit).get()).docs;
+  }
+  const [docs, orders] = await Promise.all([read('reservas'), read('orders')]);
+  const rows: SalesRow[] = [];
+  if (docs.length) {
+    const [reservations, payments] = await Promise.all([
+      current(docs.map(doc => ({ ...doc.data(), id: doc.id } as Reservation))),
+      docs.length > 1 ? batchPayments(db, docs) : null,
+    ]);
+    for (const [i, doc] of docs.entries()) {
+      const finance = payments ? financeFromPayments(doc, payments.get(doc.id) ?? []) : await saleFinance(doc);
+      rows.push(workspaceReservation(reservations[i], finance, verifiedTotal(doc.get('amountTotal'), finance)));
+    }
+  }
+  for (const doc of orders) {
+    const order = { ...doc.data(), id: doc.id } as Order;
+    if (!order.reservationIds?.length) rows.push(workspaceOrder(order));
+  }
+  const reservas = docs.length === limit ? docs[limit - 1].id : '';
+  const orderCursor = orders.length === limit ? orders[limit - 1].id : '';
+  return { rows, next: reservas || orderCursor ? { reservas, orders: orderCursor } : null };
 }
 
 export async function readSalesPage(db: Firestore, params: URLSearchParams) {

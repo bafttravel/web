@@ -2,13 +2,14 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { NextResponse } from 'next/server';
 import { requireAdminToken } from '@/lib/adminAuth';
 import type { SalesDaySummary } from '@/lib/admin/sales-page';
-import { readSalesPage, saleFinance, verifiedTotal } from '@/lib/admin/sales-list-server';
+import { readSalesPage, readSalesWorkspace, saleFinance, verifiedTotal } from '@/lib/admin/sales-list-server';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
 import { adminDb } from '@/lib/firebaseAdmin';
 import { currentSales } from '@/lib/operations/server';
 import { argentinaDateKey } from '@/lib/admin/dates';
 
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 const batchSize = 24;
 
@@ -47,6 +48,14 @@ export async function GET(request: Request) {
     if (!adminDb) throw new Error('Firebase Admin no está configurado');
     const headers = { 'Cache-Control': 'private, no-store' };
     if (params.get('summary') === '1') return NextResponse.json(await daySummary(adminDb), { headers });
+    if (params.get('workspace') === '1') {
+      const db = adminDb;
+      if (['reservas', 'orders'].some(key => params.get(key)?.includes('/'))) {
+        return NextResponse.json({ error: 'Cursor de ventas inválido' }, { status: 400, headers });
+      }
+      const batch = await readSalesWorkspace(db, reservations => currentSales(db, reservations), params);
+      return NextResponse.json(batch, { headers });
+    }
     const page = await readSalesPage(adminDb, params);
     if ('error' in page) return NextResponse.json({ error: page.error }, { status: 400, headers });
     return NextResponse.json(serializeFirestoreData({

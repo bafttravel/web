@@ -5,7 +5,8 @@ import type { Firestore } from 'firebase-admin/firestore';
 import type { Reservation } from '../components/landing-reserva/types.ts';
 import { reservationOperationLabels } from '../lib/admin/reservation-operation-labels.ts';
 import { normalizeSalesReservationCode, salesReservationCodeQuery, salesReservationCodeValues } from '../lib/admin/sales-search.ts';
-import { readSalesPage } from '../lib/admin/sales-list-server.ts';
+import { readSalesPage, readSalesWorkspace } from '../lib/admin/sales-list-server.ts';
+import { filterSales, initialSalesFilters, workspaceReservation } from '../lib/admin/sales-workspace.ts';
 import { loadReservationCatalog, snapshotOperations } from '../lib/operations/server.ts';
 import { EMPTY_PACKAGE_OPERATIONS, EMPTY_RESERVATION_OPERATIONS } from '../lib/operations/types.ts';
 import { reservationBusinessStatus, reservationServiceExecuted } from '../lib/reservas/business-status.ts';
@@ -45,15 +46,74 @@ function saleDoc(id: string, fields: Record<string, unknown>, payments: unknown[
 function salesDb(reservations: ReturnType<typeof saleDoc>[], orders: ReturnType<typeof saleDoc>[] = []) {
   function query(rows: typeof reservations) {
     return {
+      orderBy: () => query(rows),
       where: (field: string, op: string, value: string | unknown[]) =>
         query(rows.filter(row => op === 'in' ? (value as unknown[]).includes(row.get(field)) : row.get(field) === value)),
-      startAfter: (row: typeof reservations[number]) => query(rows.slice(rows.indexOf(row) + 1)),
+      startAfter: (row: typeof reservations[number] | string) =>
+        query(rows.slice((typeof row === 'string' ? rows.findIndex(doc => doc.id === row) : rows.indexOf(row)) + 1)),
       limit: (size: number) => query(rows.slice(0, size)),
       get: async () => ({ docs: rows, size: rows.length, empty: !rows.length }),
     };
   }
   return { collection: (name: string) => query(name === 'reservas' ? reservations : orders) } as unknown as Firestore;
 }
+
+test('Ventas continuas: una sola vez por reserva, aun con orden vinculada, ajuste y dos estados', async () => {
+  const db = salesDb([saleDoc('target', {
+    reservationCode: '000106', people: 3, customerName: 'José Pérez', status: 'reserved', serviceExecutedAt: 123,
+    date: '2026-12-06', createdAt: '2026-12-03T01:30:00Z', amountTotal: 15000, currency: 'ars', createdByAdmin: true,
+    operations: { channel: 'whatsapp', sellerHotelId: 'h1', sellerHotelName: 'Vendedor', pickupHotelName: 'Retiro',
+      room: 'retired', providers: [{ providerId: 'p', name: 'Guías' }] },
+    referredBy: { vendorId: 'v1', vendorName: 'Lucía' },
+  }, [
+    { amount: 2500, status: 'paid', movementType: 'extra', currency: 'ars' },
+    { amount: 17500, status: 'paid', method: 'card', currency: 'ars' },
+  ])], [
+    saleDoc('linked', { reservationIds: ['target'] }),
+    saleDoc('target', { status: 'pending', items: [{ date: '2026-12-06', people: 5 }], currency: 'USD', amountTotal: 8500 }),
+  ]);
+  const { rows } = await readSalesWorkspace(db, async reservations => reservations);
+  assert.equal(rows.length, 2);
+  assert.ok(!JSON.stringify(rows).includes('retired'));
+  const all = filterSales(rows, { ...initialSalesFilters, view: 'all' });
+  assert.deepEqual(all.counts, { active: 1, realized: 1, cancelled: 0, all: 2 });
+  assert.deepEqual(all.summary, { reservations: 1, orders: 1, people: 3, pending: 0, realized: 1, cancelled: 0,
+    unverified: 0, amounts: new Map([['ARS', 17500]]) });
+  const result = filterSales(rows, { ...initialSalesFilters, search: 'perez guias lucia tarjeta', statuses: ['realized', 'completed'],
+    origin: 'admin', channel: 'WhatsApp', provider: 'p', hotel: 'h1', pickup: 'Retiro', vendor: 'v1', extras: 'with',
+    from: '2026-12-06', to: '2026-12-06', createdFrom: '2026-12-02', createdTo: '2026-12-02' });
+  assert.deepEqual(result.rows.map(r => r.key), ['reservation:target']);
+  assert.equal(filterSales(rows, { ...initialSalesFilters, search: '#106', pickup: 'Vendedor' }).rows.length, 0);
+  assert.equal(filterSales(rows, { ...initialSalesFilters, search: '#106', createdFrom: '2026-12-03' }).rows.length, 0);
+});
+
+test('Ventas continúa por órdenes aunque todo un lote ya esté vinculado a reservas', async () => {
+  const db = salesDb([saleDoc('r', { status: 'reserved' })], [
+    ...Array.from({ length: 240 }, (_, i) => saleDoc(`o${i}`, { reservationIds: ['r'] })),
+    saleDoc('open', { status: 'pending', currency: 'usd', items: [] }),
+  ]);
+  const first = await readSalesWorkspace(db, async rows => rows);
+  assert.deepEqual(first.rows.map(r => r.id), ['r']);
+  assert.ok(first.next);
+  const last = await readSalesWorkspace(db, async rows => rows, new URLSearchParams(first.next));
+  assert.deepEqual(last.rows.map(r => r.id), ['open']);
+  assert.equal(last.next, null);
+});
+
+test('Ventas continuas: orden por hora y totales de todas las coincidencias por moneda sin cancelaciones', () => {
+  const rows = Array.from({ length: 401 }, (_, i) => {
+    const reservation = { id: `r${i}`, createdAt: new Date(1775000000000 + i), people: 2, amountTotal: 1200,
+      status: i === 400 ? 'cancelled' : 'reserved', currency: ['ARS', 'USD', 'BRL', 'EUR'][i % 4] } as Reservation;
+    return workspaceReservation(reservation, computeVentaFinance(reservation, []), reservation.amountTotal);
+  });
+  const result = filterSales(rows, { ...initialSalesFilters, view: 'all' });
+  assert.equal(result.rows[0].id, 'r400');
+  assert.equal(result.rows.at(-1)?.id, 'r0');
+  assert.deepEqual([...result.summary.amounts].sort(), [['ARS', 120000], ['BRL', 120000], ['EUR', 120000], ['USD', 120000]]);
+  assert.equal(result.summary.people, 800);
+  assert.equal(result.summary.cancelled, 1);
+  assert.equal(filterSales(rows, { ...initialSalesFilters, currency: 'EUR' }).summary.pending, 100);
+});
 
 test('Ventas encuentra la 000106 por salida, pago o realización aunque esté detrás de cientos de ventas', async () => {
   const date = '2026-12-03';
