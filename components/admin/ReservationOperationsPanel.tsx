@@ -37,7 +37,7 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
 }) {
   const [localEdit, setEditing] = useState(false);
   const editing = mode ? mode === 'edit' : localEdit;
-  const catalog = useReservationCatalog(editing ? reservation.packageId || reservation.experienceId : '', getProviderToken);
+  const catalog = useReservationCatalog(editing ? reservation.packageId || reservation.experienceId : '', getProviderToken, reservation.currency);
   const [downloading, setDownloading] = useState(false);
   const summaryHintId = useId();
   const operation = reservationOperationLabels(reservation);

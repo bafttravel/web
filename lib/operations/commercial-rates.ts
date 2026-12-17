@@ -3,6 +3,7 @@ import { currencyCode } from './currency.ts';
 import { effectiveLedger } from './finance.ts';
 import { resolveHotelCommissions } from './hotel-commissions.ts';
 import { commissionRuleSchema } from './schemas.ts';
+import { providerRuleForCurrency } from './provider-terms.ts';
 import { EMPTY_RESERVATION_OPERATIONS, PROVIDER_RATE_BASIS, type Counterparty, type LedgerEntry, type PackageOperations, type ReservationOperations } from './types.ts';
 
 export type CommercialCatalog = { excursion?: PackageOperations; parties: ReadonlyMap<string, Counterparty> };
@@ -32,7 +33,7 @@ function currentHotelRates(hotelId: string, catalog: CommercialCatalog) {
 
 function currentProviders(reservation: BusinessReservation, ledger: LedgerEntry[], { excursion, parties }: CommercialCatalog): ReservationOperations['providers'] {
   const previous = reservation.operations?.providers ?? [];
-  const configured = new Map(excursion?.providers?.map(({ providerId, rule }) => [providerId, rule]));
+  const configured = new Map(excursion?.providers?.map(terms => [terms.providerId, terms]));
   const payments = effectiveLedger(ledger).filter((entry) => entry.reservationId === reservation.id && entry.kind === 'provider_payment');
   const paidIds = new Set(payments.map((entry) => entry.counterpartyId));
   const selected = previous.length === 1 && configured.has(previous[0].providerId) ? previous[0].providerId : null;
@@ -43,7 +44,7 @@ function currentProviders(reservation: BusinessReservation, ledger: LedgerEntry[
   return ids.map(providerId => {
     const party = parties.get(providerId);
     const valid = party?.kind === 'provider' && party.active;
-    const rule = valid ? commissionRuleSchema.safeParse(configured.get(providerId)).data ?? null : null;
+    const rule = valid ? providerRuleForCurrency(configured.get(providerId), reservation.currency ?? '') : null;
     return {
       providerId, name: party?.name || previous.find(p => p.providerId === providerId)?.name || 'Proveedor sin nombre',
       rule, rateBasis: PROVIDER_RATE_BASIS, rateSource: 'catalog',

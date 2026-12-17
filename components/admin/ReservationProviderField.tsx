@@ -9,23 +9,24 @@ import { useCatalogRefresh } from './useCatalogRefresh';
 
 export type ReservationCatalogState = ReservationCatalog & { status: 'loading' | 'ready' | 'error'; retry: () => void };
 
-export function useReservationCatalog(packageId: string, getToken?: () => Promise<string>): ReservationCatalogState {
-  const [result, setResult] = useState<{ packageId: string; catalog?: ReservationCatalog }>();
+export function useReservationCatalog(packageId: string, getToken?: () => Promise<string>, currency = ''): ReservationCatalogState {
+  const [result, setResult] = useState<{ key: string; catalog?: ReservationCatalog }>();
+  const key = new URLSearchParams({ packageId, currency }).toString();
   const { attempt, retry } = useCatalogRefresh(Boolean(packageId));
   useEffect(() => {
     if (!packageId) return;
     const controller = new AbortController();
-    operationsFetch<ReservationCatalog>(`/api/admin/reservation-operations?packageId=${encodeURIComponent(packageId)}`, { signal: controller.signal }, getToken)
+    operationsFetch<ReservationCatalog>(`/api/admin/reservation-operations?${key}`, { signal: controller.signal }, getToken)
       .then((catalog) => {
         if (!Array.isArray(catalog.providers) || (catalog.sellerHotelIds !== null && !Array.isArray(catalog.sellerHotelIds))) {
           throw new Error('Catálogo de la excursión inválido.');
         }
-        if (!controller.signal.aborted) setResult({ packageId, catalog });
+        if (!controller.signal.aborted) setResult({ key, catalog });
       })
-      .catch(() => { if (!controller.signal.aborted) setResult({ packageId }); });
+      .catch(() => { if (!controller.signal.aborted) setResult({ key }); });
     return () => controller.abort();
-  }, [packageId, attempt, getToken]);
-  const current = result?.packageId === packageId ? result : undefined;
+  }, [key, packageId, attempt, getToken]);
+  const current = result?.key === key ? result : undefined;
   return {
     providers: current?.catalog?.providers ?? [],
     sellerHotelIds: current?.catalog?.sellerHotelIds ?? null,

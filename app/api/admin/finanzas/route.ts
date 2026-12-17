@@ -5,32 +5,29 @@ import { readCommercialCatalogs, readOperationsData } from '@/lib/operations/ser
 import { liveCommercialRates } from '@/lib/operations/commercial-rates';
 import { currencySchema } from '@/lib/operations/schemas';
 import { financeEntrySchema } from '@/lib/operations/payment-schemas';
-import { buildBaftravelLiquidation, buildFinancialDashboard, effectiveLedger, filterHotelBalanceObligations, hotelBalanceTotals, hotelMovementLimit, matchesLiquidationFilters, providerPaymentLimit, sortFinanceRecordsByCreation } from '@/lib/operations/finance';
+import { buildFinancialDashboard, effectiveLedger, filterHotelBalanceObligations, hotelBalanceTotals, hotelMovementLimit, providerPaymentLimit, sortFinanceRecordsByCreation } from '@/lib/operations/finance';
 import { ageAt, dateKey, reservationFinancials, type BusinessReservation } from '@/lib/operations/calculations';
 import type { LedgerEntry, PaymentRecord } from '@/lib/operations/types';
-import { baftravelLiquidationWorkbook, financeTemplateWorkbook, hotelAccountsWorkbook, providerPaymentsWorkbook, type FinanceExcelRow, type FinanceExcelTemplate } from '@/lib/operations/excel';
-import { currencyCode, currencyWarning } from '@/lib/operations/currency';
+import { financeTemplateWorkbook, paymentWorkbook, type FinanceExcelRow, type FinanceExcelTemplate } from '@/lib/operations/excel';
+import { currencyCode } from '@/lib/operations/currency';
+import { paymentClientData, paymentCurrencyData } from '@/lib/operations/payment-list';
 import { isLegacyHotelPaymentView, matchesDepartureRange, paymentKindForView, paymentObligationVisible, paymentReservationLabel, parsePaymentView } from '@/lib/admin/payments';
 import { createPaymentSearch, PAYMENT_SEARCH_MAX_LENGTH } from '@/lib/admin/payment-search';
 import { adminDateLabel, adminDateTimeLabel, dateOnly } from '@/lib/admin/dates';
-import { buildHotelAccounts, hotelAccountFilters, hotelAccountMatchesFilter, hotelReservationsWithoutCurrency, parseHotelAccountFilter } from '@/lib/operations/hotel-accounts';
-import { buildProviderPaymentRows, providerPaymentRowVisible } from '@/lib/operations/provider-payments';
 import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 export async function GET(request: Request) {
   const guard = await guardAdmin(request); if (guard instanceof NextResponse) return guard;
-  const url = new URL(request.url); const currency = currencySchema.safeParse(url.searchParams.get('currency') ?? 'ARS');
-  if (!currency.success) return NextResponse.json({ error: 'Moneda inválida' }, { status: 400 });
+  const url = new URL(request.url);
+  const all = url.searchParams.get('currency') === 'all';
+  const currency = currencySchema.safeParse(url.searchParams.get('currency') ?? 'ARS');
+  if (!currency.success && !all) return NextResponse.json({ error: 'Moneda inválida' }, { status: 400 });
   try {
-    const data = await readOperationsData(guard.db); const dashboard = buildFinancialDashboard(data, currency.data);
-    const baftravelLiquidation = buildBaftravelLiquidation(data, currency.data);
-    const ledgerByCreation = sortFinanceRecordsByCreation(data.ledger.filter((entry) => currencyCode(entry.currency) === currency.data));
-    const reservations = data.reservations.filter((r) => currencyCode(r.currency) === currency.data).map((r) => ({
-      id: r.id, name: paymentReservationLabel(r), hotelId: r.operations?.sellerHotelId ?? '', netSale: dashboard.netSales.get(r.id),
-      reservationCode: r.reservationCode, date: r.date, packageTitle: r.packageTitle, experienceTitle: r.experienceTitle, customerName: r.customerName, currency: r.currency,
-    }));
+    const data = await readOperationsData(guard.db);
+    const buckets = () => (currency.success ? [currency.data] : currencySchema.options)
+      .map((code, index) => paymentCurrencyData(data, code, all && index === 0));
     if (url.searchParams.get('format') === 'xlsx') {
       const section = url.searchParams.get('seccion');
       const view = isLegacyHotelPaymentView(section) ? section : parsePaymentView(section);
@@ -46,45 +43,21 @@ export async function GET(request: Request) {
       const excursion = url.searchParams.get('excursion') || '';
       const state = url.searchParams.get('estado') || 'all';
       const mode = url.searchParams.get('mode') === 'history' ? 'history' : 'pending';
-      const query = url.searchParams.get('q') || '';
+      const query = (url.searchParams.get('q') || '').slice(0, PAYMENT_SEARCH_MAX_LENGTH);
+      if (view === 'cuentas-hoteles' || view === 'liquidaciones' || (view === 'proveedores' && !url.searchParams.has('mode'))) {
+        const grouped = url.searchParams.get('agrupar') === (view === 'proveedores' ? 'proveedor' : 'hotel');
+        const buffer = await paymentWorkbook(buckets(), { view, party, grouped, excursion, from, to, query,
+          vendor: url.searchParams.get('vendor') || '' }, state, period, all);
+        const title = { proveedores: 'Pagos-a-proveedores', 'cuentas-hoteles': 'Cuentas-de-hoteles', liquidaciones: 'Liquidaciones-BAFT' };
+        return financeDownload(buffer, `BAFT-${title[view]}-${currency.data ?? 'Todas'}-${Date.now()}.xlsx`);
+      }
+      if (!currency.success) return NextResponse.json({ error: 'Seleccioná una moneda para este informe histórico' }, { status: 400 });
+      const dashboard = buildFinancialDashboard(data, currency.data);
+      const ledgerByCreation = sortFinanceRecordsByCreation(data.ledger.filter((entry) => currencyCode(entry.currency) === currency.data));
       const search = createPaymentSearch(query, currency.data);
-      if (view === 'cuentas-hoteles') {
-        const filter = parseHotelAccountFilter(url.searchParams.get('estado'));
-        const byReservation = url.searchParams.get('agrupar') === 'reserva';
-        const visible = buildHotelAccounts(data.counterparties, dashboard.obligations, hotelReservationsWithoutCurrency(data.reservations), { hotelId: party, excursion, from, to, byReservation })
-          .filter((account) => hotelAccountMatchesFilter(account, filter) && (!search || search.hotelAccount(account)));
-        const hotelIds = new Set(visible.map(account => account.id));
-        const accounts = byReservation ? buildHotelAccounts(data.counterparties.filter(item => hotelIds.has(item.id)),
-          visible.flatMap(account => account.reservations), visible.flatMap(account => account.missingCurrency)) : visible;
-        const buffer = await hotelAccountsWorkbook(accounts, {
-          currency: currency.data, state: hotelAccountFilters[filter], query: query.slice(0, PAYMENT_SEARCH_MAX_LENGTH),
-          warning: currencyWarning(dashboard.currencyIssues), excursion, period,
-          hotel: party ? data.counterparties.find((item) => item.id === party)?.name || accounts[0]?.name || 'Hotel seleccionado' : '',
-        });
-        return financeDownload(buffer, `BAFT-Cuentas-de-hoteles-${currency.data}-${Date.now()}.xlsx`);
-      }
-      if (view === 'proveedores' && !url.searchParams.has('mode')) {
-        const payments = buildProviderPaymentRows(dashboard.obligations, ledgerByCreation, reservations, data.counterparties, currency.data)
-          .filter((row) => providerPaymentRowVisible(row, { providerId: party, excursion, state, from, to }) && (!search || search.provider(row)));
-        const buffer = await providerPaymentsWorkbook(payments, {
-          grouped: url.searchParams.get('agrupar') === 'proveedor',
-          currency: currency.data, period,
-          provider: party ? data.counterparties.find((item) => item.id === party)?.name || payments[0]?.name || 'Proveedor seleccionado' : 'Todos',
-          excursion: excursion || 'Todas', state: state === 'pending' ? 'Con saldo o por revisar' : state === 'settled' ? 'Saldados e históricos' : 'Todos',
-          query: query.slice(0, PAYMENT_SEARCH_MAX_LENGTH), warning: currencyWarning(dashboard.currencyIssues),
-        });
-        return financeDownload(buffer, `BAFT-Pagos-a-proveedores-${currency.data}-${Date.now()}.xlsx`);
-      }
       const displayDate = (date: string) => /^\d{4}-\d{2}-\d{2}$/.test(date)
         ? `${date.slice(8, 10)}/${date.slice(5, 7)}/${date.slice(0, 4)}`
         : date || 'Sin fecha';
-      if (view === 'liquidaciones') {
-        const vendor = url.searchParams.get('vendor') || '';
-        const reservations = baftravelLiquidation.reservations.filter((row) =>
-          matchesLiquidationFilters(row, { hotel: party, vendor, excursion, from, to, state }) && (!search || search.liquidation(row)));
-        const buffer = await baftravelLiquidationWorkbook(reservations, { period, currency: currency.data });
-        return financeDownload(buffer, `BAFT-Liquidaciones-BAFT-${currency.data}-${Date.now()}.xlsx`);
-      }
       const displayDateTime = (date: unknown) => {
         const key = dateKey(date);
         return key ? adminDateTimeLabel(date) : 'Sin fecha';
@@ -228,11 +201,8 @@ export async function GET(request: Request) {
       const fileName = `${fileNames[template]}-${currency.data}-${Date.now()}.xlsx`;
       return financeDownload(buffer, fileName);
     }
-    const historyKinds = new Set<LedgerEntry['kind']>(['hotel_payment', 'hotel_receipt', 'provider_payment', 'offset']);
-    const historyIds = new Set(ledgerByCreation.filter((e) => historyKinds.has(e.kind)).map((e) => e.id));
-    const ledger = ledgerByCreation.filter((e) => historyKinds.has(e.kind) || e.kind === 'reversal' && historyIds.has(e.reversalOf));
-    const baftravelLiquidationForUi = { reservations: baftravelLiquidation.reservations.map(({ email: _email, phone: _phone, ...reservation }) => reservation) };
-    return NextResponse.json({ obligations: dashboard.obligations, balances: dashboard.balances, currencyIssues: dashboard.currencyIssues, totals: dashboard.totals, baftravelLiquidation: baftravelLiquidationForUi, currency: currency.data, reservations, counterparties: data.counterparties.map((p) => ({ id: p.id, name: p.name, kind: p.kind, ...(p.kind === 'hotel' && { paymentAlias: p.paymentAlias }) })), hotelCurrencyReview: hotelReservationsWithoutCurrency(data.reservations), ledger }, { headers: { 'Cache-Control': 'private, no-store' } });
+    const currencies = buckets().map(paymentClientData);
+    return NextResponse.json(all ? { currencies } : currencies[0], { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (e) { console.error('[finanzas]', e); return NextResponse.json({ error: 'No se pudieron calcular las finanzas; no se muestran totales parciales' }, { status: 500 }); }
 }
 

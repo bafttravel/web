@@ -35,7 +35,7 @@ export const hotelAccountFilters = {
 export type HotelAccountFilter = keyof typeof hotelAccountFilters;
 
 export function parseHotelAccountFilter(value: unknown): HotelAccountFilter {
-  return typeof value === 'string' && Object.hasOwn(hotelAccountFilters, value) ? value as HotelAccountFilter : 'pending';
+  return typeof value === 'string' && Object.hasOwn(hotelAccountFilters, value) ? value as HotelAccountFilter : 'all';
 }
 
 export type HotelAccount = {

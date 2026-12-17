@@ -8,17 +8,15 @@ import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { operationsFetch, uploadFinanceReceipt } from '@/lib/operations/client';
 import { getAuthInstance } from '@/lib/firebase';
-import { liquidationFilters, matchesLiquidationFilters } from '@/lib/operations/finance';
-import { buildHotelAccounts, canOffsetHotelAccount, canSettleHotelReservation, hotelAccountFilters, hotelAccountMatchesFilter, hotelAccountTotals, parseHotelAccountFilter, type HotelAccountFilter, type HotelAccountMovement, type HotelAccountParty, type HotelCurrencyReview, type HotelMoneyMovement } from '@/lib/operations/hotel-accounts';
-import type { LiquidationReservation, buildFinancialDashboard } from '@/lib/operations/finance';
-import type { BusinessReservation } from '@/lib/operations/calculations';
-import { buildProviderPaymentRows, groupProviderPayments, providerPaymentRowVisible, providerPaymentTotals, type ProviderPaymentRow } from '@/lib/operations/provider-payments';
+import { canOffsetHotelAccount, canSettleHotelReservation, hotelAccountTotals, type HotelAccountFilter, type HotelAccountMovement, type HotelMoneyMovement } from '@/lib/operations/hotel-accounts';
+import { providerPaymentTotals, type ProviderPaymentRow } from '@/lib/operations/provider-payments';
+import { paymentScope, paymentStates, type FinanceData } from '@/lib/operations/payment-list';
+import { currencySchema } from '@/lib/operations/schemas';
 import type { FinanceDetailTarget, FinanceReservationDetail } from '@/lib/operations/finance-detail';
 import type { LedgerEntry } from '@/lib/operations/types';
-import { paymentMethodLabel } from '@/lib/operations/labels';
 import { currencyWarning } from '@/lib/operations/currency';
 import { matchesDepartureRange, paymentSections, paymentPartyKind, paymentLimit, paymentMoneyFormatter, parsePaymentView, paymentEntryLabels, type PaymentView } from '@/lib/admin/payments';
-import { createPaymentSearch, PAYMENT_SEARCH_MAX_LENGTH } from '@/lib/admin/payment-search';
+import { PAYMENT_SEARCH_MAX_LENGTH } from '@/lib/admin/payment-search';
 import AdminDatePicker from './AdminDatePicker';
 import AdminFilePicker from './AdminFilePicker';
 import AdminCatalogSelect from './AdminCatalogSelect';
@@ -32,29 +30,23 @@ import ServiceReviewDialog from './ServiceReviewDialog';
 import type { HotelAccountSection } from './HotelAccountDetail';
 import { RECEIPT_ACCEPT, RECEIPT_MAX_SIZE } from '@/lib/admin/files';
 
-export type FinanceData = Omit<ReturnType<typeof buildFinancialDashboard>, 'cash' | 'netSales'> & {
-  currency: string; counterparties: HotelAccountParty[];
-  reservations: Array<Pick<BusinessReservation, 'id' | 'reservationCode' | 'date' | 'packageTitle' | 'experienceTitle' | 'customerName' | 'currency'> & { name: string; hotelId: string; netSale?: number | null }>;
-  ledger: LedgerEntry[];
-  hotelCurrencyReview: HotelCurrencyReview[];
-  baftravelLiquidation?: { reservations: LiquidationReservation[] };
-};
 type Obligation = FinanceData['obligations'][number];
 type PaymentFormKind = 'provider_payment' | 'offset';
 const paymentSectionIcons = { proveedores: Handshake, 'cuentas-hoteles': Buildings, liquidaciones: FileText };
 const day = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
 const newEntry = (kind: PaymentFormKind, counterpartyId = '') => ({ kind, counterpartyId, reservationId: '', pairedReservationId: '', amount: '', method: kind === 'offset' ? 'credit_balance' : 'transfer', note: '', occurredAt: day(), receiptUrl: '' });
-const loadFinancials = (currency: string) => operationsFetch<FinanceData>(`/api/admin/finanzas?currency=${currency}`);
+const loadFinancials = () => operationsFetch<{ currencies: FinanceData[] }>('/api/admin/finanzas?currency=all');
 const loadReservationDetail: FinanceDetailLoader = (target, signal) => {
   const params = new URLSearchParams(target.reservationId ? { reserva: target.reservationId } : { movimiento: target.movementId ?? '' });
   return operationsFetch<FinanceReservationDetail>(`/api/admin/finanzas/detalle?${params}`, { signal });
 };
 
-export default function FinanceManager({ loader = loadFinancials, detailLoader = loadReservationDetail, preview = false, initialView = 'proveedores', initialHotelFilter = 'pending' }: {
+export default function FinanceManager({ loader = loadFinancials, detailLoader = loadReservationDetail, preview = false, initialView = 'proveedores', initialHotelFilter = 'all' }: {
   loader?: typeof loadFinancials; detailLoader?: FinanceDetailLoader; preview?: boolean; initialView?: PaymentView; initialHotelFilter?: HotelAccountFilter;
 }) {
-  const [currency, setCurrency] = useState('ARS');
-  const [data, setData] = useState<FinanceData | null>(null);
+  const [currency, setCurrency] = useState('all');
+  const [currencies, setCurrencies] = useState<FinanceData[] | null>(null);
+  const [operationCurrency, setOperationCurrency] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -63,10 +55,9 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   const searchInput = useRef<HTMLInputElement>(null);
   const [party, setParty] = useState('');
   const [vendor, setVendor] = useState('');
-  const [excursion, setExcursion] = useState(''); const [settled, setSettled] = useState('all');
-  const [hotelFilter, setHotelFilter] = useState(initialHotelFilter);
-  const [groupProviders, setGroupProviders] = useState(false);
-  const [groupHotels, setGroupHotels] = useState(true);
+  const [excursion, setExcursion] = useState('');
+  const [settled, setSettled] = useState<string>(initialView === 'cuentas-hoteles' ? initialHotelFilter : 'all');
+  const [grouped, setGrouped] = useState(false);
   const [departureFrom, setDepartureFrom] = useState(''); const [departureTo, setDepartureTo] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [showServiceReview, setShowServiceReview] = useState(false);
@@ -83,10 +74,10 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   const sequence = useRef(0);
   const load = useCallback(async () => {
     const n = ++sequence.current; setLoading(true); setError('');
-    try { const result = await loader(currency); if (n === sequence.current) setData(result); }
-    catch (e) { if (n === sequence.current) { setError(e instanceof Error ? e.message : 'No se pudieron cargar los pagos'); setData(null); } }
+    try { const result = await loader(); if (n === sequence.current) setCurrencies(result.currencies); }
+    catch (e) { if (n === sequence.current) { setError(e instanceof Error ? e.message : 'No se pudieron cargar los pagos'); setCurrencies(null); } }
     finally { if (n === sequence.current) setLoading(false); }
-  }, [currency, loader]);
+  }, [loader]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
     if (preview || showForm || hotelSettlement) return;
@@ -94,66 +85,56 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [hotelSettlement, load, preview, showForm]);
-  const money = useMemo(() => paymentMoneyFormatter(currency), [currency]);
-  const search = useMemo(() => createPaymentSearch(query, currency), [query, currency]);
+  const search = query.trim();
   const section = paymentSections.find((item) => item.id === view);
   const partyKind = paymentPartyKind(view);
   const isProvider = view === 'proveedores';
   const isHotelAccounts = view === 'cuentas-hoteles';
   const isLiquidation = view === 'liquidaciones';
-  const grouped = isHotelAccounts ? groupHotels : isProvider && groupProviders;
-  const setGrouped = isHotelAccounts ? setGroupHotels : setGroupProviders;
-  const hasFilters = party || vendor || excursion || departureFrom || departureTo || query || currency !== 'ARS' ||
-    (isHotelAccounts ? hotelFilter !== 'pending' : settled !== 'all');
+  const hasFilters = party || vendor || excursion || departureFrom || departureTo || query || currency !== 'all' || grouped || settled !== 'all';
+  const scopes = useMemo(() => (currencies ?? []).filter(item => currency === 'all' || item.currency === currency)
+    .map(item => paymentScope(currency === 'all' ? item : { ...item, hotelCurrencyReview: [] },
+      { view, grouped, party, vendor, excursion, from: departureFrom, to: departureTo, query })),
+  [currencies, currency, view, grouped, party, vendor, excursion, departureFrom, departureTo, query]);
+  const states = useMemo(() => paymentStates(view, scopes), [view, scopes]);
+  if (currencies && settled !== 'all' && !states.some(option => option.id === settled)) setSettled('all');
+  const visible = useMemo(() => scopes.map(scope => {
+    const result = scope.visible(settled);
+    return { ...result, scope, code: scope.data.currency, format: paymentMoneyFormatter(scope.data.currency, true),
+      hotelTotals: hotelAccountTotals(result.hotelRows), providerTotals: providerPaymentTotals(result.rows) };
+  }).filter(item => item.count), [scopes, settled]);
+  const active = scopes.find(scope => scope.data.currency === operationCurrency);
+  const data = active?.data ?? scopes[0]?.data;
+  const money = useMemo(() => paymentMoneyFormatter(operationCurrency || 'ARS'), [operationCurrency]);
   const parties = (data?.counterparties ?? []).filter((p) => p.kind === partyKind);
   const partyLabel = partyKind === 'provider' ? 'Proveedor' : 'Hotel';
-  const providerRows = useMemo(() => isProvider && data
-    ? buildProviderPaymentRows(data.obligations, data.ledger, data.reservations, data.counterparties, currency) : [], [isProvider, data, currency]);
-  const visibleProviderRows = providerRows.filter((row) =>
-    providerPaymentRowVisible(row, { providerId: party, excursion, state: settled, from: departureFrom, to: departureTo }) &&
-    (!search || search.provider(row)));
-  const providerTotals = providerPaymentTotals(visibleProviderRows);
-  const providerGroups = isProvider && grouped ? groupProviderPayments(visibleProviderRows) : undefined;
-  const providerDetail = providerRows.find((row) => row.id === providerDetailId);
-  const hotelAccounts = useMemo(() => {
-    if (!isHotelAccounts || !data) return [];
-    return buildHotelAccounts(data.counterparties, data.obligations, data.hotelCurrencyReview,
-      { hotelId: party, excursion, from: departureFrom, to: departureTo });
-  }, [data, isHotelAccounts, party, excursion, departureFrom, departureTo]);
-  const hotelRows = useMemo(() => isHotelAccounts && data && !groupHotels
-    ? buildHotelAccounts(data.counterparties, data.obligations, data.hotelCurrencyReview,
-      { hotelId: party, excursion, from: departureFrom, to: departureTo, byReservation: true })
-    : hotelAccounts, [data, isHotelAccounts, groupHotels, hotelAccounts, party, excursion, departureFrom, departureTo]);
-  const offsetHotels = new Set(hotelAccounts.filter(canOffsetHotelAccount).map(account => account.id));
-  const visibleHotelAccounts = hotelRows.filter((account) => hotelAccountMatchesFilter(account, hotelFilter) && (!search || search.hotelAccount(account)));
+  const providerDetail = active?.providers.find(row => row.id === providerDetailId);
+  const hotelAccounts = active?.hotels ?? [];
   const detailAccount = hotelAccounts.find((account) => account.id === hotelDetail?.id);
-  const hotelTotals = hotelAccountTotals(visibleHotelAccounts);
-  const liquidationRows = data?.baftravelLiquidation?.reservations ?? [];
-  const liquidationReservations = isLiquidation ? liquidationRows.filter((reservation) =>
-    matchesLiquidationFilters(reservation, { hotel: party, vendor, excursion, from: departureFrom, to: departureTo, state: settled }) &&
-    (!search || search.liquidation(reservation)),
-  ) : [];
+  const liquidationRows = isLiquidation ? scopes.flatMap(scope => scope.data.baftravelLiquidation.reservations) : [];
   const liquidationExcursions = [...new Set(liquidationRows.map((reservation) => reservation.excursion).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
   const vendorOptions = new Map(liquidationRows.flatMap(({ vendor: seller }) => seller?.id ? [[seller.id, seller.name] as const] : []));
-  const scopeRows = isHotelAccounts ? [...(data?.obligations ?? []).filter((row) => row.type === 'hotel'), ...(data?.hotelCurrencyReview ?? [])] : providerRows;
+  const scopeRows = isHotelAccounts ? scopes.flatMap(({ data }) => [...data.obligations.filter(row => row.type === 'hotel'), ...data.hotelCurrencyReview])
+    : scopes.flatMap(scope => scope.providers);
   const excursionOptions = isLiquidation ? liquidationExcursions
     : [...new Set(scopeRows.map((row) => row.excursion).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
   const partyOptions = new Map(scopeRows.map((row) => [row.counterpartyId, row.name || `${partyLabel} sin nombre`]));
   if (isLiquidation) {
     for (const { hotelId, hotel } of liquidationRows) if (hotelId && hotel) partyOptions.set(hotelId, hotel.name);
   }
-  for (const item of parties) partyOptions.set(item.id, item.name || `${partyLabel} sin nombre`);
+  for (const item of parties) if (partyOptions.has(item.id)) partyOptions.set(item.id, item.name || `${partyLabel} sin nombre`);
   const partyNames = useMemo(() => new Map(data?.counterparties.map(({ id, name }) => [id, name])), [data]);
   const reservationNames = useMemo(() => new Map(data?.reservations.map(({ id, name }) => [id, name])), [data]);
   const scopedReservationIds = (excursion || departureFrom || departureTo) && detailAccount
     ? new Set([...detailAccount.reservations, ...detailAccount.missingCurrency].map((row) => row.reservationId)) : null;
   const hotelLedger = scopedReservationIds ? data?.ledger.filter((entry) => scopedReservationIds.has(entry.reservationId)
     || !!entry.pairedReservationId && scopedReservationIds.has(entry.pairedReservationId)) : data?.ledger;
-  const hotelSettlementRows = hotelSettlement ? (data?.obligations ?? []).filter((row) =>
+  const hotelSettlementRows = hotelSettlement ? (active?.data.obligations ?? []).filter((row) =>
     row.type === 'hotel' && row.counterpartyId === hotelSettlement.hotelId && matchesDepartureRange(row.date, departureFrom, departureTo)
     && canSettleHotelReservation(row, hotelSettlement.kind)) : [];
-  const searchResultCount = isLiquidation ? liquidationReservations.length : isHotelAccounts ? visibleHotelAccounts.length : providerGroups?.length ?? visibleProviderRows.length;
+  const searchResultCount = visible.reduce((count, item) => count + item.count, 0);
   const resultLabel = !grouped ? (searchResultCount === 1 ? 'reserva encontrada' : 'reservas encontradas')
+    : visible.length > 1 ? 'cuentas por moneda'
     : isHotelAccounts ? (searchResultCount === 1 ? 'hotel encontrado' : 'hoteles encontrados')
     : (searchResultCount === 1 ? 'proveedor encontrado' : 'proveedores encontrados');
   const searchEmpty = 'No hay resultados que coincidan con la búsqueda y los filtros.';
@@ -161,7 +142,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   const hotelObligations = hotelAccounts.find((account) => account.id === entry.counterpartyId)?.reservations ?? [];
   const kind = entry.kind;
   const linkedObligations = kind === 'provider_payment'
-    ? (data?.obligations ?? []).filter((o) => o.type === 'provider' && o.counterpartyId === entry.counterpartyId &&
+    ? (active?.data.obligations ?? []).filter((o) => o.type === 'provider' && o.counterpartyId === entry.counterpartyId &&
       !o.provisional && o.payable > 0 && matchesDepartureRange(o.date, departureFrom, departureTo))
     : hotelObligations.filter((o) => canSettleHotelReservation(o, kind));
   const linkedReservationIds = new Set(linkedObligations.map((o) => o.reservationId));
@@ -175,12 +156,12 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   }) : undefined;
   const blocked = !selectedObligation || selectedObligation.provisional;
   const chooseView = (next: PaymentView, keepDates = false) => {
-    setView(next); setQuery(''); setParty(''); setVendor(''); setExcursion(''); setSettled('all');
+    setView(next); setQuery(''); setParty(''); setVendor(''); setExcursion(''); setSettled('all'); setGrouped(false);
     if (!keepDates) { setDepartureFrom(''); setDepartureTo(''); }
   };
   const changeCurrency = (next: string) => {
     if (next === currency) return;
-    setCurrency(next); setParty(''); setVendor(''); setData(null);
+    setCurrency(next); setParty(''); setVendor(''); setExcursion('');
   };
   const openEntry = (next: ReturnType<typeof newEntry>) => {
     requestId.current = crypto.randomUUID(); attemptedDate.current = null;
@@ -190,17 +171,19 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
     const amount = paymentLimit(kind, o);
     openEntry({ ...newEntry(kind, o.counterpartyId), reservationId: o.reservationId, amount: amount ? String(amount / 100) : '' });
   };
-  const startProviderPayment = (row: ProviderPaymentRow) => {
-    const obligation = data?.obligations.find((item) => item.id === row.id && item.type === 'provider');
+  const startProviderPayment = (scope: typeof scopes[number], row: ProviderPaymentRow) => {
+    setOperationCurrency(scope.data.currency);
+    const obligation = scope.data.obligations.find((item) => item.id === row.id && item.type === 'provider');
     if (row.status === 'ready' && obligation) startSettlement(obligation, 'provider_payment');
   };
-  const startHotelMovement = (kind: HotelAccountMovement, hotelId: string, reservation?: Obligation) => {
+  const startHotelMovement = (scope: typeof scopes[number], kind: HotelAccountMovement, hotelId: string, reservation?: Obligation) => {
+    setOperationCurrency(scope.data.currency);
     if (kind !== 'offset') {
       hotelSettlementTrigger.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
       setHotelSettlement({ kind, hotelId, reservationId: reservation?.reservationId });
       return;
     }
-    const eligible = hotelAccounts.find((account) => account.id === hotelId)?.reservations.filter((row) => canSettleHotelReservation(row, kind));
+    const eligible = scope.hotels.find((account) => account.id === hotelId)?.reservations.filter((row) => canSettleHotelReservation(row, kind));
     const selected = reservation ?? (eligible?.length === 1 ? eligible[0] : undefined);
     if (selected) startSettlement(selected, kind);
     else openEntry(newEntry(kind, hotelId));
@@ -222,7 +205,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
         attemptedDate.current = { date: entry.occurredAt, occurredAt };
       }
       const { occurredAt } = attemptedDate.current;
-      await operationsFetch('/api/admin/finanzas', { method: 'POST', body: JSON.stringify({ ...entry, amount, currency, occurredAt, expectedBalance: limit, requestId: requestId.current }) });
+      await operationsFetch('/api/admin/finanzas', { method: 'POST', body: JSON.stringify({ ...entry, amount, currency: operationCurrency, occurredAt, expectedBalance: limit, requestId: requestId.current }) });
       requestId.current = crypto.randomUUID();
       toast.success('Movimiento registrado');
       await load();
@@ -233,7 +216,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   const exportExcel = async () => {
     setBusy(true);
     try {
-      const token = await getAuthInstance().currentUser?.getIdToken(); const params = new URLSearchParams({ currency, seccion: view, party, excursion, estado: isHotelAccounts ? hotelFilter : settled, desde: departureFrom, hasta: departureTo, format: 'xlsx' });
+      const token = await getAuthInstance().currentUser?.getIdToken(); const params = new URLSearchParams({ currency, seccion: view, party, excursion, estado: settled, desde: departureFrom, hasta: departureTo, format: 'xlsx' });
       if (search) params.set('q', query.trim());
       if (isLiquidation && vendor) params.set('vendor', vendor);
       if (!isLiquidation) params.set('agrupar', grouped ? (isProvider ? 'proveedor' : 'hotel') : 'reserva');
@@ -275,8 +258,9 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
     const movementId = row.movements[0]?.payment.id;
     setDetailTarget(row.reservationId && row.status !== 'historical' ? { reservationId: row.reservationId, movementId } : { movementId });
   };
-  const openHotelDetail = (id: string, trigger: HTMLButtonElement) => {
-    const account = hotelAccounts.find((item) => item.id === id);
+  const openHotelDetail = (scope: typeof scopes[number], id: string, trigger: HTMLButtonElement) => {
+    setOperationCurrency(scope.data.currency);
+    const account = scope.hotels.find((item) => item.id === id);
     if (!account) return;
     detailTrigger.current = trigger;
     setDetailTarget(null);
@@ -287,17 +271,24 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
       onClick={(event) => { detailTrigger.current = event.currentTarget; setDetailTarget(target); }}>
       <Eye size={16} aria-hidden="true" />
     </Button>;
+  const waiting = visible.reduce((sum, item) => sum + item.providerTotals.waiting, 0);
+  const review = visible.reduce((sum, item) => sum + (isProvider ? item.providerTotals : item.hotelTotals).review, 0);
+  const amounts = (get: (item: typeof visible[number]) => number | null) => visible.map(item => {
+    const value = get(item);
+    return <strong key={item.code}>{value === null ? 'Por revisar' : item.format(value)}</strong>;
+  });
   const balanceCards = isHotelAccounts ? [
-    { label: 'Por cobrar', value: money(hotelTotals.receivable), context: `Hoteles → BAFT · ${currency}`, tone: 'receivable', icon: ArrowDownLeft },
-    { label: 'Por pagar', value: money(hotelTotals.payable), context: `BAFT → hoteles · ${currency}`, tone: 'payable', icon: ArrowUpRight },
-    { label: 'Venta neta', value: hotelTotals.netSale === null ? 'Por revisar' : money(hotelTotals.netSale),
-      context: `${hotelTotals.saleIncomplete ? 'Importes incompletos' : 'Total de las reservas listadas'} · ${currency}`, tone: 'total', icon: Money },
+    { label: 'Por cobrar', value: amounts(item => item.hotelTotals.receivable), context: 'Hoteles → BAFT', tone: 'receivable', icon: ArrowDownLeft, state: 'receivable' },
+    { label: 'Por pagar', value: amounts(item => item.hotelTotals.payable), context: 'BAFT → hoteles', tone: 'payable', icon: ArrowUpRight, state: 'payable' },
+    { label: 'Venta neta', value: amounts(item => item.hotelTotals.netSale),
+      context: visible.some(item => item.hotelTotals.saleIncomplete) ? 'Importes incompletos' : 'Total de las reservas listadas', tone: 'total', icon: Money, state: 'all' },
   ] : [
-    { label: 'Por pagar ahora', value: money(providerTotals.payable), context: `Saldos habilitados de la lista · ${currency}`, tone: 'payable', icon: ArrowUpRight },
-    { label: 'Pagado', value: money(providerTotals.paid), context: `Pagos vigentes de la lista · ${currency}`, tone: 'receivable', icon: Money },
-    { label: 'Sin realizar o por revisar', value: providerTotals.waiting + providerTotals.review,
-      context: `${providerTotals.waiting} sin realizar · ${providerTotals.review} por revisar`, tone: 'total', icon: Clock },
+    { label: 'Por pagar ahora', value: amounts(item => item.providerTotals.payable), context: 'Saldos habilitados de la lista', tone: 'payable', icon: ArrowUpRight, state: 'ready' },
+    { label: 'Pagado', value: amounts(item => item.providerTotals.paid), context: 'Pagos vigentes de la lista', tone: 'receivable', icon: Money, state: 'paid' },
+    { label: 'Sin realizar o por revisar', value: <strong>{waiting + review}</strong>,
+      context: `${waiting} sin realizar · ${review} por revisar`, tone: 'total', icon: Clock, state: 'blocked' },
   ];
+  const toggleState = (id: string) => setSettled(settled === id ? 'all' : id);
 
   return <div className="admin-finance space-y-6">
     <header className="admin-page-heading flex flex-wrap items-end justify-between gap-3">
@@ -320,15 +311,6 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
     {!data && !error && <FinanceSkeleton view={view} />}
     {data && <div className="space-y-6 motion-safe:animate-in motion-safe:fade-in motion-safe:duration-200">
       {currencyWarning(data.currencyIssues) && <p role="alert" className="dash-data-quality">{currencyWarning(data.currencyIssues)}</p>}
-        {!isLiquidation && <section className={`admin-finance-metrics admin-payment-balances${isHotelAccounts ? ' admin-hotel-balance-metrics' : ''}`}
-             aria-label={isHotelAccounts ? 'Totales de las cuentas listadas' : 'Totales de proveedores listados'}>
-            {balanceCards.map(({ label, value, context, tone, icon: Icon }) => <div key={label} data-tone={tone}>
-              <header><h3>{label}</h3><span className="admin-payment-balance-icon"><Icon size={21} aria-hidden="true" /></span></header>
-               <p><strong>{value}</strong></p>
-               <span className="admin-payment-balance-context">{context}</span>
-            </div>)}
-          </section>}
-       {isHotelAccounts && hotelTotals.review > 0 && <p className="dash-data-quality">Los totales de la lista incluyen solo importes calculados. Hay {hotelTotals.review} {grouped ? 'cuenta' : 'reserva'}{hotelTotals.review > 1 ? 's' : ''} por revisar.</p>}
         <header className="admin-payment-heading">
           <div><h2>{section?.label}</h2>{section && <p>{section.description}</p>}</div>
           {isProvider && !preview && <Button type="button" variant="outline" disabled={busy || loading} onClick={() => setShowServiceReview(true)}>
@@ -344,7 +326,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
             </div>
             <div className="liquidation-filter-actions">
               {hasFilters && <Button type="button" variant="ghost" disabled={busy}
-                onClick={() => { chooseView(view); if (isHotelAccounts) setHotelFilter('pending'); changeCurrency('ARS'); }}>
+                onClick={() => { chooseView(view); changeCurrency('all'); }}>
                 <ArrowCounterClockwise aria-hidden="true" /> Limpiar filtros
               </Button>}
               <Button type="button" variant="outline" className="liquidation-export" disabled={preview || busy || loading} onClick={() => void exportExcel()}>
@@ -365,20 +347,16 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
                 <button type="button" aria-pressed={grouped} onClick={() => setGrouped(true)}>{isProvider ? 'Por proveedor' : 'Por hotel'}</button>
               </div>
             </div>}
-            {isHotelAccounts && <label><span><ListChecks aria-hidden="true" />Estado</span><select value={hotelFilter} onChange={(event) => setHotelFilter(parseHotelAccountFilter(event.target.value))}>
-              {Object.entries(hotelAccountFilters).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-            </select></label>}
-            {isProvider && <label><span><ListChecks aria-hidden="true" />Estado</span><select value={settled} onChange={(e) => setSettled(e.target.value)}><option value="all">Todos</option><option value="pending">Con saldo o por revisar</option><option value="settled">Saldados e históricos</option></select></label>}
-             {isLiquidation && <>
+             {isLiquidation &&
                <label><span><UserCircle aria-hidden="true" />Vendedor</span><AdminCatalogSelect label="Vendedor" value={vendor} onValueChange={setVendor}
-                 options={[{ value: '', label: 'Todos' }, ...Array.from(vendorOptions, ([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label, 'es'))]} /></label>
-               <label><span><ListChecks aria-hidden="true" />Estado de liquidación</span><select aria-label="Estado de liquidación" value={settled} onChange={(event) => setSettled(event.target.value)}>
-                 {Object.entries(liquidationFilters).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                 options={[{ value: '', label: 'Todos' }, ...Array.from(vendorOptions, ([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label, 'es'))]} /></label>}
+             <label><span><ListChecks aria-hidden="true" />{isLiquidation ? 'Estado de liquidación' : 'Estado'}</span>
+               <select aria-label={isLiquidation ? 'Estado de liquidación' : 'Estado'} value={settled} onChange={event => setSettled(event.target.value)}>
+                 {states.map(({ id, label, count }) => <option key={id} value={id}>{label} ({count})</option>)}
                </select></label>
-            </>}
              <label><span>Fecha de excursión <span>desde</span></span><AdminDatePicker aria-label="Fecha de excursión desde" value={departureFrom} max={departureTo || undefined} onValueChange={setDepartureFrom} /></label>
              <label><span>Fecha de excursión <span>hasta</span></span><AdminDatePicker aria-label="Fecha de excursión hasta" value={departureTo} min={departureFrom || undefined} onValueChange={setDepartureTo} /></label>
-             <label className="admin-payment-filter-currency"><span><Coins aria-hidden="true" />Moneda</span><select aria-label="Moneda de pagos" disabled={busy || showForm} value={currency} onChange={(e) => changeCurrency(e.target.value)}>{['ARS', 'USD', 'BRL', 'EUR'].map((c) => <option key={c}>{c}</option>)}</select></label>
+             <label className="admin-payment-filter-currency"><span><Coins aria-hidden="true" />Moneda</span><select aria-label="Moneda de pagos" disabled={busy || showForm} value={currency} onChange={(e) => changeCurrency(e.target.value)}><option value="all">Todas las monedas</option>{currencySchema.options.map((c) => <option key={c}>{c}</option>)}</select></label>
            </div>
            <div className="admin-payment-search">
             <div className="admin-payment-search-heading">
@@ -386,28 +364,48 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
             </div>
             <div className="admin-search-input">
               <MagnifyingGlass size={17} aria-hidden="true" />
-              <Input ref={searchInput} id="payment-list-search" type="search" placeholder={isHotelAccounts ? 'Hotel, alias o reserva…' : 'Nombre, reserva, fecha, importe…'} value={query} maxLength={PAYMENT_SEARCH_MAX_LENGTH} onChange={(event) => setQuery(event.target.value)} />
+              <Input ref={searchInput} id="payment-list-search" type="search" placeholder={isHotelAccounts ? 'Hotel, alias o reserva…' : 'Reserva, importe o moneda…'} value={query} maxLength={PAYMENT_SEARCH_MAX_LENGTH} onChange={(event) => setQuery(event.target.value)} />
               {query && <button type="button" aria-label="Limpiar búsqueda" onClick={() => { setQuery(''); searchInput.current?.focus(); }}><X size={16} aria-hidden="true" /></button>}
             </div>
            </div>
           </div>
           {isHotelAccounts && excursion && <p className="admin-caption">Los saldos y el detalle corresponden a la excursión <strong>{excursion}</strong>.</p>}
         </section>
-         {isLiquidation && <>
-           <LiquidationTotals rows={liquidationReservations} money={money} state={settled} onStateChange={setSettled} />
-           <BaftravelLiquidationsTable rows={liquidationReservations} money={money}
-             emptyMessage={search ? searchEmpty : 'No hay reservas que coincidan con estos filtros.'}
-             viewDetail={(row) => viewDetail({ reservationId: row.reservationId }, `Ver detalle de la reserva ${row.reservationCode}`)} />
-        </>}
-          {isHotelAccounts && <HotelAccountsList accounts={visibleHotelAccounts}
-            grouped={groupHotels} offsetHotels={offsetHotels}
-            openReservation={(reservationId, trigger) => { detailTrigger.current = trigger; setDetailTarget({ reservationId }); }}
-           money={money} busy={busy || loading} settle={startHotelMovement} openDetail={openHotelDetail}
-           emptyMessage={search ? searchEmpty : departureFrom || departureTo ? 'No hay cuentas de hoteles que coincidan con estos filtros.' : 'No hay cuentas de hoteles para este estado en la moneda seleccionada.'} />}
-         {isProvider && <ProviderPaymentsList key={JSON.stringify([currency, party, excursion, departureFrom, departureTo, settled, query])}
-           rows={visibleProviderRows} groups={providerGroups} currency={currency} money={money} busy={busy || loading} preview={preview}
-           view={openProviderDetail} pay={startProviderPayment} refresh={load}
-           emptyMessage={search ? searchEmpty : 'No hay reservas que coincidan con estos filtros.'} />}
+        <div role="group" aria-label="Estados disponibles" className="payment-state-options">
+          {states.map(({ id, label, count }) => <button type="button" key={id} aria-pressed={settled === id}
+            onClick={() => toggleState(id)}>{label} <b>{count}</b></button>)}
+        </div>
+        {!visible.length ? <p className="dash-empty">{search ? searchEmpty : 'No hay reservas que coincidan con estos filtros.'}</p>
+          : isLiquidation ? <LiquidationTotals buckets={visible} state={settled} onStateChange={setSettled} states={states} />
+          : <section className={`admin-finance-metrics admin-payment-balances${isHotelAccounts ? ' admin-hotel-balance-metrics' : ''}`}
+            aria-label={isHotelAccounts ? 'Totales de las cuentas listadas' : 'Totales de proveedores listados'}>
+            {balanceCards.map(({ label, value, context, tone, icon: Icon, state }) => <div key={label} data-tone={tone}>
+              <header><h3>{label}</h3><span className="admin-payment-balance-icon"><Icon size={21} aria-hidden="true" /></span></header>
+              <p>{value}</p><span className="admin-payment-balance-context">{context}</span>
+              {states.some(option => option.id === state) && <button className="payment-balance-action" type="button"
+                aria-label={state === 'all' ? 'Ver todos los estados' : `Filtrar: ${label}`} aria-pressed={settled === state}
+                onClick={() => toggleState(state)} />}
+            </div>)}
+          </section>}
+        {isHotelAccounts && review > 0 && <p className="dash-data-quality">Los totales incluyen solo importes calculados. Hay {review} {grouped ? 'cuenta' : 'reserva'}{review > 1 ? 's' : ''} por revisar.</p>}
+        {visible.length > 1 && <nav aria-label="Ir al listado por moneda" className="flex flex-wrap items-center gap-3 text-sm">
+          <span>Ir a:</span>{visible.map(({ code, count }) => <a key={code} className="font-semibold underline underline-offset-4" href={`#pagos-${code}`}>{code} ({count})</a>)}
+        </nav>}
+        {visible.map(({ code, scope, format, count, liquidations, rows, groups, hotelRows }) =>
+          <div key={code} id={`pagos-${code}`} className="min-w-0 scroll-mt-24 space-y-3">
+            {visible.length > 1 && <h3 className="admin-section-title">{code} · {count} {count === 1 ? 'registro' : 'registros'}</h3>}
+            {isLiquidation && <BaftravelLiquidationsTable rows={liquidations} money={format} emptyMessage={searchEmpty}
+              viewDetail={(row) => viewDetail({ reservationId: row.reservationId }, `Ver detalle de la reserva ${row.reservationCode}`)} />}
+            {isHotelAccounts && <HotelAccountsList accounts={hotelRows} grouped={grouped}
+              offsetHotels={new Set(scope.hotels.filter(canOffsetHotelAccount).map(account => account.id))}
+              openReservation={(reservationId, trigger) => { detailTrigger.current = trigger; setDetailTarget({ reservationId }); }}
+              money={format} busy={busy || loading} settle={(...args) => startHotelMovement(scope, ...args)}
+              openDetail={(...args) => openHotelDetail(scope, ...args)} emptyMessage={searchEmpty} />}
+            {isProvider && <ProviderPaymentsList key={JSON.stringify([currency, party, excursion, departureFrom, departureTo, settled, query])}
+              rows={rows} groups={groups} currency={code} money={format} busy={busy || loading} preview={preview}
+              view={(...args) => { setOperationCurrency(code); openProviderDetail(...args); }} pay={row => startProviderPayment(scope, row)}
+              refresh={load} emptyMessage={searchEmpty} />}
+          </div>)}
     </div>}
         <Dialog open={showForm} onOpenChange={(open) => { if (!busy) setShowForm(open); }}><DialogContent className="admin-finance-dialog"><DialogHeader><DialogTitle>{paymentEntryLabels[entry.kind]}</DialogTitle><DialogDescription>Completá los datos del movimiento.</DialogDescription></DialogHeader>
       <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); void save(); }}><div className="grid gap-4 md:grid-cols-2">
@@ -427,7 +425,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
             ? { value: '', label: 'La misma reserva' }
             : { value: row.reservationId, label: reservationNames.get(row.reservationId) ?? row.reservationCode })} />
         </label>}
-        <label>Importe en {currency}<Input aria-label="Importe del movimiento" required type="number" min="0.01" step="0.01" max={limit === undefined ? undefined : limit / 100} value={entry.amount} onChange={(e) => setEntry({ ...entry, amount: e.target.value })} /></label>
+        <label>Importe en {operationCurrency}<Input aria-label="Importe del movimiento" required type="number" min="0.01" step="0.01" max={limit === undefined ? undefined : limit / 100} value={entry.amount} onChange={(e) => setEntry({ ...entry, amount: e.target.value })} /></label>
         <label>Fecha<AdminDatePicker aria-label="Fecha del movimiento" required max={day()} value={entry.occurredAt} onValueChange={(occurredAt) => setEntry({ ...entry, occurredAt })} /></label>
           {entry.kind !== 'offset' ? <label>Medio<select aria-label="Medio del movimiento" value={entry.method} onChange={(e) => setEntry({ ...entry, method: e.target.value })}><option value="cash">Efectivo</option><option value="transfer">Transferencia</option><option value="card">Tarjeta</option></select></label> : <p>Compensación sin movimiento de dinero.</p>}
         <AdminFilePicker className="md:col-span-2" label="Comprobante" description="PDF, JPG o PNG" accept={RECEIPT_ACCEPT} maxSize={RECEIPT_MAX_SIZE} busy={busy} processingLabel="Subiendo comprobante…" successLabel={preview ? 'Seleccionado en vista de prueba, sin subir' : 'Comprobante adjunto'} files={receiptFile ? [receiptFile] : []} onFilesSelected={async ([file]) => { if (file) await uploadReceipt(file); }} onRemove={() => { setReceiptFile(undefined); setEntry((current) => ({ ...current, receiptUrl: '' })); }} />
@@ -436,7 +434,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
          <div className="admin-dialog-actions"><Button type="button" variant="outline" disabled={busy} onClick={() => setShowForm(false)}>Cancelar</Button><Button disabled={busy || blocked || !limit}>{busy ? 'Registrando…' : entry.kind === 'offset' ? 'Confirmar compensación' : 'Confirmar pago'}</Button></div></form>
       </DialogContent></Dialog>
       {hotelSettlement && <HotelSettlementDialog kind={hotelSettlement.kind} hotelId={hotelSettlement.hotelId}
-        hotelName={partyNames.get(hotelSettlement.hotelId) ?? 'Hotel'} currency={currency} excursion={excursion}
+        hotelName={partyNames.get(hotelSettlement.hotelId) ?? 'Hotel'} currency={operationCurrency} excursion={excursion}
         rows={hotelSettlementRows} initialReservationId={hotelSettlement.reservationId} money={money} preview={preview}
         refresh={load} onClose={() => setHotelSettlement(null)}
         onCloseFocus={() => {
@@ -453,12 +451,12 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
             },
             paymentIds: new Set(providerDetail.movements.map(({ payment }) => payment.id)),
           } : undefined}
-          hotelDetail={hotelDetail && detailAccount && data ? {
-            account: detailAccount, section: hotelDetail.section, currency, excursion, ledger: hotelLedger ?? data.ledger, money, reservationNames, busy: busy || loading,
+          hotelDetail={hotelDetail && detailAccount && active && data ? {
+            account: detailAccount, section: hotelDetail.section, currency: operationCurrency, excursion, ledger: hotelLedger ?? data.ledger, money: paymentMoneyFormatter(operationCurrency, true), reservationNames, busy: busy || loading,
            setSection: (section) => setHotelDetail({ id: detailAccount.id, section }),
-           settle: startHotelMovement, reverse: (movement) => void reverse(movement), openRecord: setDetailTarget,
+           settle: (...args) => startHotelMovement(active, ...args), reverse: (movement) => void reverse(movement), openRecord: setDetailTarget,
            onBack: () => setDetailTarget(null),
-            viewLiquidation: () => { closeDetail(); chooseView('liquidaciones', true); setParty(detailAccount.id); setExcursion(excursion); },
+            viewLiquidation: () => { closeDetail(); chooseView('liquidaciones', true); setCurrency(operationCurrency); setParty(detailAccount.id); setExcursion(excursion); },
          } : undefined} />
     </div>;
 }

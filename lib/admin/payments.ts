@@ -3,7 +3,7 @@ import { fractionDigitsForCents } from '../utils/currency.ts';
 export { matchesDepartureRange } from './dates.ts';
 
 export const paymentSections = [
-  { id: 'proveedores', tabLabel: 'Proveedores', label: 'Pagos a proveedores', description: 'En verde, la ganancia bruta de BAFT. En rojo, el saldo pendiente con el proveedor.', kind: 'provider_payment' },
+  { id: 'proveedores', tabLabel: 'Proveedores', label: 'Pagos a proveedores', description: 'En azul, la ganancia bruta de BAFT. En rojo, el saldo pendiente con el proveedor.', kind: 'provider_payment' },
   { id: 'cuentas-hoteles', tabLabel: 'Hoteles', label: 'Cuentas de hoteles', description: 'Consultá y liquidá los saldos pendientes con cada hotel.', kind: null },
   { id: 'liquidaciones', tabLabel: 'Liquidaciones', label: 'Liquidaciones BAFT', description: 'En Proveedores, el rojo indica cuánto falta pagar y el azul, la ganancia de BAFT antes de las comisiones del hotel y del vendedor.', kind: null },
 ] as const;
@@ -23,8 +23,8 @@ export const paymentEntryLabels: Record<PaymentEntryKind, string> = {
   reversal: 'Anulación de movimiento',
 };
 
-export function paymentMoneyFormatter(currency: string) {
-  const options = { style: 'currency', currency } as const;
+export function paymentMoneyFormatter(currency: string, displayCode = false) {
+  const options = { style: 'currency', currency, currencyDisplay: displayCode ? 'code' : 'symbol' } as const;
   const whole = new Intl.NumberFormat('es-AR', { ...options, ...fractionDigitsForCents(0) });
   const fractional = new Intl.NumberFormat('es-AR', { ...options, ...fractionDigitsForCents(1) });
   return (amount: number) => (amount % 100 === 0 ? whole : fractional).format(amount / 100);

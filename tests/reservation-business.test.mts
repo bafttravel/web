@@ -620,6 +620,15 @@ test('la operación usa únicamente proveedores activos de la excursión y conse
   const operations = await snapshotOperations({ ...EMPTY_RESERVATION_OPERATIONS, providerId: 'sur' }, packageOps, options);
   assert.deepEqual(operations.providers, [{ providerId: 'sur', name: 'Operador Sur', rule, rateBasis: 'commission_on_net_sale', rateSource: 'catalog', zeroCostConfirmed: false }]);
   assert.equal('providerId' in operations, false);
+  const usdRule = { type: 'per_booking', value: 25, currency: 'USD' } as const;
+  const scopedTerms = { ...rules[0], overrides: [{ rule: usdRule }] };
+  const usd = await snapshotOperations(EMPTY_RESERVATION_OPERATIONS, { ...packageOps, providers: [scopedTerms] }, { ...options, currency: 'usd' });
+  assert.deepEqual(usd.providers[0].rule, usdRule);
+  assert.ok(!('overrides' in usd.providers[0]));
+  const unsupported = await snapshotOperations(EMPTY_RESERVATION_OPERATIONS, { ...packageOps, providers: [scopedTerms] }, { ...options, currency: 'BRL' });
+  assert.equal(unsupported.providers[0].providerId, 'sur');
+  assert.equal(unsupported.providers[0].rule, null);
+  assert.equal((await loadReservationCatalog(db, 'excursion', 'USD')).providers[0].rule, undefined);
   const single = await snapshotOperations(EMPTY_RESERVATION_OPERATIONS, { ...packageOps, providers: rules.slice(1) }, options);
   assert.equal(single.providers[0].providerId, 'norte');
   const empty = await snapshotOperations(EMPTY_RESERVATION_OPERATIONS, { ...packageOps, providers: rules.slice(2) }, options);

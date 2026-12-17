@@ -231,7 +231,6 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
       document: traveler.document ?? '',
     }))
   );
-  const providerCatalog = useReservationCatalog(hideVendorSelect ? '' : selectedPackageId, getReservationToken);
 
   const selectedPaquete = useMemo(
     () => paquetes.find((item) => item.id === selectedPackageId) ?? null,
@@ -341,6 +340,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
   const currency = !hideVendorSelect && selectedPaquete && resolvedSelectedDeparture
     ? manualReservationCurrency(selectedPaquete, resolvedSelectedDeparture).toUpperCase()
     : String(resolvedSelectedDeparture?.displayCurrency ?? selectedPaquete?.moneda ?? 'ARS').toUpperCase();
+  const providerCatalog = useReservationCatalog(hideVendorSelect ? '' : selectedPackageId, getReservationToken, currency);
 
   // Catálogo de adicionales de TODAS las excursiones (para importar desde
   // otras). Se carga bajo demanda al abrir el buscador. Precio en unidades.
@@ -1428,7 +1428,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                    <p className="admin-eyebrow">Proveedor</p>
                    <p>{selectedProvider?.name || (providerCatalog.providers.length ? 'Por seleccionar' : 'Sin asignar')}</p>
                    {providerPreview && (selectedProvider?.zeroCommissionUnconfirmed || providerPreview.issue
-                     ? <p className="admin-caption text-amber-900">{providerCostIssueLabels[providerPreview.issue ?? 'unconfirmed']}</p>
+                     ? <p className="admin-caption text-amber-900">{!selectedProvider?.rule ? `Por revisar: falta la tarifa en ${currency}.` : providerCostIssueLabels[providerPreview.issue ?? 'unconfirmed']}</p>
                      : <>
                        <p className="admin-caption">BAFT retiene: {formatAmountCents(providerPreview.commission, currency)}</p>
                        <p className="admin-caption">Costo del proveedor: {formatAmountCents(providerPreview.amount, currency)}</p>

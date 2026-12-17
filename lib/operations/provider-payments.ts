@@ -81,8 +81,9 @@ export function providerPaymentRowVisible(row: ProviderPaymentRow, { providerId,
   if ((providerId && row.counterpartyId !== providerId) || (excursion && row.excursion !== excursion)) return false;
   if (!matchesDepartureRange(row.date, from, to)) return false;
   if (state === 'pending') return row.status === 'ready' || row.status === 'waiting' || row.status === 'review';
-  if (state === 'settled') return row.status === 'settled' || row.status === 'historical';
-  return true;
+  if (state === 'paid') return row.paid > 0;
+  if (state === 'blocked') return row.status === 'waiting' || row.status === 'review';
+  return !state || state === 'all' || row.status === state;
 }
 
 export function providerPaymentTotals(rows: readonly ProviderPaymentRow[]) {

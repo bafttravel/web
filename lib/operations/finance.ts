@@ -159,7 +159,7 @@ export const liquidationPaymentLabels = {
   payable: 'Por pagar', partial: 'Pago parcial', settled: 'Saldado', waiting: 'Aún no habilitado', review: 'Por revisar',
 } as const;
 export const liquidationFilters = {
-  all: 'Todos los estados', payable: 'Por pagar ahora', receivable: 'Por cobrar al hotel', settled: 'Saldados', review: 'Por revisar',
+  all: 'Todos los estados', payable: 'Por pagar ahora', receivable: 'Por cobrar al hotel', waiting: 'Aún no habilitado', partial: 'Pago parcial', settled: 'Saldados', review: 'Por revisar',
 } as const;
 
 type LiquidationPayment = {
@@ -226,6 +226,7 @@ export function matchesLiquidationFilters(row: LiquidationReservation, { hotel, 
   if (state === 'review') return liquidationNeedsReview(row);
   if (state === 'payable') return liquidationPayables(row).total > 0;
   if (state === 'receivable') return (row.hotel?.receivable ?? 0) > 0;
+  if (state === 'waiting' || state === 'partial') return [...row.providers, row.hotel, row.vendor].some(party => party?.status === state);
   if (state === 'settled') return !liquidationNeedsReview(row) && !row.hotel?.receivable &&
     [...row.providers, row.hotel, row.vendor].every((party) => !party || party.status === 'settled');
   return true;

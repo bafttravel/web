@@ -1,0 +1,74 @@
+import { createPaymentSearch } from '../admin/payment-search.ts';
+import { paymentReservationLabel, type PaymentView } from '../admin/payments.ts';
+import { currencyCode } from './currency.ts';
+import { buildBaftravelLiquidation, buildFinancialDashboard, liquidationFilters, matchesLiquidationFilters, sortFinanceRecordsByCreation, type LiquidationReservation } from './finance.ts';
+import { buildHotelAccounts, hotelAccountFilters, hotelAccountMatchesFilter, hotelReservationsWithoutCurrency, parseHotelAccountFilter } from './hotel-accounts.ts';
+import { buildProviderPaymentRows, groupProviderPayments, providerPaymentRowVisible, providerPaymentStatusLabels } from './provider-payments.ts';
+import type { ReportData } from './reports';
+import type { LedgerEntry } from './types';
+
+export function paymentCurrencyData(data: ReportData, currency: string, includeMissing = true) {
+  const { obligations, balances, totals, currencyIssues, netSales } = buildFinancialDashboard(data, currency);
+  const reservations = data.reservations.filter(r => currencyCode(r.currency) === currency).map(r => ({
+    id: r.id, name: paymentReservationLabel(r), hotelId: r.operations?.sellerHotelId ?? '', netSale: netSales.get(r.id),
+    reservationCode: r.reservationCode, date: r.date, packageTitle: r.packageTitle, experienceTitle: r.experienceTitle,
+    customerName: r.customerName, currency: r.currency,
+  }));
+  const kinds = new Set<LedgerEntry['kind']>(['hotel_payment', 'hotel_receipt', 'provider_payment', 'offset']);
+  const entries = sortFinanceRecordsByCreation(data.ledger.filter(entry => currencyCode(entry.currency) === currency));
+  const ids = new Set(entries.filter(e => kinds.has(e.kind)).map(e => e.id));
+  return {
+    obligations, balances, totals, currencyIssues, currency, reservations,
+    ledger: entries.filter(e => kinds.has(e.kind) || e.kind === 'reversal' && ids.has(e.reversalOf)),
+    counterparties: data.counterparties.map(({ id, name, kind, paymentAlias }) => ({ id, name, kind, ...(kind === 'hotel' && { paymentAlias }) })),
+    hotelCurrencyReview: includeMissing ? hotelReservationsWithoutCurrency(data.reservations) : [],
+    baftravelLiquidation: buildBaftravelLiquidation(data, currency),
+  };
+}
+
+export function paymentClientData({ baftravelLiquidation, ...data }: ReturnType<typeof paymentCurrencyData>) {
+  const reservations = baftravelLiquidation.reservations.map(({ email: _email, phone: _phone, ...row }) => row);
+  return { ...data, baftravelLiquidation: { reservations } };
+}
+export type FinanceData = ReturnType<typeof paymentClientData>;
+export type PaymentFilters = {
+  view: PaymentView; grouped: boolean; party: string; vendor: string; excursion: string; from: string; to: string; query: string;
+};
+
+// A scope always belongs to one currency, including its groups, search index and settlement targets.
+export function paymentScope<T extends LiquidationReservation>(
+  data: Omit<FinanceData, 'baftravelLiquidation'> & { baftravelLiquidation: { reservations: T[] } },
+  { view, grouped, party, vendor, excursion, from, to, query }: PaymentFilters,
+) {
+  const search = createPaymentSearch(query, data.currency);
+  const providers = view === 'proveedores'
+    ? buildProviderPaymentRows(data.obligations, data.ledger, data.reservations, data.counterparties, data.currency) : [];
+  const candidates = providers.filter(row => providerPaymentRowVisible(row, { providerId: party, excursion, from, to }) && (!search || search.provider(row)));
+  const accounts = (byReservation: boolean) => view === 'cuentas-hoteles'
+    ? buildHotelAccounts(data.counterparties, data.obligations, data.hotelCurrencyReview, { hotelId: party, excursion, from, to, byReservation })
+      .filter(account => account.reservations.length || account.missingCurrency.length) : [];
+  const hotels = accounts(false);
+  const matchingHotels = (grouped ? hotels : accounts(true)).filter(account => !search || search.hotelAccount(account));
+  const sales = view === 'liquidaciones' ? data.baftravelLiquidation.reservations.filter(row =>
+    matchesLiquidationFilters(row, { hotel: party, vendor, excursion, from, to, state: 'all' }) && (!search || search.liquidation(row))) : [];
+  const filter = (state: string) => {
+    const rows = candidates.filter(row => providerPaymentRowVisible(row, { state }));
+    const hotelRows = matchingHotels.filter(account => hotelAccountMatchesFilter(account, parseHotelAccountFilter(state)));
+    const liquidations = sales.filter(row => matchesLiquidationFilters(row, { hotel: '', vendor: '', excursion: '', from: '', to: '', state }));
+    const count = view === 'proveedores' ? grouped ? new Set(rows.map(row => row.counterpartyId)).size : rows.length
+      : view === 'cuentas-hoteles' ? hotelRows.length : liquidations.length;
+    return { rows, hotelRows, liquidations, count };
+  };
+  return { data, providers, hotels, filter, visible(state: string) {
+    const result = filter(state);
+    return { ...result, groups: grouped && view === 'proveedores' ? groupProviderPayments(result.rows) : undefined };
+  } };
+}
+
+export const providerFilters = { all: 'Todos', ...providerPaymentStatusLabels, paid: 'Con pagos vigentes', blocked: 'Sin realizar o por revisar' };
+export function paymentStates(view: PaymentView, scopes: Array<{ filter: (state: string) => { count: number } }>) {
+  const labels = view === 'proveedores' ? providerFilters : view === 'liquidaciones' ? liquidationFilters : hotelAccountFilters;
+  return Object.entries(labels).map(([id, label]) => ({
+    id, label, count: scopes.reduce((sum, scope) => sum + scope.filter(id).count, 0),
+  })).filter(({ id, count }) => id === 'all' || count > 0).sort((a, b) => Number(b.id === 'all') - Number(a.id === 'all'));
+}

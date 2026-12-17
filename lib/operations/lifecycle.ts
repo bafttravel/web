@@ -31,7 +31,7 @@ export async function prepareReservationOperations(reservationId: string, queueC
   // An inactive provider in the commercial catalog must not block the passenger's email.
   const snapshot = !data.operations && !customerOnly ? await snapshotOperations({
     ...EMPTY_RESERVATION_OPERATIONS, channel: data.createdByAdmin ? 'front' : 'web',
-  }, packageOps?.data() as PackageOperations | undefined).catch(error => {
+  }, packageOps?.data() as PackageOperations | undefined, { currency: data.currency ?? '' }).catch(error => {
     console.error('[operaciones] No se pudo preparar la ficha', reservationId, error);
     return null;
   }) : null;

@@ -80,7 +80,7 @@ function ProviderPaymentBatchDialog({ rows, currency, money, preview, close, ref
         <DialogDescription>Se registra el saldo completo de cada fila. Esta acción no envía dinero.</DialogDescription>
       </DialogHeader>
       <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-        <p className="admin-payment-concept" aria-label="Total del lote">{rows.length} {rows.length === 1 ? 'pago' : 'pagos'} · <strong>{money(total)} {currency}</strong></p>
+        <p className="admin-payment-concept" aria-label="Total del lote">{rows.length} {rows.length === 1 ? 'pago' : 'pagos'} · <strong>{money(total)}</strong></p>
         <ul className="finance-detail-records" aria-label="Subtotales por proveedor">
           {[...groups].map(([id, group]) => <li key={id} className="finance-detail-record">
             <div className="finance-detail-record-heading"><h4>{group.name}</h4><strong>{money(group.total)}</strong></div>

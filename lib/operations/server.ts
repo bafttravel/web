@@ -5,6 +5,7 @@ import type { BusinessReservation } from './calculations';
 import { PROVIDER_RATE_BASIS, type Counterparty, type LedgerEntry, type PaymentRecord, type ReservationOperations, type ReservationOperationsInput, type PackageOperations, type ReservationCatalog } from './types.ts';
 import { isHotelSellerAllowed, resolveHotelCommissions } from './hotel-commissions.ts';
 import { commercialPackageId, liveCommercialRates } from './commercial-rates.ts';
+import { providerRuleForCurrency } from './provider-terms.ts';
 
 /** Read every page; never silently cap financial totals at the first 200 records. */
 export async function readAll(query: Query): Promise<Array<Record<string, unknown> & { id: string }>> {
@@ -103,15 +104,18 @@ function activeProviderRules(rules: PackageOperations['providers'], parties: Map
   });
 }
 
-export async function loadReservationCatalog(db: Firestore, packageId: string): Promise<ReservationCatalog> {
+export async function loadReservationCatalog(db: Firestore, packageId: string, currency?: string): Promise<ReservationCatalog> {
   const config = await db.collection('packageOperations').doc(packageId).get();
   const operations = config.data() as PackageOperations | undefined;
   const rules = operations?.providers ?? [];
   const parties = await readCounterparties(db, rules.map((row) => row.providerId));
-  const providers = activeProviderRules(rules, parties).map(({ providerId, rule }) => ({
-    id: providerId, name: parties.get(providerId)!.name, rule,
-    ...(rule?.value === 0 && !operations?.costsComplete ? { zeroCommissionUnconfirmed: true } : {}),
-  }))
+  const providers = activeProviderRules(rules, parties).map(terms => {
+    const rule = providerRuleForCurrency(terms, currency);
+    return {
+      id: terms.providerId, name: parties.get(terms.providerId)!.name, rule: rule ?? undefined,
+      ...(rule?.value === 0 && !operations?.costsComplete ? { zeroCommissionUnconfirmed: true } : {}),
+    };
+  })
     .sort((a, b) => a.name.localeCompare(b.name, 'es'));
   return { providers, sellerHotelIds: operations?.sellerHotelIds ?? null };
 }
@@ -119,7 +123,8 @@ export async function loadReservationCatalog(db: Firestore, packageId: string): 
 export async function snapshotOperations(
   input: ReservationOperationsInput,
   packageOps?: PackageOperations,
-  { allowInactive = [], selectProvider = false, preserveProviders, previousSeller, tx, db = adminDb }: {
+  { allowInactive = [], selectProvider = false, preserveProviders, previousSeller, tx, db = adminDb, currency }: {
+    currency?: string;
     allowInactive?: string[];
     selectProvider?: boolean;
     preserveProviders?: Pick<ReservationOperations, 'providers' | 'costsComplete'>;
@@ -158,8 +163,9 @@ export async function snapshotOperations(
       const party = parties.get(p.providerId);
       if (!party || party.kind !== 'provider') throw new Error('Revisá el proveedor configurado para esta excursión.');
       if (!party.active && !allowInactive.includes(p.providerId)) throw new Error(`${party.name} está inactivo`);
-      return { ...p, name: party.name, rateBasis: PROVIDER_RATE_BASIS, rateSource: 'catalog' as const,
-        zeroCostConfirmed: p.rule?.value === 0 && packageOps?.costsComplete === true };
+      const rule = providerRuleForCurrency(p, currency);
+      return { providerId: p.providerId, rule, name: party.name, rateBasis: PROVIDER_RATE_BASIS, rateSource: 'catalog' as const,
+        zeroCostConfirmed: rule?.value === 0 && packageOps?.costsComplete === true };
     }),
     costsComplete: preserveProviders?.costsComplete ?? (Boolean(providerRules.length) && (packageOps?.costsComplete ?? false)),
   };

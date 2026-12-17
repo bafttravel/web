@@ -12,13 +12,6 @@ export default function FinanceSkeleton({ view }: { view: PaymentView }) {
   return <div role="status" className="admin-payment-skeleton">
     <span className="sr-only">Cargando pagos</span>
     <div aria-hidden="true" className="space-y-6">
-      {!liquidation && <div className="admin-finance-metrics admin-payment-balances">
-        {['w-1/2', 'w-2/5', 'w-3/5'].map(width => <div key={width}>
-          <header><span className={`h-4 ${width}`} /><span className="admin-payment-balance-icon" /></header>
-          <span className="my-1 h-6 w-3/5" />
-          <span className="mt-1 h-3 w-4/5" />
-        </div>)}
-      </div>}
       <div className="grid gap-4 py-1">
         <span className="h-4 w-48 max-w-full" />
         <span className="h-3 w-3/4 max-w-md" />
@@ -41,6 +34,13 @@ export default function FinanceSkeleton({ view }: { view: PaymentView }) {
           <div className="admin-payment-search"><FilterShape /></div>
         </div>
       </div>
+      {!liquidation && <div className="admin-finance-metrics admin-payment-balances">
+        {['w-1/2', 'w-2/5', 'w-3/5'].map(width => <div key={width}>
+          <header><span className={`h-4 ${width}`} /><span className="admin-payment-balance-icon" /></header>
+          <span className="my-1 h-6 w-3/5" />
+          <span className="mt-1 h-3 w-4/5" />
+        </div>)}
+      </div>}
       {liquidation && <div className="liquidation-summary"><div className="liquidation-totals">
         {[0, 1, 2, 3].map(index => <div key={index} className="grid gap-3 rounded-xl bg-white p-4">
           <span className="h-5 w-2/3" /><span className="h-7 w-1/2" /><span className="h-3 w-1/3" />

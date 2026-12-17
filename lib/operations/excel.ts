@@ -10,9 +10,53 @@ import { moneyMethodLabels, paymentPartsTotal } from './payment-allocation.ts';
 import { providerRuleLabel } from './reservation-provider.ts';
 import { hotelAccountStatusLabels, hotelAccountTotals, type HotelAccount } from './hotel-accounts.ts';
 import { groupProviderPayments, providerPaymentStatusLabels, providerPaymentTotals, type ProviderPaymentRow } from './provider-payments.ts';
+import { paymentScope, providerFilters, type paymentCurrencyData, type PaymentFilters } from './payment-list.ts';
+import { buildHotelAccounts, hotelAccountFilters, parseHotelAccountFilter } from './hotel-accounts.ts';
+import { currencyWarning } from './currency.ts';
 
 export type FinanceExcelTemplate = 'proveedores' | 'hoteles' | 'cobros-hoteles' | 'balance' | 'liquidaciones';
 export type FinanceExcelRow = Array<string | number | null>;
+
+export async function paymentWorkbook(buckets: ReturnType<typeof paymentCurrencyData>[], filters: PaymentFilters,
+  state: string, period: string, allCurrencies: boolean) {
+  const { view, party, grouped, query, excursion } = filters;
+  const book = new ExcelJS.Workbook();
+  for (const data of buckets) {
+    const { rows, liquidations, hotelRows, count } = paymentScope(data, filters).visible(state);
+    if (allCurrencies && !count) continue;
+    const { currency } = data;
+    const common = { currency, period, query, excursion, warning: currencyWarning(data.currencyIssues) };
+    const name = data.counterparties.find(item => item.id === party)?.name;
+    let buffer;
+    if (view === 'cuentas-hoteles') {
+      const ids = new Set(hotelRows.map(account => account.id));
+      const accounts = grouped ? hotelRows : buildHotelAccounts(data.counterparties.filter(item => ids.has(item.id)),
+        hotelRows.flatMap(account => account.reservations), hotelRows.flatMap(account => account.missingCurrency));
+      buffer = await hotelAccountsWorkbook(accounts, {
+        ...common, state: hotelAccountFilters[parseHotelAccountFilter(state)], hotel: party ? name || accounts[0]?.name || 'Hotel seleccionado' : '',
+      });
+    } else if (view === 'proveedores') {
+      buffer = await providerPaymentsWorkbook(rows, {
+        ...common, grouped, excursion: excursion || 'Todas', provider: party ? name || rows[0]?.name || 'Proveedor seleccionado' : 'Todos',
+        state: providerFilters[state as keyof typeof providerFilters] ?? 'Todos',
+      });
+    } else {
+      buffer = await baftravelLiquidationWorkbook(liquidations, { period, currency });
+    }
+    if (!allCurrencies) return buffer;
+    const source = new ExcelJS.Workbook();
+    await source.xlsx.load(buffer);
+    for (const sheet of source.worksheets) {
+      const name = `${currency} · ${sheet.name}`.slice(0, 31);
+      const target = book.addWorksheet(name);
+      const model = sheet.model;
+      // ExcelJS serializes merged ranges as "merges" but reads "mergeCells".
+      target.model = Object.assign(model, { name, id: target.id, mergeCells: model.merges });
+    }
+  }
+  if (!book.worksheets.length) book.addWorksheet('Sin resultados').addRow(['Sin resultados para los filtros aplicados']);
+  return book.xlsx.writeBuffer();
+}
 
 const financeTemplates: Record<FinanceExcelTemplate, { file: string; firstDataRow: number; moneyColumns: number[]; headers: string[] }> = {
   proveedores: {

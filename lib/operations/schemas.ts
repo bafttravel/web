@@ -10,6 +10,30 @@ export const commissionRuleSchema = z.object({
   value: z.number().finite().min(0).max(999999999),
   currency: currencySchema,
 }).refine((r) => r.type !== 'percent' || r.value <= 100, 'El porcentaje no puede superar 100');
+const providerRateFields = {
+  rule: commissionRuleSchema,
+  currencies: z.array(currencySchema).min(1).max(currencySchema.options.length).optional(),
+};
+export const providerTermsSchema = z.object({
+  providerId: z.string().min(1),
+  ...providerRateFields,
+  overrides: z.array(z.object(providerRateFields)).max(currencySchema.options.length).optional(),
+}).superRefine((terms, ctx) => {
+  const used = new Set<string>();
+  for (const [index, { rule, currencies }] of [terms, ...(terms.overrides ?? [])].entries()) {
+    const path = index ? ['overrides', index - 1] : [];
+    if (rule.type !== 'percent' && currencies !== undefined) {
+      ctx.addIssue({ code: 'custom', path, message: 'Los importes fijos se definen en una sola moneda.' });
+    }
+    if (index && rule.type === 'percent' && !currencies) {
+      ctx.addIssue({ code: 'custom', path, message: 'Indicá las monedas de la excepción.' });
+    }
+    for (const code of rule.type === 'percent' ? currencies ?? [] : [rule.currency]) {
+      if (used.has(code)) ctx.addIssue({ code: 'custom', path, message: `Hay dos tarifas específicas para ${code}.` });
+      used.add(code);
+    }
+  }
+});
 export const reservationProviderRateSchema = z.object({
   providerId: z.string().min(1).max(128).refine((id) => !id.includes('/')),
   source: z.literal('current'),
@@ -23,7 +47,7 @@ export const packageOperationsSchema = z.object({
   sellerHotelIds: z.array(z.string().min(1).max(128).refine((id) => !id.includes('/')))
     .refine((ids) => new Set(ids).size === ids.length, 'No se puede confirmar el mismo hotel más de una vez').optional(),
   hotels: z.array(z.object({ hotelId: z.string().min(1), cash: commissionRuleSchema.nullable(), deposit: commissionRuleSchema.nullable().optional(), creditCard: commissionRuleSchema.nullable().optional(), bank: commissionRuleSchema.nullable().optional() })).max(MAX_PACKAGE_COMMISSION_HOTELS),
-  providers: z.array(z.object({ providerId: z.string().min(1), rule: commissionRuleSchema })).max(30),
+  providers: z.array(providerTermsSchema).max(30),
   // Keep the stored field name for compatibility. Zero commission pays the provider the entire base.
   costsComplete: z.boolean().default(false),
 }).superRefine((v, ctx) => {

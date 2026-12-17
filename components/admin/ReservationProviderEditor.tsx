@@ -67,7 +67,7 @@ export default function ReservationProviderEditor({ reservation, payments, value
         <p className="text-sm">Venta neta: <strong>{costLabel(netSale)}</strong></p>
         {!multiple && assigned.length > 0 && <p className="text-sm">Comisión de BAFT: <strong>{costLabel(previous.commission)}</strong> · Costo del proveedor: <strong>{costLabel(previous.amount)}</strong></p>}
         {!pending && previous.issue && <p className="text-sm text-amber-900">{providerCostIssueLabels[previous.issue]}</p>}
-        <p className="text-sm text-slate-600">Comisión vigente: {providerRuleLabel(provider.rule)}</p>
+        <p className="text-sm text-slate-600">Comisión vigente: {provider.rule ? providerRuleLabel(provider.rule) : `Por revisar · falta la tarifa en ${currency}`}</p>
         {pending && <p className="text-sm">BAFT retiene: <strong>{costLabel(proposed.commission)}</strong> · Nuevo costo: <strong>{costLabel(proposed.amount)}</strong></p>}
         {pending && proposed.issue === 'excessive' && <p className="text-sm text-amber-900">{providerCostIssueLabels.excessive}</p>}
         {replacement?.zeroCommissionUnconfirmed && <p className="text-sm text-amber-900">Confirmá la comisión cero en la excursión antes de guardar.</p>}

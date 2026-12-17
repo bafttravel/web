@@ -28,46 +28,50 @@ function Status({ status, party }: { status: PaymentStatus | 'receivable'; party
   </span>;
 }
 
-export function LiquidationTotals({ rows, money, state, onStateChange }: {
-  rows: LiquidationReservation[];
-  money: (amount: number) => string;
+export function LiquidationTotals({ buckets, state, onStateChange, states }: {
+  buckets: { liquidations: LiquidationReservation[]; code: string; format: (amount: number) => string }[];
+  states: { id: string }[];
   state: string;
   onStateChange: (state: string) => void;
 }) {
-  const summary = summarizeBaftravelLiquidation(rows);
-  const calculated = summary.count - summary.commissionNeedsReview;
-  const resultPending = summary.count > 0 && calculated === 0;
-  const reservationCount = `${summary.count} ${summary.count === 1 ? 'reserva' : 'reservas'}`;
+  const summaries = buckets.map(({ liquidations, code, format }) => ({ ...summarizeBaftravelLiquidation(liquidations), code, format }));
+  const amounts = (key: 'payable' | 'receivable' | 'providersPayable' | 'hotelsPayable' | 'vendorsPayable' | 'commission') =>
+    summaries.map(summary => <span className="block" key={summary.code}>{key === 'commission' && summary.count === summary.commissionNeedsReview
+      ? `${summary.code} · Por revisar` : summary.format(summary[key])}</span>);
+  const count = summaries.reduce((sum, item) => sum + item.count, 0);
+  const calculated = summaries.reduce((sum, item) => sum + item.count - item.commissionNeedsReview, 0);
+  const reservationCount = `${count} ${count === 1 ? 'reserva' : 'reservas'}`;
   const cards = [
-    { id: 'payable', label: 'Por pagar ahora', value: money(summary.payable), icon: ArrowUpRight, action: 'Ver pagos' },
-    { id: 'receivable', label: 'Por cobrar a hoteles', value: money(summary.receivable), icon: ArrowDownLeft, action: 'Ver cobros' },
-    { id: 'review', label: 'Reservas por revisar', value: summary.needsReview, icon: WarningCircle, action: 'Ver reservas' },
+    { id: 'payable', label: 'Por pagar ahora', value: amounts('payable'), icon: ArrowUpRight, action: 'Ver pagos' },
+    { id: 'receivable', label: 'Por cobrar a hoteles', value: amounts('receivable'), icon: ArrowDownLeft, action: 'Ver cobros' },
+    { id: 'review', label: 'Reservas por revisar', value: summaries.reduce((sum, item) => sum + item.needsReview, 0), icon: WarningCircle, action: 'Ver reservas' },
   ];
   return <section className="liquidation-summary" aria-label="Saldos de las liquidaciones listadas">
     <div className="liquidation-totals">
       {cards.map(({ id, label, value, icon: Icon, action }) => {
         const active = state === id;
-        return <button key={id} type="button" data-tone={id} aria-pressed={active}
+        const available = states.some(item => item.id === id);
+        return <button key={id} type="button" data-tone={id} aria-pressed={active} disabled={!available}
           onClick={() => onStateChange(active ? 'all' : id)}>
           <span className="liquidation-total-main">
             <span className="liquidation-total-label"><Icon size={19} weight="bold" aria-hidden="true" />{label}</span>
             <strong>{value}</strong>
-            <span className="liquidation-total-action">{active ? <>Quitar filtro <X aria-hidden="true" /></> : <>{action} <ArrowRight aria-hidden="true" /></>}</span>
+            {available && <span className="liquidation-total-action">{active ? <>Quitar filtro <X aria-hidden="true" /></> : <>{action} <ArrowRight aria-hidden="true" /></>}</span>}
           </span>
           {id === 'payable' && <span className="liquidation-totals-breakdown">
-            <span><Handshake aria-hidden="true" />Proveedores <b>{money(summary.providersPayable)}</b></span>
-            <span><Buildings aria-hidden="true" />Hoteles <b>{money(summary.hotelsPayable)}</b></span>
-            <span><UserCircle aria-hidden="true" />Vendedores <b>{money(summary.vendorsPayable)}</b></span>
+            <span><Handshake aria-hidden="true" />Proveedores <b>{amounts('providersPayable')}</b></span>
+            <span><Buildings aria-hidden="true" />Hoteles <b>{amounts('hotelsPayable')}</b></span>
+            <span><UserCircle aria-hidden="true" />Vendedores <b>{amounts('vendorsPayable')}</b></span>
           </span>}
         </button>;
       })}
       <article data-tone="result" aria-label="Resultado BAFT">
         <div className="liquidation-total-main">
           <span className="liquidation-total-label"><ChartBar size={19} weight="bold" aria-hidden="true" />Resultado BAFT</span>
-          <strong>{resultPending ? 'Por revisar' : money(summary.commission)}</strong>
+          <strong>{amounts('commission')}</strong>
           <span className="liquidation-total-action">
-            {resultPending ? `${reservationCount} sin calcular`
-              : summary.commissionNeedsReview ? `Parcial · ${calculated} de ${reservationCount}` : reservationCount}
+            {!calculated ? `${reservationCount} sin calcular`
+              : calculated < count ? `Parcial · ${calculated} de ${reservationCount}` : reservationCount}
           </span>
         </div>
       </article>
@@ -112,7 +116,7 @@ function PartyAmounts({ item, money }: { item: Provider | Seller; money: Money }
 
 function ReservationSettlement({ row, money }: { row: LiquidationReservation; money: (amount: number) => string }) {
   const { providers, hotel, vendor } = row;
-  const vendorMoney = vendor?.currency ? paymentMoneyFormatter(vendor.currency) : money;
+  const vendorMoney = vendor?.currency ? paymentMoneyFormatter(vendor.currency, true) : money;
 
   return <div className="liquidation-breakdown">
     <section aria-label="Proveedores de la reserva">
@@ -193,7 +197,7 @@ export default function BaftravelLiquidationsTable({ rows, money, emptyMessage, 
               </> : 'Sin hotel'}</td>
               <td role="cell" data-label="Vendedor">{vendor ? <>
                 <strong>{vendor.name}</strong>
-                <div><PartyAmounts item={vendor} money={vendor.currency ? paymentMoneyFormatter(vendor.currency) : money} /></div>
+                <div><PartyAmounts item={vendor} money={vendor.currency ? paymentMoneyFormatter(vendor.currency, true) : money} /></div>
                 <Status status={vendor.status} party="vendor" />
               </> : 'Sin vendedor'}</td>
               <td role="cell" data-label="Resultado BAFT" className="admin-liquidation-amount">{row.commission === null ? <Status status="review" /> : <strong>{money(row.commission)}</strong>}

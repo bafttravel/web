@@ -617,7 +617,30 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
   .admin-provider-payments .liquidation-row-actions { justify-content: flex-start; }
   .admin-provider-payments .liquidation-row-actions button { width: 40px; height: 40px; }
 }
+.payment-state-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.payment-state-options button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 38px; padding: 6px 12px; border: 1px solid #cad6e6; border-radius: 10px; background: #fff; color: #324764; font-size: 13px; font-weight: 600; }
+.payment-state-options button:enabled:hover { border-color: #3565ae; }
+.payment-state-options button[aria-pressed=true] { color: #fff; background: #193867; border-color: #193867; }
+.payment-state-options button:disabled:not([aria-pressed=true]) { opacity: .45; }
+.payment-state-options b { padding: 1px 6px; border-radius: 6px; background: #eaf0fa; color: #193867; font-variant-numeric: tabular-nums; }
+.payment-state-options button:enabled, .payment-balance-action { cursor: pointer; }
+.payment-state-options button:focus-visible { outline: 2px solid var(--admin-primary); outline-offset: 2px; }
+.admin-operation-provider :is(fieldset, select, input, label) { min-width: 0; max-width: 100%; }
+.admin-operation-provider details label { display: grid; align-content: end; gap: 6px; }
+.admin-operation-provider details select { height: 40px; padding: 0 10px; border: 1px solid var(--admin-border); border-radius: 8px; }
+.admin-operation-provider .payment-state-options button { min-height: 40px; }
+.admin-operation-provider .payment-state-options button:disabled[aria-pressed=true] { opacity: 1; }
+@media (max-width: 640px) {
+  .admin-finance .payment-state-options { flex-wrap: nowrap; overflow-x: auto; padding: 4px; margin-inline: -4px; }
+  .admin-finance .payment-state-options button { flex: none; min-height: 42px; }
+  .admin-operation-provider-heading { flex-wrap: wrap; }
+  .admin-operation-provider-heading > :first-child { flex-basis: 170px; min-width: 0; }
+}
+.admin-payment-balances > div .payment-balance-action { position: absolute; inset: 0; border-radius: inherit; }
+.payment-balance-action:hover, .payment-balance-action:focus-visible, .payment-balance-action[aria-pressed=true] { outline: 2px solid #3565ae; outline-offset: 2px; }
+.admin-payment-balances strong + strong { margin-top: 5px; }
 .admin-payment-balances > div {
+  position: relative;
   display: grid;
   align-content: start;
   gap: 5px;
@@ -892,8 +915,7 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
 }
 .admin-payment-filters { display: contents; }
 .admin-payment-filters > * { grid-column: span 3; }
-.admin-payment-filters > .admin-payment-filter-currency { grid-column: span 2; }
-.admin-payment-search { grid-column: span 4; }
+.admin-payment-search { grid-column: span 3; }
 .admin-payment-filter-panel .admin-search-input { width: 100%; }
 .admin-payment-filters > * > span:first-child:has(svg) { display: flex; align-items: center; gap: 6px; }
 .admin-payment-filters > * > span:first-child svg { flex: none; width: 17px; height: 17px; color: #526a94; }
@@ -904,8 +926,7 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
 @container (max-width: 759px) {
   .admin-payment-filter-body { gap: 12px 8px; }
   .admin-payment-filters > * { grid-column: span 6; }
-  .admin-payment-filters > .admin-payment-filter-currency { grid-column: span 4; }
-  .admin-payment-search { grid-column: span 8; }
+  .admin-payment-search { grid-column: span 6; }
 }
 @container (max-width: 560px) {
   .admin-payment-filter-header > div { flex-wrap: wrap; }
@@ -915,6 +936,9 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
   .admin-content .admin-payment-filter-panel :is(.admin-datepicker-trigger, select) { padding-inline: 7px; gap: 5px; font-size: 13px; }
   .payment-grouping button { padding-inline: 2px; font-size: 12px; }
   .admin-payment-filters > .payment-grouping, .payment-grouping + label { grid-column: 1 / -1; }
+  .admin-payment-filters > .admin-payment-filter-currency, .admin-payment-search,
+  .admin-payment-filter-panel[data-view='liquidaciones'] .admin-payment-filters > label:nth-child(3),
+  .admin-payment-filter-panel[data-view='liquidaciones'] .admin-payment-filters > label:nth-child(4) { grid-column: 1 / -1; }
 }
 @container (min-width: 290px) and (max-width: 355px) {
   .admin-payment-filters > label > span:first-child > span { display: block; }
@@ -947,7 +971,8 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
 .liquidation-totals [data-tone='receivable'] { --tone: #08714e; --tone-bg: #effbf6; --tone-border: #bce8d5; --tone-icon: #cef2e2; }
 .liquidation-totals [data-tone='review'] { --tone: #955000; --tone-bg: #fffaee; --tone-border: #f5dfaa; --tone-icon: #ffebbb; }
 .liquidation-totals [data-tone='result'] { --tone: #2353a2; --tone-bg: #eff6ff; --tone-border: #c5dcfc; --tone-icon: #dbeafe; }
-.liquidation-totals > button:hover, .liquidation-totals > button[aria-pressed='true'] { border-color: currentColor; }
+.liquidation-totals > button:enabled:hover, .liquidation-totals > button[aria-pressed='true'] { border-color: currentColor; }
+.liquidation-totals > button:disabled { cursor: default; }
 .liquidation-totals > button[aria-pressed='true'] { box-shadow: inset 0 0 0 1px currentColor; }
 .liquidation-totals > button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .liquidation-total-main { display: flex; flex-direction: column; align-items: flex-start; gap: 9px; min-width: 0; }
@@ -959,7 +984,7 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
 .liquidation-totals-breakdown { display: grid; align-content: center; gap: 9px; margin-left: auto; border-left: 1px solid var(--tone-border); padding-left: clamp(12px, 1.5cqw, 22px); font-size: 13px; color: #67444e; }
 .liquidation-totals-breakdown > span { display: flex; align-items: center; gap: 6px; }
 .liquidation-totals-breakdown svg { width: 16px; height: 16px; color: var(--tone); }
-.liquidation-totals-breakdown b { margin-left: auto; padding-left: 6px; white-space: nowrap; font-weight: 650; color: #492b36; }
+.liquidation-totals-breakdown b { margin-left: auto; padding-left: 6px; text-align: right; overflow-wrap: anywhere; font-weight: 650; color: #492b36; }
 @container (max-width: 1099px) {
   .liquidation-totals { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
   .liquidation-totals > :first-child { grid-column: 1 / -1; }

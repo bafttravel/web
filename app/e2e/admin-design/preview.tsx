@@ -4,18 +4,17 @@ import { useMemo, useState } from 'react';
 import { AdminWorkspace } from '@/components/admin/AdminLayout';
 import BusinessReports, { initialDashboardFilters, type DashboardData } from '@/components/admin/BusinessReports';
 import CounterpartiesManager from '@/components/admin/CounterpartiesManager';
-import FinanceManager, { type FinanceData } from '@/components/admin/FinanceManager';
+import FinanceManager from '@/components/admin/FinanceManager';
 import PackageHotelCommissions from '@/components/admin/PackageHotelCommissions';
 import { buildReport, type ReportData, type ReportFilters } from '@/lib/operations/reports';
-import { buildBaftravelLiquidation, buildFinancialDashboard, sortFinanceRecordsByCreation } from '@/lib/operations/finance';
+import { buildFinancialDashboard } from '@/lib/operations/finance';
 import { buildFinanceReservationDetail, type FinanceDetailTarget } from '@/lib/operations/finance-detail';
-import { hotelReservationsWithoutCurrency } from '@/lib/operations/hotel-accounts';
+import { paymentClientData, paymentCurrencyData } from '@/lib/operations/payment-list';
 import { EMPTY_PACKAGE_OPERATIONS, EMPTY_RESERVATION_OPERATIONS, type Counterparty, type PaymentRecord } from '@/lib/operations/types';
-import { packageOperationsSchema } from '@/lib/operations/schemas';
+import { currencySchema, packageOperationsSchema } from '@/lib/operations/schemas';
 import type { BusinessReservation } from '@/lib/operations/calculations';
 import ReferralReservationsTable, { type ReferralTableRow } from '@/components/admin/ReferralReservationsTable';
 import { referralStatuses } from '@/lib/admin/referrals';
-import { paymentReservationLabel } from '@/lib/admin/payments';
 import DatePickersPreview from './datepickers';
 import UploadsPreview from './uploads';
 import ManualReservationPreview from './manual-reservation';
@@ -90,6 +89,14 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
       fixture.reservations[0].operations!.providers = [];
     }
     if (screen === 'finance') {
+      if (legacy === 'currencies') {
+        for (const i of [3, 6, 9]) {
+          const row = fixture.reservations[i];
+          row.currency = fixture.payments[i].currency = 'USD';
+          if (i !== 9) row.operations!.providers[0].rule = { type: 'percent', value: 15, currency: 'USD' };
+          delete row.referredBy;
+        }
+      }
       if (legacy === 'extras') {
         const row = fixture.reservations[6];
         row.amountTotal = fixture.payments[6].amount = 22000000;
@@ -129,17 +136,8 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
   const defaults = initialDashboardFilters(); const from = new Date(); from.setMonth(from.getMonth() - 3); from.setDate(1); defaults.from = `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, '0')}-01`;
   const load = async (filters: ReportFilters): Promise<DashboardData> => ({ ...buildReport(data, filters), attention: { pendingPayments: 7, missingPickup: 3, departuresToday: 4 }, position: buildFinancialDashboard(data, filters.currency).totals, options: { packages: data.packages.map((p) => ({ id: p.id, name: String(p.titulo) })), counterparties: data.counterparties.map((p) => ({ id: p.id, name: p.name, kind: p.kind })), vendors: [{ id: 'fixture-v1', name: 'Vendedor de prueba' }], nationalities: ['Argentina', 'Brasil', 'Chile', 'España'], methods: ['cash', 'transfer'] } });
   const loadParties = async () => ({ counterparties: data.counterparties });
-  const loadFinance = async (currency: string): Promise<FinanceData> => {
-    const dashboard = buildFinancialDashboard(data, currency);
-    const reservations = data.reservations.map(({ id, reservationCode, date, packageTitle, experienceTitle, customerName, currency, operations }) => ({
-      id, reservationCode, date, packageTitle, experienceTitle, customerName, currency, netSale: dashboard.netSales.get(id),
-      name: paymentReservationLabel({ reservationCode, packageTitle, experienceTitle, customerName }), hotelId: operations?.sellerHotelId ?? '',
-    }));
-    return { obligations: dashboard.obligations, balances: dashboard.balances, currencyIssues: dashboard.currencyIssues, totals: dashboard.totals, currency,
-      baftravelLiquidation: buildBaftravelLiquidation(data, currency), reservations, counterparties: data.counterparties,
-      hotelCurrencyReview: hotelReservationsWithoutCurrency(data.reservations), ledger: sortFinanceRecordsByCreation(data.ledger.filter((e) => e.currency === currency)),
-    };
-  };
+  const loadFinance = async () => ({ currencies: currencySchema.options.map((code, index) =>
+    paymentClientData(paymentCurrencyData(data, code, index === 0))) });
   const loadDetail = async ({ reservationId, movementId }: FinanceDetailTarget) => {
     const id = reservationId ?? data.ledger.find((entry) => entry.id === movementId)?.reservationId;
     return buildFinanceReservationDetail({

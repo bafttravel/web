@@ -40,7 +40,7 @@ export async function GET(request: Request) {
   const packageId = idSchema.safeParse(new URL(request.url).searchParams.get('packageId'));
   if (!packageId.success) return NextResponse.json({ error: 'Excursión inválida.' }, { status: 400 });
   try {
-    const catalog = await loadReservationCatalog(guard.db, packageId.data);
+    const catalog = await loadReservationCatalog(guard.db, packageId.data, new URL(request.url).searchParams.get('currency') ?? undefined);
     return NextResponse.json(catalog, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch {
     return NextResponse.json({ error: 'No se pudieron cargar los hoteles y proveedores de la excursión.' }, { status: 500 });
@@ -110,7 +110,7 @@ export async function PATCH(request: Request) {
       const next = input || readCatalogProvider ? await snapshotOperations({
         ...(input ?? EMPTY_RESERVATION_OPERATIONS), providerId: useCurrentRate ? providerRate.providerId : providerId,
       }, catalog.excursion, {
-        db: guard.db, tx, selectProvider: readCatalogProvider,
+        db: guard.db, tx, selectProvider: readCatalogProvider, currency: stored.currency ?? '',
         allowInactive: previous ? [previous.pickupHotelId] : [],
         previousSeller: input ? previous : undefined,
         preserveProviders: readCatalogProvider ? undefined : { providers: previousProviders, costsComplete: previous?.costsComplete ?? false },

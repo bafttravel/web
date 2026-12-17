@@ -686,7 +686,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
         }
         const packageOperationsDoc = await tx.get(firestore.collection('packageOperations').doc(paquete.id));
         const operations = await snapshotOperations(operationInput, packageOperationsDoc.data() as PackageOperations | undefined, {
-          db: firestore, tx, selectProvider: !isVendor,
+          db: firestore, tx, selectProvider: !isVendor, currency,
         });
         const templateSnap = seatsNeeded ? await tx.get(firestore.collection('seatLayouts').doc(seatLayoutId)) : null;
         const seatResSnap = seatsNeeded ? await tx.get(seatResRef) : null;

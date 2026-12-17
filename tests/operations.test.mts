@@ -23,6 +23,9 @@ import { currencyCode, currencyWarning, moneyLabel, moneyTotalsLabel } from '../
 import { liveCommercialRates, type CommercialCatalog } from '../lib/operations/commercial-rates.ts';
 import { commercialImpact, commercialUpdateForSource } from '../lib/operations/commercial-sync-server.ts';
 import { planSellerCorrection } from '../lib/operations/seller-correction.ts';
+import { paymentClientData, paymentCurrencyData, paymentScope, paymentStates } from '../lib/operations/payment-list.ts';
+import { paymentWorkbook } from '../lib/operations/excel.ts';
+import { providerRuleForCurrency } from '../lib/operations/provider-terms.ts';
 
 const r = (): BusinessReservation => ({ id: 'r1', packageId: 'p1', packageTitle: 'Glaciares', date: '2026-11-05', createdAt: '2026-11-01', people: 2, amountTotal: 100000, baseSubtotalAmount: 100000, currency: 'ars', status: 'reserved', customerName: 'Ana Pérez', customerEmail: 'ana@example.test', customerCountry: 'Argentina', customerBirthDate: '1990-11-06', passengerDetails: [{ firstName: 'Juan', lastName: 'Pérez', nationality: 'Chile', birthDate: '2010-01-01' }], operations: { ...EMPTY_RESERVATION_OPERATIONS, sellerHotelId: 'h1', commissionMethod: 'cash', sellerHotelName: 'Hotel 1', pickupHotelName: '', version: 1, commissions: { cash: { type: 'percent', value: 10, currency: 'ARS' }, bank: { type: 'percent', value: 20, currency: 'ARS' } }, providers: [{ providerId: 's1', name: 'Guía', rule: { type: 'per_person', value: 100, currency: 'ARS' } }], costsComplete: true } });
 const p = (amount: number, method = 'cash', extra: Partial<PaymentRecord> = {}): PaymentRecord => ({ id: crypto.randomUUID(), reservationId: 'r1', amount, currency: 'ars', method, status: 'paid', createdAt: '2026-11-02', ...extra });
@@ -40,6 +43,73 @@ function commercialCatalog(): CommercialCatalog {
       providers: [{ providerId: provider.id, rule: { type: 'per_person', value: 80, currency: 'ARS' } }], costsComplete: true },
   };
 }
+
+test('provider terms resolve the general rate, scoped percentages and independent fixed amounts without currency conversion', () => {
+  const catalog = commercialCatalog();
+  const rule = { type: 'percent', value: 18, currency: 'ARS' } as const;
+  const terms = { providerId: 's1', rule, overrides: [
+    { rule: { ...rule, value: 20 }, currencies: ['ARS'] },
+    { rule: { ...rule, value: 15 }, currencies: ['USD'] },
+  ] };
+  const parse = (provider: unknown) => packageOperationsSchema.safeParse({ hotels: [], providers: [provider] });
+  const parsed = parse(terms);
+  assert.ok(parsed.success);
+  catalog.excursion!.providers = parsed.data.providers;
+  for (const [currency, expected] of [['ars', 20000], ['USD', 15000], ['BRL', 18000], ['EUR', 18000]] as const) {
+    const original = { ...r(), currency, extrasTotalAmount: 20000, baseSubtotalAmount: 80000 };
+    const ledger = [e('provider_payment', 10000, { currency: currency === 'ars' ? 'ARS' : currency })];
+    const sale = liveCommercialRates(original, ledger, catalog);
+    const finance = reservationFinancials(sale, [p(100000, 'cash', { currency })], ledger);
+    assert.equal(finance.providers[0].commission, expected);
+    assert.equal(finance.providerCost, 100000 - expected);
+    assert.equal(ledger[0].amount, 10000);
+    assert.equal(original.operations!.providers[0].rule!.type, 'per_person');
+  }
+  const limited = { providerId: 's1', rule, currencies: ['USD', 'BRL'] as ('USD' | 'BRL')[],
+    overrides: [{ rule: { type: 'per_booking' as const, value: 25, currency: 'EUR' as const } }] };
+  assert.ok(parse(limited).success);
+  assert.equal(providerRuleForCurrency(limited, 'ARS'), null);
+  assert.equal(providerRuleForCurrency(limited, 'USD')?.value, 18);
+  assert.equal(providerRuleForCurrency(limited, 'EUR')?.value, 25);
+  assert.equal(providerRuleForCurrency({ providerId: 's1', rule }, 'USD')?.value, 18);
+  assert.equal(providerRuleForCurrency(commercialCatalog().excursion!.providers[0], 'USD'), null);
+  assert.equal(parse({ ...terms, currencies: ['ARS'] }).success, false);
+  assert.equal(parse({ ...terms, overrides: [{ rule }] }).success, false);
+  assert.equal(parse({ ...terms, currencies: [] }).success, false);
+  assert.equal(parse({ ...limited, overrides: [{ ...limited.overrides[0], currencies: ['EUR'] }] }).success, false);
+  assert.equal(parse({ ...limited, overrides: [{ rule, currencies: ['USD'] }] }).success, false);
+});
+
+test('one payment dataset keeps party groups, filters and numeric Excel amounts separate by currency', async () => {
+  const fixture = data();
+  fixture.counterparties = [...commercialCatalog().parties.values()];
+  fixture.reservations = ['ARS', 'USD'].map((currency, i) => {
+    const row = r();
+    row.operations!.serviceExecuted = true;
+    row.operations!.providers[0].rule = { type: 'percent', value: 20, currency: 'ARS' };
+    return { ...row, id: currency, currency, reservationCode: `RES-${currency}`, amountTotal: 100000 + i * 50000, baseSubtotalAmount: 100000 + i * 50000 };
+  });
+  fixture.payments = fixture.reservations.map(row => p(row.amountTotal!, 'cash', { currency: row.currency, reservationId: row.id }));
+  fixture.ledger = [e('provider_payment', 80000, { reservationId: 'ARS' })];
+  const buckets = ['ARS', 'USD'].map(code => paymentCurrencyData(fixture, code));
+  const filters = { view: 'proveedores' as const, party: '', vendor: '', query: '', excursion: '', from: '', to: '', grouped: true };
+  const scopes = buckets.map(bucket => paymentScope(paymentClientData(bucket), filters));
+  assert.deepEqual(scopes.map(scope => scope.visible('all').groups![0].payable), [0, 120000]);
+  assert.deepEqual(paymentStates('proveedores', scopes).map(({ id, count }) => [id, count]), [['all', 2], ['ready', 1], ['settled', 1], ['paid', 1]]);
+  const matching = buckets.map(bucket => paymentScope(bucket, { ...filters, query: 'USD' }));
+  assert.deepEqual(paymentStates('proveedores', matching).map(({ id }) => id), ['all', 'ready']);
+  assert.ok(!('email' in paymentClientData(buckets[0]).baftravelLiquidation.reservations[0]));
+  for (const view of ['proveedores', 'cuentas-hoteles', 'liquidaciones'] as const) {
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(await paymentWorkbook(buckets, { ...filters, view }, 'all', 'Todas', true));
+    for (const [i, currency] of ['ARS', 'USD'].entries()) {
+      const sheets = book.worksheets.filter(sheet => sheet.name.startsWith(currency));
+      const text = JSON.stringify(sheets.map(sheet => sheet.getSheetValues()));
+      assert.ok(text.includes(`RES-${currency}`) && !text.includes(i ? 'RES-ARS' : 'RES-USD'));
+      assert.ok(text.includes(i ? '1500' : '1000'));
+    }
+  }
+});
 
 test('correcting a BAFT sale keeps a deposit at BAFT unless the admin confirms the hotel received it', () => {
   const reservation = r();
@@ -551,7 +621,11 @@ test('provider payment rows, totals, and Excel share the open balance, excluding
     { status: 'historical', pending: null, paid: 1000 },
   ]);
   assert.deepEqual(providerPaymentTotals(rows), { payable: 74950, paid: 86050, waiting: 1, review: 1 });
-  const history = rows.filter((row) => providerPaymentRowVisible(row, { state: 'settled' }));
+  const settledRows = rows.filter(row => providerPaymentRowVisible(row, { state: 'settled' }));
+  const historicalRows = rows.filter(row => providerPaymentRowVisible(row, { state: 'historical' }));
+  assert.equal(settledRows.length, 1);
+  assert.equal(historicalRows.length, 1);
+  const history = [...settledRows, ...historicalRows];
   assert.equal(history[1].commission, null);
   assert.equal(groupProviderPayments(history)[0].commission, 20000);
   assert.equal(groupProviderPayments(history)[0].partial, true);

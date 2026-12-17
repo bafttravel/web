@@ -39,7 +39,7 @@ export type PackageOperations = {
   /** Older excursions without a confirmed list admit any active seller; an empty list admits none. */
   sellerHotelIds?: string[];
   hotels: Array<{ hotelId: string; cash: CommissionRule | null; deposit?: CommissionRule | null; creditCard?: CommissionRule | null; bank?: CommissionRule | null }>;
-  providers: Array<{ providerId: string; rule: CommissionRule }>;
+  providers: PackageOperationsFormValue['providers'];
   costsComplete: boolean;
 };
 export type ReservationOperationsInput = {

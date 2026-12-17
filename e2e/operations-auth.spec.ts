@@ -337,10 +337,10 @@ test('la cuenta superadministradora entra a Administración después de verifica
     let pending = new Promise<void>(resolve => { releasePayments = resolve; });
     await page.route('**/api/admin/finanzas?currency=*', async (route) => {
       await pending;
-      await route.fulfill({ json: {
+      await route.fulfill({ json: { currencies: [{
         obligations: [], balances: [], totals: { payable: 0, receivable: 0, providers: 0 }, currency: 'ARS',
-        reservations: [], counterparties: [], ledger: [], hotelCurrencyReview: [],
-      } });
+        reservations: [], counterparties: [], ledger: [], hotelCurrencyReview: [], baftravelLiquidation: { reservations: [] },
+      }] } });
     });
     await page.getByRole('link', { name: 'Pagos', exact: true }).click();
     const skeleton = page.locator('.admin-payment-skeleton');
@@ -388,7 +388,7 @@ test('la cuenta superadministradora entra a Administración después de verifica
       const review = page.getByRole('dialog', { name: 'Verificar servicios pendientes' });
       await expect(review.getByText('102', { exact: true })).toBeVisible();
       expect(writes).toHaveLength(0);
-      const reload = page.waitForResponse('**/api/admin/finanzas?currency=ARS');
+      const reload = page.waitForResponse('**/api/admin/finanzas?currency=all');
       await review.getByRole('button', { name: 'Actualizar 26 servicios' }).click();
       await expect(review.getByText(/Servicios actualizados: 26/)).toBeVisible();
       expect(writes).toEqual([first, ['recent']]);

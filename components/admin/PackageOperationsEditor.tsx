@@ -4,7 +4,7 @@ import { Building2, Clock3, Plus, Truck } from 'lucide-react';
 import { operationsFetch } from '@/lib/operations/client';
 import { EMPTY_RULE, type Counterparty } from '@/lib/operations/types';
 import type { PackageOperationsFormValue } from '@/lib/operations/schemas';
-import CommissionRuleEditor from './CommissionRuleEditor';
+import ProviderTermsEditor, { ProviderCoverage } from './ProviderTermsEditor';
 import AdminCatalogSelect from './AdminCatalogSelect';
 import PackageHotelCommissions from './PackageHotelCommissions';
 import { Button } from '@/components/ui/button';
@@ -68,8 +68,7 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
       {!value.providers.length && <p className="admin-operation-module-empty">Todavía no hay proveedores configurados.</p>}
       {value.providers.map((row, index) => readOnly ? <div key={row.providerId} className="pk-facts">
         <div className="pk-fact pk-wide"><small>Proveedor</small>{parties?.find(p=>p.id===row.providerId)?.name ?? row.providerId}</div>
-        <div className="pk-fact"><small>Tipo de comisión</small>{row.rule.type === 'percent'?'Porcentaje':row.rule.type==='per_person'?'Por persona':'Por reserva'}</div>
-        <div className="pk-fact"><small>Comisión de BAFT</small>{row.rule.value.toLocaleString('es-AR')}{row.rule.type==='percent'?'%':` ${row.rule.currency}`}</div>
+        <div className="pk-fact pk-wide"><small>Comisión de BAFT</small><ProviderCoverage terms={row} /></div>
       </div> : <div key={row.providerId || index} className="admin-operation-provider">
         <div className="admin-operation-provider-heading">
           <AdminCatalogSelect label="Proveedor" className="flex-1" value={row.providerId}
@@ -78,12 +77,12 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
               .map((p) => ({ value: p.id, label: p.active ? p.name : `${p.name} (inactivo)`, detail: p.taxId }))} />
           <Button type="button" variant="outline" onClick={() => updateProviders(value.providers.filter((_, i) => i !== index))}>Quitar</Button>
         </div>
-        <CommissionRuleEditor label="Comisión de BAFT" value={row.rule} hidePercentageCurrency
-          onChange={(rule) => updateProviders(value.providers.map((r, i) => i === index ? { ...r, rule } : r))} />
+        <ProviderTermsEditor terms={row} confirmed={value.costsComplete}
+          onChange={(terms) => updateProviders(value.providers.map((r, i) => i === index ? terms : r))} />
       </div>)}
-      {!readOnly && value.providers.some(({ rule }) => rule.value === 0) && <label className="flex items-center gap-2">
+      {!readOnly && value.providers.some(({ rule, overrides }) => rule.value === 0 || overrides?.some(item => item.rule.value === 0)) && <label className="flex items-center gap-2">
         <input type="checkbox" checked={value.costsComplete} onChange={(event) => onChange({ ...value, costsComplete: event.target.checked })} />
-        Confirmo que con comisión cero BAFT no retiene nada y el proveedor recibe el 100% de la base
+        Confirmo que en las tarifas con comisión cero el proveedor recibe el 100% de la venta neta
       </label>}
       {!readOnly && <div>
         <Button type="button" variant="outline" onClick={() => updateProviders([...value.providers, { providerId: '', rule: { ...EMPTY_RULE, type: 'per_person' } }])}>
