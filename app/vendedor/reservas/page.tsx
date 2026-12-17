@@ -107,7 +107,7 @@ function ReservasList() {
 
   const exportCsv = () => {
     const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const header = ['Codigo', 'Creada', 'Salida', 'Excursion', 'Cliente', 'Email', 'Personas', 'Origen', 'Estado', 'Importe', 'Moneda', 'Comision', 'Estado comision', 'Enlace'];
+    const header = ['Codigo', 'Creada', 'Salida', 'Excursion', 'Cliente', 'Email', 'Personas', 'Origen', 'Estado', 'Importe', 'Moneda', 'Comision', 'Base', 'Plus BAFT', 'Pagado', 'Saldo', 'Estado comision', 'Enlace'];
     const lines = filtered.map((r) =>
       [
         r.reservationCode,
@@ -121,7 +121,8 @@ function ReservasList() {
         STATUS_LABEL[r.status] ?? r.status,
         r.amountTotal / 100,
         r.currency.toUpperCase(),
-        r.referredBy.commissionAmount / 100,
+        ...[r.referredBy.commissionAmount, r.referredBy.baseCommission, r.referredBy.bonusAmount, r.referredBy.paid, r.referredBy.payable]
+          .map(value => value === null ? 'Por revisar' : value / 100),
         PAYOUT_LABEL[r.referredBy.payoutStatus] ?? r.referredBy.payoutStatus,
         r.referredBy.code,
       ]
@@ -227,6 +228,8 @@ function ReservasList() {
                       <td className="whitespace-nowrap px-4 py-3 text-right font-medium">{formatMoney(r.amountTotal, r.currency)}</td>
                       <td className="px-4 py-3 text-right">
                         <p className="whitespace-nowrap font-medium">{formatMoney(r.referredBy.commissionAmount, r.referredBy.commissionCurrency ?? r.currency)}</p>
+                        {!!r.referredBy.bonusPercent && <p className="text-xs">Incluye plus: {formatMoney(r.referredBy.bonusAmount, r.currency)}</p>}
+                        {!!r.referredBy.paid && !!r.referredBy.payable && <p className="text-xs">Saldo: {formatMoney(r.referredBy.payable, r.currency)}</p>}
                         <PayoutPill status={r.referredBy.payoutStatus} />
                       </td>
                       <td className="px-4 py-3 text-right">
@@ -258,6 +261,8 @@ function ReservasList() {
                     </div>
                     <p className="text-xs text-gray-500">
                       Salida {formatDate(r.date)} · Comisión {formatMoney(r.referredBy.commissionAmount, r.referredBy.commissionCurrency ?? r.currency)}
+                      {!!r.referredBy.bonusPercent && <> · Incluye plus: {formatMoney(r.referredBy.bonusAmount, r.currency)}</>}
+                      {r.referredBy.payoutStatus === 'partial' && <> · Saldo: {formatMoney(r.referredBy.payable, r.currency)}</>}
                     </p>
                   </Link>
                 </li>

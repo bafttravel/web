@@ -2,6 +2,7 @@ import type { ReactNode, Ref } from 'react';
 import { settlementSymbol, settlementValue } from './SettlementAmount';
 
 type Props = {
+  vendor?: boolean;
   receipt: boolean;
   count: number;
   currency: string;
@@ -13,7 +14,7 @@ type Props = {
   children: ReactNode;
 };
 
-export default function SettlementSummary({ receipt, count, currency, total, balance, money, groups, groupsRef, children }: Props) {
+export default function SettlementSummary({ receipt, vendor, count, currency, total, balance, money, groups, groupsRef, children }: Props) {
   const label = receipt ? 'Resumen del cobro' : 'Resumen del pago';
   const value = total === null ? '—' : settlementValue(total) || '0';
   return <aside className="batch-summary" aria-label={label}>
@@ -32,7 +33,7 @@ export default function SettlementSummary({ receipt, count, currency, total, bal
       </div>
     </header>
     <div className="batch-settings">
-      {groups && groups.size > 0 && <ul tabIndex={-1} ref={groupsRef} className="settlement-groups" aria-label="Subtotales por proveedor">
+      {groups && groups.size > 0 && <ul tabIndex={-1} ref={groupsRef} className="settlement-groups" aria-label={vendor ? 'Subtotales por vendedor' : 'Subtotales por proveedor'}>
         {[...groups].map(([id, group]) => <li key={id} className="settlement-between">
           <h4>{group.name}</h4><strong>{total === null ? '—' : money(group.amount)}</strong>
         </li>)}

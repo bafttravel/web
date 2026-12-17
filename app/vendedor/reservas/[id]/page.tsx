@@ -302,8 +302,10 @@ function Detail() {
             <div className="space-y-1 p-4">
               <p className="text-2xl font-semibold">{formatMoney(r.referredBy.commissionAmount, r.referredBy.commissionCurrency ?? ccy)}</p>
               <p className="text-xs text-gray-500">
-                {r.commission.type === 'percent' ? `${r.commission.value}% del total` : r.commission.type === 'fixed' ? 'Monto fijo' : ''}
+                Comisión habitual: {formatMoney(r.referredBy.baseCommission, ccy)} {r.commission.type === 'percent' ? `(${r.commission.value}% del total)` : r.commission.type === 'fixed' ? '(monto fijo)' : ''}
               </p>
+              {!!r.referredBy.bonusPercent && <p>Plus BAFT ({r.referredBy.bonusPercent.toLocaleString('es-AR')}%): {formatMoney(r.referredBy.bonusAmount, ccy)}</p>}
+              <p>Pagado: {formatMoney(r.referredBy.paid, ccy)} · Saldo: {formatMoney(r.referredBy.payable, ccy)}</p>
               <div className="pt-2"><PayoutPill status={r.referredBy.payoutStatus} /></div>
             </div>
           </Panel>

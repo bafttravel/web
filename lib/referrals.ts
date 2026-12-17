@@ -6,14 +6,17 @@ import { getReferralByCode, getVendorById } from '@/lib/vendors';
 
 export function computeCommission(params: {
   amountTotal: number;
+  currency?: string;
   people: number;
   vendor: Vendor;
   commissionOverride?: { type: 'percent' | 'fixed'; value: number; currency: 'ars' | 'brl' | 'usd' } | null;
-}): { type: 'percent' | 'fixed'; value: number; currency: 'ars' | 'brl' | 'usd'; commissionAmount: number } {
+}): Vendor['defaultCommission'] & { commissionAmount: number } {
   const def = params.commissionOverride ?? params.vendor.defaultCommission;
   if (def.type === 'percent') {
     const amount = Math.round(params.amountTotal * (def.value / 100));
-    return { type: 'percent', value: def.value, currency: def.currency, commissionAmount: amount };
+    const code = params.currency?.toLowerCase();
+    const currency = code === 'ars' || code === 'brl' || code === 'usd' || code === 'eur' ? code : def.currency;
+    return { type: 'percent', value: def.value, currency, commissionAmount: amount };
   }
   const amount = Math.round(def.value * 100);
   return { type: 'fixed', value: def.value, currency: def.currency, commissionAmount: amount };
@@ -53,8 +56,8 @@ export function resolvePayoutStatus(params: {
   hasConfirmedPayment: boolean;
   current?: PayoutStatus | null;
 }): PayoutStatus {
-  if (params.status === 'cancelled') return 'cancelled';
   if (params.current === 'paid') return 'paid';
+  if (params.status === 'cancelled') return 'cancelled';
   if (params.status === 'completed') return 'accrued';
   if (params.status === 'reserved' && params.hasConfirmedPayment) return 'accrued';
   return 'pending';
@@ -93,6 +96,7 @@ export async function syncReservationPayoutStatus(reservationId: string): Promis
  * inactivo devuelve `undefined` y la venta se registra igual, sin vendedor.
  */
 export async function buildReferredByFromCode(params: {
+  currency?: string;
   code?: string | null;
   pkg?: { bookingConfig?: { referralCommission?: { type: 'percent' | 'fixed'; value: number; currency: 'ars' | 'brl' | 'usd' } | null } } | null;
   amountTotal: number;
@@ -107,6 +111,7 @@ export async function buildReferredByFromCode(params: {
     if (!resolved) return undefined;
     const override = params.pkg?.bookingConfig?.referralCommission;
     const comm = computeCommission({
+      currency: params.currency,
       amountTotal: params.amountTotal,
       people: params.people,
       vendor: resolved.vendor,

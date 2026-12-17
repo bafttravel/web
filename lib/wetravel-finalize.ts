@@ -91,6 +91,7 @@ export async function finalizeWeTravelPaidCheckout(input: {
   const selectedExtras = selectedExtrasSnapshot(intentData.selectedExtras);
   const from = getFromEmail(true);
   const referredBy = await buildReferredByFromCode({
+    currency,
     code: intentData.referral?.code,
     pkg,
     amountTotal,

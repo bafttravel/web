@@ -177,6 +177,8 @@ type LiquidationHotel = LiquidationPayment & {
 };
 type LiquidationVendor = LiquidationPayment & {
   id: string; name: string; currency: string; amount: number | null;
+  baseCommission: number | null; bonusPercent: number; bonusAmount: number | null; bonusBase: number | null;
+  paymentExcess: number;
   rate: Pick<CommissionRule, 'type' | 'value'> | null;
 };
 export type BaftravelLiquidationData = {
@@ -333,23 +335,39 @@ function liquidationHotel(reservation: BusinessReservation, finance: ReturnType<
   };
 }
 
-function liquidationVendor(reservation: BusinessReservation, finance: ReturnType<typeof reservationFinancials>): LiquidationVendor | null {
+export function liquidationVendor(reservation: BusinessReservation, finance: ReturnType<typeof reservationFinancials>, active: LedgerEntry[]): LiquidationVendor | null {
   const seller = reservation.referredBy;
   if (!seller) return null;
   const currency = currencyCode(seller.commissionCurrency);
-  const amount = currency && Number.isSafeInteger(seller.commissionAmount) && seller.commissionAmount >= 0 ? seller.commissionAmount : null;
-  const paid = seller.payoutStatus === 'paid';
+  const settled = seller.payoutStatus === 'paid';
+  // Keep evidence of historical payouts in their own currency even if the sale cannot be reconciled.
+  const legacyPaid = settled && !seller.payoutSnapshot && currency && Number.isSafeInteger(seller.commissionAmount) && seller.commissionAmount >= 0;
+  const amount = legacyPaid ? seller.commissionAmount : finance.vendorComplete
+    ? settled ? finance.baseCommission + finance.bonusAmount! : finance.vendorCommission : null;
+  const entries = active.filter(entry => entry.kind === 'vendor_payment' && entry.reservationId === reservation.id);
+  const recorded = entries.reduce((sum, entry) => sum + entry.amount, 0);
+  const conflict = entries.some(entry => entry.counterpartyId !== seller.vendorId || currencyCode(entry.currency) !== currency ||
+    !Number.isSafeInteger(entry.amount) || entry.amount <= 0) || !Number.isSafeInteger(recorded) ||
+    (seller.paidAmount !== undefined && seller.paidAmount !== recorded);
+  const paid = conflict ? null : settled && !seller.payoutSnapshot && !entries.length ? amount : recorded;
   const waiting = seller.payoutStatus === 'pending';
   const accrued = seller.payoutStatus === 'accrued';
-  const rate = Number.isFinite(seller.commissionValue) && seller.commissionValue! >= 0
-    && (seller.commissionType === 'percent' || seller.commissionType === 'fixed')
-    ? { type: seller.commissionType === 'percent' ? 'percent' as const : 'per_booking' as const, value: seller.commissionValue! } : null;
-  const payable = amount !== null && (paid || accrued || waiting) ? (paid ? 0 : amount) : null;
+  const terms = settled && seller.payoutSnapshot?.commissionType ? seller.payoutSnapshot : seller;
+  const rate = Number.isFinite(terms.commissionValue) && terms.commissionValue! >= 0
+    && (terms.commissionType === 'percent' || terms.commissionType === 'fixed')
+    ? { type: terms.commissionType === 'percent' ? 'percent' as const : 'per_booking' as const, value: terms.commissionValue! } : null;
+  const paymentExcess = paid !== null && amount !== null ? Math.max(0, paid - amount) : 0;
+  const review = !seller.vendorId || !finance.vendorComplete || conflict || paymentExcess > 0 ||
+    (settled && paid !== amount) || reservation.status === 'cancelled' || (reservation.status === 'pending' && accrued) ||
+    (!settled && (!finance.moneyComplete || reservation.vendorUnavailable));
+  const payable = !review && amount !== null && paid !== null && (settled || accrued || waiting) ? amount - paid : null;
   return {
     id: seller.vendorId, name: seller.vendorName || 'Vendedor sin nombre', currency, rate, amount,
-    paid: paid ? amount : waiting || accrued ? 0 : null, payable,
-    status: finance.vendorComplete ? paymentStatus(payable, 0, !waiting) : 'review',
-    paymentDate: paid ? recordedDate(seller.payoutAt) : null,
+    baseCommission: finance.vendorComplete ? finance.baseCommission : null, bonusPercent: finance.bonusPercent,
+    bonusAmount: finance.vendorComplete ? finance.bonusAmount : null, bonusBase: finance.bonusBase,
+    paid: settled || waiting || accrued || recorded ? paid : null, payable, paymentExcess,
+    status: paymentStatus(payable, paid ?? 0, !waiting),
+    paymentDate: lastLedgerDate(entries) ?? (settled ? recordedDate(seller.payoutAt) : null),
   };
 }
 
@@ -359,7 +377,7 @@ export function reservationLiquidation(
   active: LedgerEntry[], currency: string, hotelNames: ReadonlyMap<string, string>, providerNames: ReadonlyMap<string, string>,
 ) {
   const hotel = liquidationHotel(reservation, finance, active, currency, hotelNames);
-  const vendor = liquidationVendor(reservation, finance);
+  const vendor = liquidationVendor(reservation, finance, active);
   const providers = finance.providers.map((provider): LiquidationProvider => {
     const movements = active.filter(({ kind, counterpartyId }) => kind === 'provider_payment' && counterpartyId === provider.providerId);
     const paid = !currency || movements.some((entry) => currencyCode(entry.currency) !== currency)

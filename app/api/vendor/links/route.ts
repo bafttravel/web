@@ -4,11 +4,12 @@ import { z } from 'zod';
 import { Timestamp } from 'firebase-admin/firestore';
 import { guardVendor } from '@/lib/vendor-guard';
 import { REFERRAL_LINKS_COLLECTION, RESERVATIONS_COLLECTION } from '@/lib/vendor-admin';
+import { loadVendorReservations } from '@/lib/vendor-reservations';
 
 export const runtime = 'nodejs';
 
 const PACKAGES = 'paquetes';
-type Ccy = 'ars' | 'brl' | 'usd';
+type Ccy = 'ars' | 'brl' | 'usd' | 'eur';
 
 const idSchema = z.object({ linkId: z.string().min(1) });
 const toggleSchema = z.object({ linkId: z.string().min(1), active: z.boolean().default(false) });
@@ -45,18 +46,15 @@ async function loadPackages(db: FirebaseFirestore.Firestore, vendor: Record<stri
     .sort((a, b) => a.title.localeCompare(b.title, 'es'));
 }
 
-async function loadLinks(db: FirebaseFirestore.Firestore, vendorId: string, packages: Map<string, { title: string; slug: string }>) {
-  const snap = await db.collection(REFERRAL_LINKS_COLLECTION).where('vendorId', '==', vendorId).get();
-  const links = await Promise.all(
-    snap.docs.map(async (d) => {
+function buildLinks(snap: FirebaseFirestore.QuerySnapshot, sales: Awaited<ReturnType<typeof loadVendorReservations>>,
+  vendorId: string, packages: Map<string, { title: string; slug: string }>) {
+  const links = snap.docs.map((d) => {
       const data = d.data() as any;
-      const sales = await db.collection(RESERVATIONS_COLLECTION).where('referredBy.code', '==', data.code).get();
-      const revenueByCurrency: Record<Ccy, number> = { ars: 0, brl: 0, usd: 0 };
-      const commissionByCurrency: Record<Ccy, number> = { ars: 0, brl: 0, usd: 0 };
+      const revenueByCurrency: Record<Ccy, number> = { ars: 0, brl: 0, usd: 0, eur: 0 };
+      const commissionByCurrency: Record<Ccy, number> = { ...revenueByCurrency };
       let salesCount = 0;
-      for (const s of sales.docs) {
-        const r = s.data() as any;
-        if (r.status === 'cancelled') continue;
+      for (const r of sales) {
+        if (r.status === 'cancelled' || r.referredBy.code !== data.code) continue;
         salesCount += 1;
         const ccy = String(r.currency ?? '').toLowerCase() as Ccy;
         if (ccy in revenueByCurrency) revenueByCurrency[ccy] += Number(r.amountTotal) || 0;
@@ -77,16 +75,18 @@ async function loadLinks(db: FirebaseFirestore.Firestore, vendorId: string, pack
         revenueByCurrency,
         commissionByCurrency,
       };
-    })
-  );
+    });
   return links.sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')));
 }
 
 async function snapshot(db: FirebaseFirestore.Firestore, vendorId: string, vendor: Record<string, any>) {
-  const packages = await loadPackages(db, vendor);
+  const [packages, linksRaw, sales] = await Promise.all([
+    loadPackages(db, vendor),
+    db.collection(REFERRAL_LINKS_COLLECTION).where('vendorId', '==', vendorId).get(),
+    loadVendorReservations(db, vendorId),
+  ]);
   const all = new Map<string, { title: string; slug: string }>(packages.map((p) => [p.id, p]));
   // Enlaces de excursiones ya no visibles/permitidas: se resuelven por id para mostrar nombre.
-  const linksRaw = await db.collection(REFERRAL_LINKS_COLLECTION).where('vendorId', '==', vendorId).get();
   for (const d of linksRaw.docs) {
     const id = String((d.data() as any).experienceId ?? '');
     if (id && !all.has(id)) {
@@ -97,7 +97,7 @@ async function snapshot(db: FirebaseFirestore.Firestore, vendorId: string, vendo
       }
     }
   }
-  const links = await loadLinks(db, vendorId, all);
+  const links = buildLinks(linksRaw, sales, vendorId, all);
   return { vendorId, packages, links };
 }
 

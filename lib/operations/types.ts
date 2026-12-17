@@ -93,10 +93,12 @@ export type PaymentRecord = {
   createdAt?: unknown;
 };
 export type LedgerEntry = {
+  vendorTerms?: import('./calculations').VendorPayoutSnapshot;
+  vendorName?: string;
   offsetSide?: 'payable' | 'receivable';
   pairedReservationId?: string;
   id: string;
-  kind: 'hotel_payment' | 'hotel_receipt' | 'provider_payment' | 'expense' | 'income' | 'offset' | 'reversal';
+  kind: 'hotel_payment' | 'hotel_receipt' | 'provider_payment' | 'vendor_payment' | 'expense' | 'income' | 'offset' | 'reversal';
   counterpartyId: string;
   reservationId: string;
   amount: number;

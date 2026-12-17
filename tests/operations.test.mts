@@ -12,7 +12,7 @@ import { buildHotelAccounts, hotelAccountMatchesFilter, hotelAccountTotals, hote
 import { createPaymentSearch } from '../lib/admin/payment-search.ts';
 import { paymentMoneyFormatter } from '../lib/admin/payments.ts';
 import { buildProviderPaymentRows, groupProviderPayments, providerPaymentRowVisible, providerPaymentTotals } from '../lib/operations/provider-payments.ts';
-import { hotelPaymentBatchSchema, providerPaymentBatchSchema, type FinancialCorrection } from '../lib/operations/payment-schemas.ts';
+import { hotelPaymentBatchSchema, providerPaymentBatchSchema, vendorPaymentBatchSchema, type FinancialCorrection } from '../lib/operations/payment-schemas.ts';
 import { recordSettlementBatch } from '../lib/operations/settlement-batch-server.ts';
 import { commissionRuleSchema, packageOperationsSchema, reservationOperationsSchema, reservationProviderRateSchema } from '../lib/operations/schemas.ts';
 import { providerRatesRevision } from '../lib/operations/reservation-provider.ts';
@@ -774,6 +774,9 @@ function settlementFixture() {
       update: (target: Ref, patch: Record<string, unknown>) => writes.push(() => {
         updated.push(target.path);
         const reservation = records.get(target.path) as BusinessReservation;
+        for (const [key, value] of Object.entries(patch)) {
+          if (key.startsWith('referredBy.')) Object.assign(reservation.referredBy!, { [key.slice(11)]: value });
+        }
         if ('operations.commissions' in patch) reservation.operations!.commissions = patch['operations.commissions'] as NonNullable<BusinessReservation['operations']>['commissions'];
       }),
     });
@@ -783,6 +786,110 @@ function settlementFixture() {
   const ledger = () => [...records].filter(([path]) => path.startsWith('operationsLedger/')).map(([, entry]) => entry as LedgerEntry);
   return { records, db, updated, ledger };
 }
+
+function bonusSale() {
+  const reservation = r();
+  reservation.amountTotal = reservation.baseSubtotalAmount = 44000000;
+  reservation.operations!.sellerHotelId = '';
+  reservation.operations!.commissions = null;
+  reservation.operations!.providers[0].rule = { type: 'percent', value: 20, currency: 'ARS' };
+  reservation.referredBy = { vendorId: 'v1', vendorName: 'Ana', commissionAmount: 4400000, commissionType: 'percent',
+    commissionValue: 10, commissionCurrency: 'ars', payoutStatus: 'accrued' };
+  reservation.vendorBonusPercent = 10;
+  return reservation;
+}
+
+test('plus del referido sobre la ganancia bruta antes de ambas comisiones, con y sin hotel', async () => {
+  const sale = bonusSale();
+  const d = { ...data(), reservations: [sale], payments: [p(sale.amountTotal)] };
+  const liquidation = () => buildBaftravelLiquidation(d, 'ARS').reservations[0];
+  const row = liquidation();
+  assert.equal(row.providerCost, 35200000);
+  assert.equal(row.vendor?.bonusBase, 8800000);
+  assert.equal(row.vendor?.bonusAmount, 880000);
+  assert.equal(row.vendor?.amount, 5280000);
+  assert.equal(row.commission, 3520000);
+  assert.equal(buildReport(d, filters()).summary.margin, row.commission);
+  assert.equal(buildFinanceReservationDetail({ reservation: sale, ledger: [], payments: d.payments }).referral?.payable, 5280000);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await baftravelLiquidationWorkbook([row], { period: '2026', currency: 'ARS' }));
+  const sheet = workbook.getWorksheet('3 Vendedores')!;
+  assert.equal(sheet.getCell('F2').value, 52800);
+  assert.equal(sheet.getCell('M2').value, 88000);
+  assert.equal(sheet.getCell('N2').value, 8800);
+  sale.operations!.sellerHotelId = 'h1';
+  sale.operations!.commissions = r().operations!.commissions;
+  assert.equal(liquidation().commission, -880000);
+  assert.equal(liquidation().vendor?.bonusAmount, 880000);
+  sale.referredBy!.payoutStatus = 'paid';
+  assert.equal(liquidation().vendor?.paid, 4400000);
+  assert.equal(liquidation().vendor?.bonusAmount, 0);
+  sale.referredBy!.payoutStatus = 'pending';
+  sale.vendorBonusPercent = 12.35;
+  assert.equal(liquidation().vendor?.status, 'waiting');
+  assert.equal(liquidation().vendor?.bonusAmount, 1086800);
+  sale.referredBy!.commissionCurrency = 'USD';
+  assert.equal(liquidation().commission, null);
+  assert.equal(liquidation().vendor?.payable, null);
+  delete sale.referredBy;
+  assert.equal(liquidation().vendor, null);
+  assert.equal(liquidation().commission, 4400000);
+});
+
+test('pago a vendedor: revalida el plus y los parciales, concilia centavos y congela solo al saldar', async () => {
+  const { db, records, ledger } = settlementFixture();
+  const sale = bonusSale();
+  const catalog = commercialCatalog();
+  catalog.excursion!.providers[0].rule = sale.operations!.providers[0].rule!;
+  records.set('packageOperations/p1', catalog.excursion!);
+  records.set('counterparties/s1', catalog.parties.get('s1')!);
+  records.set('reservas/r1', sale);
+  records.set('vendors/v1', { bonusPercent: 10 });
+  const item = { reservationId: 'r1', counterpartyId: 'v1', amount: 2000001, expectedBalance: 5280000,
+    parts: [{ method: 'transfer', amount: 2000000 }, { method: 'cash', amount: 1 }] };
+  const input = { requestId: crypto.randomUUID(), method: 'transfer', currency: 'ARS', items: [item],
+    occurredAt: '2026-11-03T15:00:00Z', note: 'Anticipo', receiptUrl: 'https://example.test/pago.pdf' };
+  const post = (body: unknown) => {
+    const parsed = vendorPaymentBatchSchema.parse(body);
+    return recordSettlementBatch(db, 'admin', { ...parsed, kind: 'vendor_payment', receiptUrl: parsed.receiptUrl! }, parsed);
+  };
+  assert.equal(vendorPaymentBatchSchema.safeParse({ ...input, items: [item, item] }).success, false);
+  await assert.rejects(post({ ...input, currency: 'USD' }), /moneda/);
+  await assert.rejects(post({ ...input, items: [{ ...item, counterpartyId: 'h1' }] }), /referido/);
+  sale.referredBy!.payoutStatus = 'pending';
+  await assert.rejects(post(input), /habilitada/);
+  sale.referredBy!.payoutStatus = 'accrued';
+  await post(input);
+  await post(input);
+  assert.equal(ledger().length, 2);
+  assert.equal(sale.referredBy!.paidAmount, 2000001);
+  const load = () => buildBaftravelLiquidation({ ...data(), reservations: [sale], ledger: ledger() }, 'ARS').reservations[0];
+  assert.equal(load().vendor?.status, 'partial');
+  assert.equal(load().vendor?.payable, 3279999);
+  records.set('vendors/v1', { bonusPercent: 5 });
+  const rest = { ...input, requestId: crypto.randomUUID(), items: [{ ...item, parts: undefined, expectedBalance: 3279999, amount: 3279999 }] };
+  await assert.rejects(post(rest), /saldo cambió/);
+  await post({ ...rest, items: [{ ...rest.items[0], expectedBalance: 2839999, amount: 2839999 }] });
+  assert.equal(sale.referredBy!.payoutStatus, 'paid');
+  assert.equal(load().vendor?.paid, 4840000);
+  assert.equal(load().vendor?.bonusPercent, 5);
+  assert.equal(load().vendor?.payable, 0);
+  assert.equal(load().commission, 3960000);
+  await assert.rejects(post({ ...input, requestId: crypto.randomUUID() }), /habilitada/);
+  const entries = ledger().map((entry, i) => ({ ...entry, id: `entry-${i}` }));
+  entries.push(e('reversal', 1, { reversalOf: 'entry-1', counterpartyId: 'v1' }));
+  sale.referredBy!.paidAmount = 4839999;
+  sale.referredBy!.payoutStatus = 'accrued';
+  delete sale.referredBy!.payoutSnapshot;
+  sale.vendorBonusPercent = 5;
+  const detail = buildFinanceReservationDetail({ reservation: sale, ledger: entries, payments: [] });
+  assert.equal(detail.referral?.payable, 1);
+  assert.equal(detail.settlement?.result, 3960000);
+  sale.vendorBonusPercent = 0;
+  const excess = buildFinanceReservationDetail({ reservation: sale, ledger: entries, payments: [] });
+  assert.equal(excess.referral?.paymentExcess, 439999);
+  assert.equal(excess.referral?.payable, null);
+});
 
 test('partial provider payments validate the live balance, preserve receipts and retry all methods atomically', async () => {
   const { records, db, updated, ledger } = settlementFixture();

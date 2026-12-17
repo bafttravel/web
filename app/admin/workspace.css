@@ -976,7 +976,16 @@ body[data-admin-ui='true'] [role='dialog'].settlement-batch .settlement-footer [
 .reservation-settlement [data-part='extras'] { --tone: #64748b; }
 .reservation-settlement [data-part='hotel'] { --tone: #0a8b93; }
 .reservation-settlement [data-part='vendor'] { --tone: #c47a1d; }
-.reservation-settlement [data-part='result'] { --tone: #6641b8; --tint: #f1edff; }
+.reservation-settlement [data-part='result'] { --tone: #08724d; --tint: #eaf8f2; }
+.reservation-settlement [data-part='gross'] { --tone: #2155bc; }
+.reservation-settlement [data-part='bonus'] { --tone: #8055ba; }
+.settlement-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.settlement-actions button { color: #184b9c; border-color: #c3d5f1; background: white; }
+.settlement-actions button:hover { background: #eaf2ff; }
+.liquidation-vendor-bonus { display: grid; font-size: var(--admin-text-caption); color: var(--admin-muted); }
+.liquidation-vendor-bonus span + span { color: #2155bc; }
+.vendor-payment-detail { display: grid; gap: 5px; font-variant-numeric: tabular-nums; }
+.vendor-payment-detail dd { font-weight: 600; }
 .reservation-settlement :is([data-part='loss'], [data-part='payable']) { --tone: #b2233d; --tint: #fff1f3; }
 .reservation-settlement [data-part='receivable'] { --tone: #08724d; --tint: #eaf8f2; }
 .settlement-totals, .settlement-balances { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
@@ -992,7 +1001,12 @@ body[data-admin-ui='true'] [role='dialog'].settlement-batch .settlement-footer [
 .settlement-bar span, .settlement-shares dt::before { background: var(--tone); }
 .settlement-bar span + span { box-shadow: inset 2px 0 white; }
 .settlement-shares { margin-top: 8px; }
-.settlement-shares > div { display: grid; grid-template-columns: minmax(0, 1fr) 18% 26%; gap: 6px; padding-block: 4px; align-items: center; }
+.settlement-shares > div { display: grid; grid-template-columns: minmax(0, 1fr) 14% 29%; gap: 6px; padding-block: 7px; align-items: center; }
+.settlement-shares dt small { display: block; font-size: var(--admin-text-caption); color: var(--admin-muted); margin-top: 2px; }
+.settlement-shares > [data-subtotal='true'] { font-weight: 650; color: var(--tone); }
+.settlement-shares > [data-part='gross'] { border-block: 1px solid var(--admin-border); margin-block: 3px; }
+.settlement-shares > [data-subtotal='true'] dd:last-child { color: inherit; }
+.settlement-shares > [data-negative='true'] dd:last-child { color: #b2233d; }
 .settlement-shares dt { display: flex; align-items: center; gap: 8px; }
 .settlement-shares dt::before { content: ''; width: 9px; height: 9px; flex: none; border-radius: 3px; }
 .settlement-shares dd { text-align: right; color: var(--admin-muted); }
@@ -1019,7 +1033,9 @@ body[data-admin-ui='true'] [role='dialog'].settlement-batch .settlement-footer [
   .settlement-totals > div { padding: 10px; }
   .settlement-balances { grid-auto-flow: row; }
   .settlement-split, .settlement-party { padding: 12px; }
-  .settlement-shares > div { grid-template-columns: minmax(0, 1fr) 20% 31%; font-size: 13px; }
+  .settlement-shares > div { grid-template-columns: minmax(0, 1fr) minmax(0, 44%); font-size: 13px; gap: 0 6px; }
+  .settlement-shares dt { grid-row: 1 / 3; }
+  .settlement-shares dd:first-of-type { grid-column: 2; grid-row: 2; font-size: 12px; }
   .settlement-shares dt { gap: 5px; }
   .settlement-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .finance-detail-reservation button { margin-left: 0; }
@@ -1173,6 +1189,8 @@ body[data-admin-ui='true'] [role='dialog'].settlement-batch .settlement-footer [
 .admin-content .liquidation-reservation-row p { line-height: 1.4; margin-top: 2px; }
 .admin-content .liquidation-reservation-row .admin-balance-review { font-size: 12px; white-space: normal; color: #955000; }
 .liquidation-reservation-row strong { color: var(--admin-ink); font-weight: 650; }
+.liquidation-reservation-row strong[data-result='loss'] { color: #b2233d; }
+.liquidation-reservation-row strong[data-result='gain'] { color: #08724d; }
 .liquidation-reservation-row > td[data-label='Venta neta'] strong { font-weight: 700; }
 .liquidation-reservation-row .liquidation-amount[data-tone='gain'] { color: #205bc0; }
 .liquidation-amount { display: flex; align-items: center; gap: 4px; font-weight: 650; }

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { guardAdmin } from '@/lib/vendor-admin';
+import { isConfirmedPayment, resolvePayoutStatus } from '@/lib/referrals';
 import { readCommercialCatalogs, readOperationsData } from '@/lib/operations/server';
 import { liveCommercialRates } from '@/lib/operations/commercial-rates';
 import { currencySchema } from '@/lib/operations/schemas';
@@ -241,13 +242,14 @@ export async function POST(request: Request) {
       const pairedPayments = pairedRef ? await tx.get(pairedRef.collection('payments')) : null;
       const pairedEntries = pairedRef ? await tx.get(guard.db.collection('operationsLedger').where('reservationId', '==', input.pairedReservationId)) : null;
       if (input.reservationId && !reservation?.exists) throw new Error('La reserva no existe');
-      if (input.counterpartyId && !party?.exists) throw new Error('No encontramos el hotel o proveedor seleccionado');
+      const vendorReversal = input.kind === 'reversal' && original?.data()?.kind === 'vendor_payment';
+      if (!vendorReversal && input.counterpartyId && !party?.exists) throw new Error('No encontramos el hotel o proveedor seleccionado');
       if (input.kind === 'hotel_receipt' && input.method !== 'cash' && input.method !== 'transfer') throw new Error('La entrega del hotel a BAFT admite efectivo o transferencia');
       if (input.kind === 'reversal') {
         if (!original?.exists || original.data()?.kind === 'reversal' || reversed?.size) throw new Error('Movimiento inexistente o ya revertido');
         const o = original.data()!;
         if (o.kind === 'offset') throw new Error('Las compensaciones requieren revisión contable; no se revierten como dinero');
-        if (!['hotel_payment', 'hotel_receipt', 'provider_payment'].includes(o.kind)) throw new Error('Solo se pueden anular pagos de las tareas disponibles');
+        if (!['hotel_payment', 'hotel_receipt', 'provider_payment', 'vendor_payment'].includes(o.kind)) throw new Error('Solo se pueden anular pagos de las tareas disponibles');
         if (o.amount !== input.amount || o.currency !== input.currency || o.counterpartyId !== input.counterpartyId || o.reservationId !== input.reservationId || o.method !== input.method) throw new Error('La reversión debe coincidir con el movimiento original');
       } else if (input.reversalOf) throw new Error('Referencia de reversión inválida');
       if (['hotel_payment', 'hotel_receipt', 'provider_payment', 'offset'].includes(input.kind)) {
@@ -291,7 +293,20 @@ export async function POST(request: Request) {
         tx.create(guard.db.collection('operationsLedger').doc(`${requestId}_receive`), { ...input, reservationId: input.pairedReservationId, pairedReservationId: input.reservationId, offsetSide: 'receivable', recordedBy: user.email ?? user.uid, createdAt: FieldValue.serverTimestamp() });
         tx.update(pairedRef, { financeVersion: FieldValue.increment(1) });
       }
-      if (reservationRef) tx.update(reservationRef, { financeVersion: FieldValue.increment(1) });
+      if (reservationRef && vendorReversal) {
+        const current = reservation?.data();
+        if (current?.referredBy?.vendorId !== input.counterpartyId) throw new Error('La reserva cambió de vendedor');
+        const remaining = effectiveLedger(entries!.docs.map(doc => ({ ...doc.data(), id: doc.id } as LedgerEntry)))
+          .filter(row => row.kind === 'vendor_payment' && row.id !== input.reversalOf &&
+            row.counterpartyId === input.counterpartyId && row.currency === input.currency)
+          .reduce((sum, row) => sum + row.amount, 0);
+        tx.update(reservationRef, {
+          financeVersion: FieldValue.increment(1), 'referredBy.paidAmount': remaining,
+          'referredBy.payoutStatus': resolvePayoutStatus({ status: current.status,
+            hasConfirmedPayment: payments!.docs.some(doc => isConfirmedPayment(doc.data())) }),
+          'referredBy.payoutAt': FieldValue.delete(), 'referredBy.payoutSnapshot': FieldValue.delete(),
+        });
+      } else if (reservationRef) tx.update(reservationRef, { financeVersion: FieldValue.increment(1) });
       appendAuditEvent(guard.db, tx, auditActor(request, guard.user), {
         module: 'payments', action: input.kind === 'reversal' ? 'reversal' : 'payment',
         recordId: requestId, label: reservation?.data()?.reservationCode || input.reservationId || requestId, after: input,

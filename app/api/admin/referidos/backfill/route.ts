@@ -63,6 +63,7 @@ export async function POST(request: Request) {
 
       const pkg = await getPaqueteById(String(reserva.packageId ?? reserva.experienceId ?? '')).catch(() => null);
       const referredBy = await buildReferredByFromCode({
+        currency: reserva.currency,
         code,
         pkg,
         amountTotal: Number(reserva.amountTotal) || 0,

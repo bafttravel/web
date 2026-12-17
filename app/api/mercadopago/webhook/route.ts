@@ -13,7 +13,7 @@ import {
   buildAdminNuevaReservaText,
 } from '@/lib/emails/reserva-confirmada';
 import { db } from '@/lib/firebase';
-import { resolveReferralFromCode, computeCommission, nextPayoutStatusForReservationStatus } from '@/lib/referrals';
+import { resolveReferralFromCode, computeCommission, resolvePayoutStatus } from '@/lib/referrals';
 import { getSeatDepartureId, seatIdsFromLabels } from '@/lib/seats/server';
 import type { SeatLayoutTemplate } from '@/types';
 import {
@@ -716,12 +716,13 @@ export async function POST(request: Request) {
                         }
                       : undefined;
                   const comm = computeCommission({
+                    currency: currency || paymentInfo.currency_id,
                     amountTotal: amountTotalItem || (paymentInfo.transaction_amount ? Math.round(paymentInfo.transaction_amount * 100) : 0),
                     people,
                     vendor: resolved.vendor,
                     commissionOverride,
                   });
-                  const payoutStatus = nextPayoutStatusForReservationStatus(reservationStatus === 'completed' ? 'completed' : 'pending');
+                  const payoutStatus = resolvePayoutStatus({ status: reservationStatus, hasConfirmedPayment: paymentStatus === 'approved' });
                   referredBy = {
                     vendorId: resolved.vendor.id,
                     vendorName: resolved.vendor.name,
@@ -1386,13 +1387,14 @@ export async function POST(request: Request) {
                       currency: pkg.bookingConfig.referralCommission.currency,
                     }
                   : undefined;
-              const comm = computeCommission({ 
+              const comm = computeCommission({
+                currency: currency || paymentInfo.currency_id,
                 amountTotal: amountTotal || (paymentInfo.transaction_amount ? Math.round(paymentInfo.transaction_amount * 100) : 0), 
                 people, 
                 vendor: resolved.vendor, 
                 commissionOverride 
               });
-              const payoutStatus = nextPayoutStatusForReservationStatus(reservationStatus === 'completed' ? 'completed' : 'pending');
+              const payoutStatus = resolvePayoutStatus({ status: reservationStatus, hasConfirmedPayment: paymentStatus === 'approved' });
               referredBy = {
                 vendorId: resolved.vendor.id,
                 vendorName: resolved.vendor.name,

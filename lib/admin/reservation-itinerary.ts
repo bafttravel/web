@@ -111,7 +111,7 @@ export async function changeReservationItinerary(
     }
     const ledger = affectsFinance ? await tx.get(db.collection('operationsLedger').where('reservationId', '==', current.id)) : null;
     const payoutStatus = current.referredBy?.payoutStatus;
-    if (affectsFinance && (payoutStatus === 'paid' || ledger?.docs.some((entry) => ['hotel_payment', 'hotel_receipt', 'provider_payment', 'offset'].includes(entry.data().kind) && !ledger.docs.some((reversal) => reversal.data().reversalOf === entry.id)))) {
+    if (affectsFinance && (payoutStatus === 'paid' || ledger?.docs.some((entry) => ['hotel_payment', 'hotel_receipt', 'provider_payment', 'vendor_payment', 'offset'].includes(entry.data().kind) && !ledger.docs.some((reversal) => reversal.data().reversalOf === entry.id)))) {
       throw new Error('La reserva ya tiene una liquidación que puede verse afectada.');
     }
     if (affectsFinance && finance.paidViaReservaFallback) {

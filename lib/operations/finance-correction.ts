@@ -3,7 +3,7 @@ import { normalizeFinanceMovementType } from '../sales/finance.ts';
 import { commissionRuleForMethod, correctedPaymentCollector, recordedPaymentCollector, reservationFinancials, signedPayment } from './calculations.ts';
 import { currencyCode } from './currency.ts';
 import { canCorrectLedgerMovement, canCorrectPassengerMovement, type FinanceDetailPayment, type FinanceDetailReservation } from './finance-detail.ts';
-import { effectiveLedger, hotelMovementLimit, providerPaymentsTotal } from './finance.ts';
+import { effectiveLedger, hotelMovementLimit, liquidationVendor, providerPaymentsTotal } from './finance.ts';
 import { moneyMethodLabels } from './payment-allocation.ts';
 import type { FinancialCorrection } from './payment-schemas.ts';
 import type { LedgerEntry } from './types';
@@ -137,6 +137,14 @@ export function planFinancialCorrection(records: FinancialRecords, input: Financ
     const after = hotelOverages(afterFinance);
     if (after.paid > Math.max(0, before.paid) || after.received > Math.max(0, before.received)) {
       throw new Error('El cambio dejaría pagos o entregas por encima del saldo. Revisá primero los movimientos del hotel.');
+    }
+  }
+  if (edit.kind === 'passenger' && reservation.referredBy) {
+    const active = effectiveLedger(ledger);
+    const before = liquidationVendor(reservation, beforeFinance, active);
+    const after = liquidationVendor(reservation, afterFinance, active);
+    if ((after?.paymentExcess ?? 0) > (before?.paymentExcess ?? 0)) {
+      throw new Error('La corrección dejaría un pago excedente al vendedor. Revisá primero los pagos de su comisión.');
     }
   }
   const providerId = originalMovement?.kind === 'provider_payment' ? originalMovement.counterpartyId : undefined;

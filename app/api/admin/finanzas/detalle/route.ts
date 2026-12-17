@@ -149,7 +149,7 @@ export async function GET(request: Request) {
       const archivedPaired = pairedDocs.filter((doc) => !doc.exists).map((doc) => archives.doc(doc.id));
       const pairedArchives = archivedPaired.length ? await tx.getAll(...archivedPaired) : [];
       const relatedCodes = new Map([...pairedDocs, ...pairedArchives].map((doc) => [doc.id, String(doc.data()?.reservationCode || doc.id)]));
-      const partyNames = new Map(partyDocs.map((doc) => [doc.id, String(doc.data()?.name ?? '')]));
+      const partyNames = new Map(partyDocs.filter(doc => doc.exists).map((doc) => [doc.id, String(doc.data()?.name ?? '')]));
       const payments = (paymentDocs?.docs ?? []).map((doc) => ({ ...doc.data(), id: doc.id, reservationId })) as FinanceDetailPayment[];
       const catalog = reservation && live?.exists ? (await readCommercialCatalogs(db, tx, [reservation], partyIds))(reservation) : null;
       const priced = reservation && catalog ? liveCommercialRates(reservation, ledger, catalog) : reservation;

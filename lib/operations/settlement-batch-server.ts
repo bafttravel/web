@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
-import { reservationFinancials, type BusinessReservation } from './calculations.ts';
-import { effectiveLedger, hotelMovementLimit, providerPaymentLimit } from './finance.ts';
+import { reservationFinancials, type BusinessReservation, type VendorPayoutSnapshot } from './calculations.ts';
+import { effectiveLedger, hotelMovementLimit, liquidationVendor, providerPaymentLimit } from './finance.ts';
+import { currencyCode } from './currency.ts';
 import type { HotelMoneyMovement } from './hotel-accounts';
 import type { LedgerEntry, PaymentRecord } from './types';
 import { appendAuditEvent } from '../admin/audit-server.ts';
@@ -11,7 +12,7 @@ import { readCommercialCatalogs } from './server.ts';
 import { liveCommercialRates } from './commercial-rates.ts';
 
 type Batch = {
-  requestId: string; kind: 'provider_payment' | HotelMoneyMovement; currency: string;
+  requestId: string; kind: 'provider_payment' | 'vendor_payment' | HotelMoneyMovement; currency: string;
   method: string; note: string; occurredAt: string; receiptUrl: string;
   items: Array<{ counterpartyId: string; reservationId: string; amount: number; expectedBalance?: number; parts?: PaymentPart[] }>;
 };
@@ -21,10 +22,11 @@ export class SettlementConflict extends Error {}
 export async function recordSettlementBatch(db: Firestore, recordedBy: string, batch: Batch, fingerprint: object, actor?: AuditActor) {
   const { requestId, kind, items, currency, method, note, occurredAt, receiptUrl } = batch;
   const digest = createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex');
-  const partyKind = kind === 'provider_payment' ? 'provider' : 'hotel';
+  const partyKind = kind === 'vendor_payment' ? 'vendor' : kind === 'provider_payment' ? 'provider' : 'hotel';
   const ledgerRef = db.collection('operationsLedger');
   const entryRef = (index: number, part = 0) => ledgerRef.doc(`${requestId}_${partyKind}_${index}${part ? `_${part}` : ''}`);
-  const parties = [...new Set(items.map((item) => item.counterpartyId))].map((id) => db.collection('counterparties').doc(id));
+  const parties = partyKind === 'vendor' ? [] :
+    [...new Set(items.map((item) => item.counterpartyId))].map((id) => db.collection('counterparties').doc(id));
   const reservations = [...new Set(items.map((item) => item.reservationId))].map((id) => db.collection('reservas').doc(id));
 
   await db.runTransaction(async (tx) => {
@@ -58,11 +60,35 @@ export async function recordSettlementBatch(db: Firestore, recordedBy: string, b
       }));
     }
 
+    const vendorUpdates = new Map<string, Record<string, unknown>>();
+    const vendorTerms = new Map<string, VendorPayoutSnapshot>();
     for (const item of items) {
       const { reservation, finance, ledger } = byReservation.get(item.reservationId)!;
       const party = availableParties.get(item.counterpartyId);
-      const context = `${reservation.reservationCode || 'Reserva sin código'} · ${party?.name || 'Contraparte no disponible'}`;
+      const name = kind === 'vendor_payment' ? reservation.referredBy?.vendorName : party?.name;
+      const context = `${reservation.reservationCode || 'Reserva sin código'} · ${name || 'Contraparte no disponible'}`;
       try {
+        if (kind === 'vendor_payment') {
+          const vendor = liquidationVendor(reservation, finance, ledger);
+          if (!vendor || vendor.id !== item.counterpartyId || !catalogFor(reservation).vendorBonuses.has(vendor.id)) {
+            throw new Error('El vendedor referido ya no está disponible');
+          }
+          if (currencyCode(reservation.currency) !== currency || vendor.currency !== currency) throw new Error('Revisá la moneda de la comisión');
+          if (reservation.referredBy?.payoutStatus !== 'accrued' || vendor.payable === null || vendor.bonusAmount === null ||
+            vendor.baseCommission === null || !finance.moneyComplete) throw new Error('La comisión no está habilitada para pagar');
+          if (vendor.payable !== item.expectedBalance || item.amount > vendor.payable) throw new Error('El saldo cambió');
+          const terms: VendorPayoutSnapshot = { baseCommission: vendor.baseCommission, grossProfit: vendor.bonusBase,
+            ...(vendor.rate && { commissionType: vendor.rate.type === 'percent' ? 'percent' : 'fixed', commissionValue: vendor.rate.value }),
+            bonusPercent: vendor.bonusPercent, bonusAmount: vendor.bonusAmount };
+          vendorTerms.set(reservation.id, terms);
+          vendorUpdates.set(reservation.id, {
+            'referredBy.paidAmount': (vendor.paid ?? 0) + item.amount,
+            ...(item.amount === vendor.payable && {
+              'referredBy.payoutStatus': 'paid', 'referredBy.payoutAt': new Date(occurredAt), 'referredBy.payoutSnapshot': terms,
+            }),
+          });
+          continue;
+        }
         if (party?.kind !== partyKind) throw new Error(partyKind === 'hotel' ? 'El hotel ya no está disponible' : 'El proveedor ya no está disponible');
         const balance = kind === 'provider_payment'
           ? providerPaymentLimit(reservation, finance, ledger, item.counterpartyId, currency)
@@ -76,9 +102,11 @@ export async function recordSettlementBatch(db: Firestore, recordedBy: string, b
     }
 
     for (const [index, { reservationId, counterpartyId, amount, parts }] of items.entries()) {
+      const terms = vendorTerms.get(reservationId);
       for (const [i, payment] of (parts ?? [{ amount, method }]).entries()) {
         tx.create(entryRef(index, i), {
           reservationId, counterpartyId, amount: payment.amount, kind, currency, method: payment.method, note, occurredAt, receiptUrl,
+          ...(terms && { vendorTerms: terms, vendorName: byReservation.get(reservationId)!.reservation.referredBy?.vendorName || '' }),
           reversalOf: '', pairedReservationId: '', batchId: requestId, ...(index === 0 && i === 0 ? { batchDigest: digest } : {}),
           recordedBy, createdAt: FieldValue.serverTimestamp(),
         });
@@ -86,12 +114,12 @@ export async function recordSettlementBatch(db: Firestore, recordedBy: string, b
       if (actor) appendAuditEvent(db, tx, actor, {
         module: 'payments', action: 'payment', recordId: entryRef(index).id,
         label: byReservation.get(reservationId)?.reservation.reservationCode || reservationId,
-        after: { reservationId, counterpartyId, amount, kind, currency, method: parts ? 'Combinado' : method, parts, occurredAt, batchId: requestId },
+        after: { reservationId, counterpartyId, amount, kind, currency, method: parts ? 'Combinado' : method, parts, occurredAt, batchId: requestId, ...(terms && { vendorTerms: terms }) },
       });
     }
     // Both individual and batch payments update the parent, so concurrent writes revalidate balances.
     for (const ref of reservations) {
-      tx.update(ref, { financeVersion: FieldValue.increment(1) });
+      tx.update(ref, { financeVersion: FieldValue.increment(1), ...vendorUpdates.get(ref.id) });
     }
   });
 }

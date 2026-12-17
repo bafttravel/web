@@ -11,6 +11,7 @@ import { moneyMethodLabels, paymentPartsTotal } from '@/lib/operations/payment-a
 import { providerRuleLabel } from '@/lib/operations/reservation-provider';
 import { paymentColumns, type PaymentTable } from '@/lib/operations/payment-table';
 import { PaymentHeaders, type PaymentSort } from './PaymentSort';
+import SettlementActions, { type StartMovement } from './SettlementActions';
 
 const amountLabel = (value: number | null, money: (amount: number) => string) => value === null ? 'Por revisar' : money(value);
 type PaymentStatus = keyof typeof liquidationPaymentLabels;
@@ -108,8 +109,9 @@ function PartyAmounts({ item, money }: { item: Provider | Seller; money: Money }
   </>;
 }
 
-function ReservationSettlement({ row, money }: { row: LiquidationReservation; money: (amount: number) => string }) {
+function ReservationSettlement({ row, money, start }: { row: PaymentTable['liquidations'][number]; money: Money; start: StartMovement }) {
   const { providers, hotel, vendor } = row;
+  const actions = { reservationId: row.reservationId, currency: row.book.code, start };
   const vendorMoney = vendor?.currency ? paymentMoneyFormatter(vendor.currency, true) : money;
 
   return <div className="liquidation-breakdown">
@@ -122,6 +124,7 @@ function ReservationSettlement({ row, money }: { row: LiquidationReservation; mo
           <PartyAmounts item={provider} money={money} />
           {!!provider.paymentExcess && <Amount tone="review" label="Pago excedente" value={money(provider.paymentExcess)} />}
         </div>
+        <SettlementActions {...actions} participant="provider" partyId={provider.id} status={provider.status} payable={provider.payable} />
       </article>) : <p>Sin proveedor</p>}
     </section>
     {hotel && <section aria-label="Hotel de la reserva">
@@ -136,20 +139,28 @@ function ReservationSettlement({ row, money }: { row: LiquidationReservation; mo
           {!!hotel.paymentExcess && <Amount tone="review" label="Pago excedente" value={money(hotel.paymentExcess)} />}
           {!!hotel.receiptExcess && <Amount tone="review" label="Cobro excedente" value={money(hotel.receiptExcess)} />}
         </div>
+        <SettlementActions {...actions} participant="hotel" partyId={row.hotelId} status={hotel.status} payable={hotel.payable} receivable={hotel.receivable} />
       </article>
     </section>}
     {vendor && <section aria-label="Vendedor de la reserva">
       <h3><UserCircle size={18} aria-hidden="true" /> Vendedor</h3>
       <article>
         <div className="liquidation-detail-party"><h4>{vendor.name}</h4><Status status={vendor.status} party="vendor" /></div>
-        <p>{vendor.rate ? `Comisión · ${providerRuleLabel({ ...vendor.rate, currency: vendor.currency })}` : 'Sin tarifa'}</p>
+        <p>Comisión{vendor.rate && ` · ${providerRuleLabel({ ...vendor.rate, currency: vendor.currency })}`} · {amountLabel(vendor.baseCommission, vendorMoney)}</p>
+        {!!vendor.bonusPercent && <>
+          <p>Plus BAFT · {vendor.bonusPercent.toLocaleString('es-AR')}% de {amountLabel(vendor.bonusBase, money)} · {amountLabel(vendor.bonusAmount, vendorMoney)}</p>
+          <strong>Total vendedor: {amountLabel(vendor.amount, vendorMoney)}</strong>
+        </>}
+        {!!vendor.paymentExcess && <Amount tone="review" label="Pago excedente" value={vendorMoney(vendor.paymentExcess)} />}
         <div className="liquidation-balances"><PartyAmounts item={vendor} money={vendorMoney} /></div>
+        <SettlementActions {...actions} participant="vendor" partyId={vendor.id} status={vendor.status} payable={vendor.payable} />
       </article>
     </section>}
   </div>;
 }
 
-export default function BaftravelLiquidationsTable({ rows, sort, emptyMessage, viewDetail }: {
+export default function BaftravelLiquidationsTable({ rows, sort, emptyMessage, viewDetail, start }: {
+  start: StartMovement;
   rows: PaymentTable['liquidations'];
   sort: PaymentSort;
   emptyMessage: string;
@@ -193,10 +204,16 @@ export default function BaftravelLiquidationsTable({ rows, sort, emptyMessage, v
               </> : 'Sin hotel'}</td>
               <td role="cell" data-label="Vendedor">{vendor ? <>
                 <strong>{vendor.name}</strong>
-                <div><PartyAmounts item={vendor} money={vendor.currency ? paymentMoneyFormatter(vendor.currency, true) : money} /></div>
+                {!!vendor.bonusPercent && <div className="liquidation-vendor-bonus">
+                  <span>Comisión: {amountLabel(vendor.baseCommission, money)}</span>
+                  <span>Plus BAFT: {amountLabel(vendor.bonusAmount, money)}</span>
+                  <strong>Total: {amountLabel(vendor.amount, money)}</strong>
+                </div>}
+                {(!vendor.bonusPercent || vendor.status === 'partial') && <div><PartyAmounts item={vendor} money={vendor.currency ? paymentMoneyFormatter(vendor.currency, true) : money} /></div>}
                 <Status status={vendor.status} party="vendor" />
               </> : 'Sin vendedor'}</td>
-              <td role="cell" data-label="Resultado BAFT" className="admin-liquidation-amount">{row.commission === null ? <Status status="review" /> : <strong>{money(row.commission)}</strong>}
+              <td role="cell" data-label="Resultado BAFT" className="admin-liquidation-amount">{row.commission === null ? <Status status="review" /> : <strong data-result={row.commission < 0 ? 'loss' : 'gain'}>{money(row.commission)}</strong>}
+                {row.commission !== null && !!row.total && <p className="admin-cell-secondary">{(100 * row.commission / row.total).toLocaleString('es-AR', { maximumFractionDigits: 2 })}% neto</p>}
                 {row.commissionReviewReason && <p className="admin-balance-review">{row.commissionReviewReason}</p>}
               </td>
               <td role="cell" data-label="Acciones"><div className="liquidation-row-actions">
@@ -209,7 +226,7 @@ export default function BaftravelLiquidationsTable({ rows, sort, emptyMessage, v
               </div></td>
             </tr>
             {isOpen && <tr role="row" id={detailId} className="liquidation-expanded-row">
-              <td role="cell" colSpan={paymentColumns.liquidaciones.length + 1}><ReservationSettlement row={row} money={money} /></td>
+              <td role="cell" colSpan={paymentColumns.liquidaciones.length + 1}><ReservationSettlement row={row} money={money} start={start} /></td>
             </tr>}
           </Fragment>;
         })}

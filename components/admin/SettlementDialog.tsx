@@ -23,10 +23,13 @@ import SettlementAmount, { invalidSettlementAmount, settlementValue } from './Se
 import SettlementReservationList from './SettlementReservationList';
 import SettlementSummary from './SettlementSummary';
 
-type Row = FinanceData['obligations'][number];
+type Row = Omit<FinanceData['obligations'][number], 'type'>;
 export type SettlementTarget = {
-  data: FinanceData; rows: Row[]; initialIds: string[]; batch: boolean; excursion: string;
+  data: Pick<FinanceData, 'currency' | 'counterparties' | 'reservations' | 'baftravelLiquidation'>;
+  rows: Row[]; initialIds: string[]; batch: boolean; excursion: string;
 } & ({ kind: 'provider_payment'; clearSelection: () => void } | {
+  kind: 'vendor_payment'; baseCommission: number; bonusAmount: number; bonusPercent: number; paid: number;
+} | {
   kind: HotelAccountMovement; hotel: HotelAccount;
 });
 
@@ -60,24 +63,26 @@ export default function SettlementDialog({ target, preview, onClose, onCloseFocu
   const { kind, data, initialIds, excursion } = target;
   const { currency } = data;
   const provider = kind === 'provider_payment';
+  const vendor = kind === 'vendor_payment';
   const receipt = kind === 'hotel_receipt';
   const offset = kind === 'offset';
-  const hotel = provider ? undefined : target.hotel;
+  const hotel = provider || vendor ? undefined : target.hotel;
   const [batch, setBatch] = useState(target.batch);
   const [changing, setChanging] = useState(false);
   const groupsRef = useRef<HTMLUListElement>(null);
-  const maximum = provider ? MAX_PROVIDER_BATCH_SIZE : MAX_HOTEL_BATCH_SIZE;
+  const maximum = vendor ? 200 : provider ? MAX_PROVIDER_BATCH_SIZE : MAX_HOTEL_BATCH_SIZE;
   // The source list decides which reservations start checked, not which ones can be added.
   const initial = useMemo(() => new Set(initialIds), [initialIds]);
   const initialParties = useMemo(() => new Set(hotel ? [hotel.id] :
     target.rows.filter(row => initial.has(row.id)).map(row => row.counterpartyId)), [hotel, target.rows, initial]);
-  const multipleProviders = provider && initialParties.size > 1;
+  const multipleProviders = (vendor || provider) && initialParties.size > 1;
   const [partyId, setPartyId] = useState(() => [...initialParties][0]);
   const parties = useMemo(() => {
+    if (vendor) return [];
     const available = new Set(target.rows.filter(row => !excursion || row.excursion === excursion).map(row => row.counterpartyId));
     return data.counterparties.filter(item => item.kind === (provider ? 'provider' : 'hotel') && available.has(item.id))
       .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es'));
-  }, [target.rows, data, excursion, provider]);
+  }, [target.rows, data, excursion, provider, vendor]);
   const party = parties.find(item => item.id === partyId);
   const rows = useMemo(() => target.rows
     .filter(row => multipleProviders ? initialParties.has(row.counterpartyId) : row.counterpartyId === partyId)
@@ -129,9 +134,9 @@ export default function SettlementDialog({ target, preview, onClose, onCloseFocu
   chosen.forEach(({ counterpartyId, name }, index) => {
     groups.set(counterpartyId, { name, amount: (groups.get(counterpartyId)?.amount ?? 0) + selection[index].amount });
   });
-  const name = multipleProviders ? `${groups.size} ${groups.size === 1 ? 'proveedor seleccionado' : 'proveedores seleccionados'}`
+  const name = multipleProviders ? vendor ? `${groups.size} ${groups.size === 1 ? 'vendedor' : 'vendedores'}` : `${groups.size} ${groups.size === 1 ? 'proveedor seleccionado' : 'proveedores seleccionados'}`
     : party?.name || rows[0]?.name || hotel?.name || 'Seleccioná las reservas';
-  const title = multipleProviders ? 'Pago a proveedores' : batch && receipt ? 'Cobro a hotel' : paymentEntryLabels[kind];
+  const title = multipleProviders ? vendor ? 'Pago a vendedores' : 'Pago a proveedores' : batch && receipt ? 'Cobro a hotel' : paymentEntryLabels[kind];
   const action = offset ? 'Confirmar compensación' : chosen.length > 1
     ? `Registrar ${chosen.length} ${receipt ? 'cobros' : 'pagos'}` : receipt ? 'Registrar cobro' : 'Registrar pago';
   const dateField = <label className="hotel-settlement-field">{batch ? receipt ? 'Fecha de cobro' : 'Fecha de pago' : 'Fecha'}
@@ -184,10 +189,10 @@ export default function SettlementDialog({ target, preview, onClose, onCloseFocu
       const common = { requestId, currency, note, receiptUrl: attachment?.url ?? '', occurredAt: resolved.date.toISOString() };
       const allocations = parts.length > 1 ? distributeSettlement(selection.map(row => row.amount), parts) : undefined;
       const items = selection.map((item, index) => ({ ...item, parts: allocations?.[index] }));
-      const path = offset ? '/api/admin/finanzas' : `/api/admin/finanzas/pagos-${provider ? 'proveedores' : 'hoteles'}`;
+      const path = vendor ? '/api/admin/referidos/payout' : offset ? '/api/admin/finanzas' : `/api/admin/finanzas/pagos-${provider ? 'proveedores' : 'hoteles'}`;
       const body = offset ? { ...common, kind, ...selection[0], method: 'credit_balance',
         pairedReservationId: pairedId === single?.id ? '' : paired?.reservationId }
-        : { ...common, method: parts[0].method, items, ...(!provider && { kind, counterpartyId: partyId }) };
+        : { ...common, method: parts[0].method, items, ...(hotel && { kind, counterpartyId: partyId }) };
       await operationsFetch(path, { method: 'POST', body: JSON.stringify(body) });
       toast.success(selection.length === 1 ? 'Movimiento registrado' : `${selection.length} movimientos registrados`);
       if (provider) target.clearSelection();
@@ -275,11 +280,16 @@ export default function SettlementDialog({ target, preview, onClose, onCloseFocu
               <SettlementReservationList key={partyId} rows={rows} kind={kind} excursion={excursion} selected={selected}
                 reservations={data.baftravelLiquidation.reservations}
                 setSelected={setSelected} money={money} currency={currency} maximum={maximum} multipleProviders={multipleProviders} />
-              <SettlementSummary key={`summary:${partyId}`} receipt={receipt} count={selection.length} currency={currency}
+              <SettlementSummary key={`summary:${partyId}`} vendor={vendor} receipt={receipt} count={selection.length} currency={currency}
                 total={invalid ? null : total} balance={balance} money={money} groups={multipleProviders ? groups : undefined} groupsRef={groupsRef}>
                 {controls}
               </SettlementSummary>
             </div> : <>
+              {vendor && <dl className="vendor-payment-detail">
+                <div className="settlement-between"><dt>Comisión habitual</dt><dd>{money(target.baseCommission)}</dd></div>
+                {!!target.bonusPercent && <div className="settlement-between"><dt>Plus BAFT · {target.bonusPercent.toLocaleString('es-AR')}%</dt><dd>{money(target.bonusAmount)}</dd></div>}
+                {!!target.paid && <div className="settlement-between"><dt>Ya pagado</dt><dd>{money(target.paid)}</dd></div>}
+              </dl>}
               {provider && single && single.providerCost != null && <p className="settlement-caption">
                 Costo: {money(single.providerCost)} · Pagado: {money(single.providerPaid ?? 0)}
               </p>}

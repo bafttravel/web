@@ -101,7 +101,7 @@ export function buildFinanceReservationDetail({
   const cancelled = reservation?.status === 'cancelled';
   const cancelledWithoutService = cancelled && !finance?.serviceExecuted;
   const providers = (liquidation?.providers ?? []).map(provider => ({
-    id: provider.id, name: provider.name, rule: provider.rule,
+    id: provider.id, name: provider.name, rule: provider.rule, status: provider.status,
     cost: cancelledWithoutService ? 0 : provider.amount,
     commission: cancelledWithoutService ? 0 : provider.commission,
     rateOrigin: rateOrigins?.providers.get(provider.id),
@@ -132,7 +132,7 @@ export function buildFinanceReservationDetail({
     archived,
     settlement: liquidation && finance && !cancelled ? {
       total: liquidation.total, result: liquidation.commission, review: liquidation.commissionReviewReason,
-      base: finance.base, extras: liquidation.extras, providerCost: liquidation.providerCost,
+      base: finance.base, extras: liquidation.extras, providerCost: liquidation.providerCost, grossProfit: finance.grossProfit,
       payable: amountsDue.length && !knownDue.length ? null : knownDue.reduce((sum, value) => sum + value, 0),
       partial: knownDue.length !== amountsDue.length,
       estimate: reservation?.status === 'pending',
@@ -149,12 +149,15 @@ export function buildFinanceReservationDetail({
     providers,
     providerCostIssue: providers.length && finance?.providerCostIssue ? providerCostIssueLabels[finance.providerCostIssue] : null,
     referral: reservation?.referredBy ? {
+      id: reservation.referredBy.vendorId, paymentStatus: vendor?.status, paymentExcess: vendor?.paymentExcess,
+      baseCommission: vendor?.baseCommission ?? null, bonusPercent: vendor?.bonusPercent ?? 0,
+      bonusAmount: vendor?.bonusAmount ?? null, bonusBase: vendor?.bonusBase ?? null,
       name: reservation.referredBy.vendorName || 'Vendedor sin nombre',
-      amount: finance?.vendorComplete === false ? null : finance?.vendorCommission ?? reservation.referredBy.commissionAmount,
-      rate: vendor?.rate, paid: validVendor ? vendor?.paid ?? null : null,
+      amount: finance?.vendorComplete === false ? null : vendor ? vendor.amount : reservation.referredBy.commissionAmount,
+      rate: vendor?.rate, paid: finance?.vendorComplete ? vendor?.paid ?? null : null,
       payable: validVendor ? vendor?.payable ?? null : null,
       waiting: vendor?.status === 'waiting',
-      currency: currencyCode(reservation.referredBy.commissionCurrency), status: referralStatus(reservation.referredBy.payoutStatus).label,
+      currency: currencyCode(reservation.referredBy.commissionCurrency), status: vendor?.status === 'partial' ? 'Pago parcial' : referralStatus(reservation.referredBy.payoutStatus).label,
       paidAt: reservation.referredBy.payoutAt,
     } : null,
     attachments: (Array.isArray(reservation?.attachments) ? reservation.attachments : []).filter((file) => file?.id)
@@ -163,6 +166,7 @@ export function buildFinanceReservationDetail({
         return { id, name: name || 'Archivo adjunto', href, label };
       }),
     hotel: seller && finance && hotel ? {
+      id: ops!.sellerHotelId, status: hotel.status,
       name: seller, commissionMethod: ops?.commissionMethod || null,
       rateOrigin: rateOrigins?.hotel,
       commissionEditable: !!currency && reservation?.status !== 'cancelled',
@@ -198,9 +202,10 @@ export function buildFinanceReservationDetail({
     movements: movements.map((entry) => {
       const reversal = reversals.get(entry.id);
       const related = entry.pairedReservationId;
-      const counterparty = entry.counterpartyId === ops?.sellerHotelId ? seller : knownProviderNames.get(entry.counterpartyId);
+      const counterparty = entry.kind === 'vendor_payment' ? entry.vendorName || reservation?.referredBy?.vendorName
+        : entry.counterpartyId === ops?.sellerHotelId ? seller : knownProviderNames.get(entry.counterpartyId);
       return {
-        id: entry.id, kind: entry.kind,
+        id: entry.id, kind: entry.kind, vendorTerms: entry.vendorTerms,
         title: entry.kind === 'expense' ? 'Gasto asociado' : entry.kind === 'income' ? 'Ingreso asociado' : paymentEntryLabels[entry.kind] || 'Movimiento',
         counterparty: counterparty || partyNames.get(entry.counterpartyId) || null,
         amount: entry.amount, currency: currencyCode(entry.currency), method: entry.method,

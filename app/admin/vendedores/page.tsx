@@ -48,7 +48,10 @@ export default function VendedoresPage() {
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Vendor | null>(null);
-  const [form, setForm] = useState<{ name: string; email: string; dni: string; active: 'true' | 'false'; type: 'percent' | 'fixed'; value: number; currency: 'ars' | 'brl' | 'usd' }>({
+  const [bonus, setBonus] = useState<string | null>(null);
+  const bonusPercent = Number(bonus?.replace(',', '.') ?? 0);
+  const invalidBonus = bonus !== null && (!/^\d{1,3}([.,]\d{1,2})?$/.test(bonus) || bonusPercent <= 0 || bonusPercent > 100);
+  const [form, setForm] = useState<{ name: string; email: string; dni: string; active: 'true' | 'false'; type: 'percent' | 'fixed'; value: number; currency: Vendor['defaultCommission']['currency'] }>({
     name: '',
     email: '',
     dni: '',
@@ -92,12 +95,14 @@ export default function VendedoresPage() {
 
   const openCreate = () => {
     setEditing(null);
+    setBonus(null);
     setForm({ name: '', email: '', dni: '', active: 'true', type: 'percent', value: 10, currency: 'ars' });
     setFormOpen(true);
   };
 
   const openEdit = (v: Vendor) => {
     setEditing(v);
+    setBonus(v.bonusPercent ? String(v.bonusPercent).replace('.', ',') : null);
     setForm({
       name: v.name,
       email: v.email,
@@ -130,11 +135,13 @@ export default function VendedoresPage() {
   };
 
   const save = async () => {
+    if (invalidBonus) return;
     const payload = {
       name: form.name.trim(),
       email: form.email.trim().toLowerCase(),
       dni: form.dni,
       active: form.active === 'true',
+      bonusPercent,
       defaultCommission: {
         type: form.type,
         value: Number(form.value),
@@ -364,8 +371,11 @@ export default function VendedoresPage() {
                               <div className="admin-caption text-gray-400">
                                 {v.defaultCommission.type === 'percent'
                                   ? 'Porcentaje sobre la venta'
-                                  : 'Monto fijo por reserva'}
+                                   : 'Monto fijo por reserva'}
                               </div>
+                              {!!v.bonusPercent && <span className="mt-1 inline-flex rounded-md bg-blue-50 px-2 py-1 text-xs font-semibold text-blue-800">
+                                Plus BAFT · {v.bonusPercent.toLocaleString('es-AR')}%
+                              </span>}
                             </TableCell>
                             <TableCell className="pr-4">
                               <div className="flex items-center justify-end gap-1">
@@ -455,12 +465,12 @@ export default function VendedoresPage() {
           </Card>
 
           <Dialog open={formOpen} onOpenChange={(open) => { setFormOpen(open); if (!open) setEditing(null); }}>
-            <DialogContent className="sm:max-w-[620px] bg-white dark:bg-white rounded-xl border border-gray-200 dark:border-gray-200 shadow-2xl text-gray-900 dark:text-gray-900">
+            <DialogContent className="sm:max-w-[620px] max-h-[92dvh] grid-rows-[auto_minmax(0,1fr)_auto] bg-white dark:bg-white rounded-xl border border-gray-200 dark:border-gray-200 shadow-2xl text-gray-900 dark:text-gray-900">
               <DialogHeader>
                 <DialogTitle>{editing ? 'Editar vendedor' : 'Nuevo vendedor'}</DialogTitle>
                  <DialogDescription>Definí los datos de la ficha y la comisión por defecto. El acceso al portal se gestiona por email.</DialogDescription>
               </DialogHeader>
-              <div className="grid gap-4 py-2">
+              <div className="grid gap-4 py-2 min-h-0 overflow-y-auto px-1">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="space-y-2">
                     <Label>Nombre</Label>
@@ -523,7 +533,8 @@ export default function VendedoresPage() {
                   </div>
                   <div className="space-y-2">
                     <Label>Moneda</Label>
-                    <Select value={form.currency} onValueChange={(v) => setForm({ ...form, currency: v as any })}>
+                    {form.type === 'percent' ? <p className="text-sm text-gray-600">La de cada venta</p> :
+                    <Select value={form.currency} onValueChange={(v) => setForm({ ...form, currency: v as Vendor['defaultCommission']['currency'] })}>
                       <SelectTrigger>
                         <SelectValue placeholder="Moneda" />
                       </SelectTrigger>
@@ -531,14 +542,30 @@ export default function VendedoresPage() {
                         <SelectItem value="ars">ARS</SelectItem>
                         <SelectItem value="brl">BRL</SelectItem>
                         <SelectItem value="usd">USD</SelectItem>
+                        <SelectItem value="eur">EUR</SelectItem>
                       </SelectContent>
-                    </Select>
+                    </Select>}
                   </div>
                 </div>
+                <section className="space-y-2 rounded-xl bg-blue-50 p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <Label htmlFor="vendor-bonus-toggle">Plus sobre la ganancia bruta de BAFT</Label>
+                    <Switch id="vendor-bonus-toggle" checked={bonus !== null} onCheckedChange={enabled => setBonus(enabled ? '' : null)} />
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-600">Se suma a la comisión de sus ventas referidas, antes de descontar las comisiones del hotel y del vendedor. Aplica a ventas nuevas y saldos abiertos.</p>
+                  {bonus !== null && <>
+                    <label className="flex items-center gap-2">Plus BAFT
+                      <Input aria-label="Porcentaje de plus BAFT" inputMode="decimal" className="max-w-24 bg-white" placeholder="0,00"
+                        value={bonus} onChange={event => setBonus(event.target.value)} aria-invalid={invalidBonus} /> %
+                    </label>
+                    {invalidBonus ? <p className="text-xs text-rose-800">Ingresá un porcentaje mayor que 0 y hasta 100, con dos decimales como máximo.</p>
+                      : <p className="text-xs font-medium text-blue-900">Por cada $100.000 de ganancia bruta, recibe ${(1000 * bonusPercent).toLocaleString('es-AR')} extra.</p>}
+                  </>}
+                </section>
               </div>
               <DialogFooter>
                 <Button variant="ghost" onClick={() => { setFormOpen(false); setEditing(null); }}>Cancelar</Button>
-                <Button onClick={save} disabled={saving} className="gap-2">
+                <Button onClick={save} disabled={saving || invalidBonus} className="gap-2">
                   {saving && <Loader2 className="h-4 w-4 animate-spin" />}
                   Guardar
                 </Button>

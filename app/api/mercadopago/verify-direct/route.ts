@@ -379,6 +379,7 @@ export async function POST(request: Request) {
     : null;
 
   const referredBy = await buildReferredByFromCode({
+    currency,
     code: intentData.referral?.code,
     pkg,
     amountTotal,

@@ -122,6 +122,7 @@ export function commercialImpact(row: BusinessReservation, payments: PaymentReco
     pendienteProveedor: waived ? 0 : provider?.payable ?? null,
     excedenteProveedor: provider?.paymentExcess ?? null,
     comisiónHotel: hotel?.amount ?? null, pagarHotel: hotel?.payable ?? null, cobrarHotel: hotel?.receivable ?? null,
+    comisiónVendedor: sale.vendor?.baseCommission ?? null, plusVendedor: sale.vendor?.bonusAmount ?? null,
     excedentePagoHotel: hotel?.paymentExcess ?? null, excedenteCobroHotel: hotel?.receiptExcess ?? null,
     resultadoBAFT: sale.commission,
     revisión: review,
@@ -145,7 +146,9 @@ async function syncPage(db: Firestore) {
       const snapshot = await tx.get(ref.collection('payments'));
       const payments = snapshot.docs.map(p => ({ ...p.data(), id: p.id, reservationId: stored.id } as PaymentRecord));
       const names = new Map([...catalog.parties].map(([id, party]) => [id, party.name]));
-      return { ref, current, before: commercialImpact(stored, payments, ledger, names), after: commercialImpact(current, payments, ledger, names) };
+      const vendorBonusPercent = stored.referredBy && catalog.vendorBonuses.get(stored.referredBy.vendorId);
+      return { ref, current, before: commercialImpact({ ...stored, vendorBonusPercent }, payments, ledger, names),
+        after: commercialImpact({ ...current, vendorBonusPercent }, payments, ledger, names) };
     }));
     const origin = { origen: job.source, registroOrigen: job.sourceId, eventoOrigen: job.eventId };
     for (const { ref, current, before, after } of changes) {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import ProtectedRoute from '@/components/admin/ProtectedRoute';
 import AdminLayout from '@/components/admin/AdminLayout';
 import AdminPagination from '@/components/admin/AdminPagination';
@@ -11,17 +11,20 @@ import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Loader2, Search, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { collection, getDocs, orderBy, query } from 'firebase/firestore';
-import { db, getAuthInstance } from '@/lib/firebase';
-import type { Vendor } from '@/types/vendor';
-import type { Reservation } from '@/components/landing-reserva/types';
+import { getAuthInstance } from '@/lib/firebase';
+import { operationsFetch } from '@/lib/operations/client';
+import SettlementDialog, { type SettlementTarget } from '@/components/admin/SettlementDialog';
 import { moneyTotalsLabel } from '@/lib/operations/currency';
 import { referralStatuses } from '@/lib/admin/referrals';
-import ReferralReservationsTable from '@/components/admin/ReferralReservationsTable';
+import ReferralReservationsTable, { type ReferralTableRow } from '@/components/admin/ReferralReservationsTable';
+
+type VendorOption = { id: string; name: string };
 
 export default function ReferidosPage() {
-  const [vendors, setVendors] = useState<Vendor[]>([]);
-  const [reservas, setReservas] = useState<Reservation[]>([]);
+  const [vendors, setVendors] = useState<VendorOption[]>([]);
+  const [reservas, setReservas] = useState<ReferralTableRow[]>([]);
+  const [settlement, setSettlement] = useState<SettlementTarget | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [vendorFilter, setVendorFilter] = useState<string>('all');
@@ -31,24 +34,21 @@ export default function ReferidosPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
 
-  useEffect(() => {
-    const load = async () => {
-      setLoading(true);
-      try {
-        const vSnap = await getDocs(query(collection(db, 'vendors'), orderBy('name', 'asc')));
-        const vList = vSnap.docs.map(d => ({ id: d.id, ...(d.data() as any) })) as Vendor[];
-        setVendors(vList);
-        const rSnap = await getDocs(query(collection(db, 'reservas'), orderBy('createdAt', 'desc')));
-        const rList = rSnap.docs.map(d => ({ id: d.id, ...(d.data() as any) })) as Reservation[];
-        setReservas(rList.filter(r => r.referredBy));
-      } catch {
-        toast.error('No se pudieron cargar datos');
-      } finally {
-        setLoading(false);
-      }
-    };
-    load();
+  const load = useCallback(async () => {
+    setLoading(true);
+    setSelected([]);
+    try {
+      const result = await operationsFetch<{ vendors: VendorOption[]; rows: ReferralTableRow[] }>('/api/admin/referidos');
+      setVendors(result.vendors);
+      setReservas(result.rows);
+    } catch {
+      setReservas([]);
+      toast.error('No se pudieron cargar las comisiones');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+  useEffect(() => { void load(); }, [load]);
 
   const filtered = useMemo(() => {
     let list = reservas;
@@ -76,27 +76,30 @@ export default function ReferidosPage() {
 
   const totals = useMemo(() => {
     const totalSales = moneyTotalsLabel(filtered.map((r) => ({ amount: r.amountTotal, currency: r.currency })));
-    const totalCommissions = moneyTotalsLabel(filtered.map((r) => ({ amount: r.referredBy?.commissionAmount, currency: r.referredBy?.commissionCurrency })));
+    const totalCommissions = moneyTotalsLabel(filtered.map((r) => ({ amount: r.vendor?.amount, currency: r.vendor?.currency })));
     return { totalSales, totalCommissions };
   }, [filtered]);
 
-  const markPaid = async (ids: string[]) => {
-    try {
-      const res = await fetch('/api/admin/referidos/payout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reservationIds: ids }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Error');
-      setReservas(prev => prev.map(r => (ids.includes(r.id) && r.referredBy ? { ...r, referredBy: { ...r.referredBy, payoutStatus: 'paid' } } : r)));
-      toast.success('Comisiones marcadas como pagadas');
-    } catch {
-      toast.error('No se pudo actualizar el estado');
+  const pay = () => {
+    const chosen = reservas.filter(r => selected.includes(r.id));
+    const vendor = chosen[0]?.vendor;
+    if (!vendor || chosen.some(r => r.vendor?.currency !== vendor.currency)) {
+      toast.error('Seleccioná comisiones de una sola moneda por pago.');
+      return;
     }
+    const rows = chosen.map(r => ({
+      id: r.id, reservationId: r.id, reservationCode: r.reservationCode || 'Sin código',
+      customer: r.customerName || '', date: r.date || '', excursion: r.packageTitle || r.experienceTitle || '',
+      people: r.people ?? 0, counterpartyId: r.vendor!.id, name: r.vendor!.name,
+      payable: r.vendor!.payable!, receivable: 0, provisional: false,
+    }));
+    setSettlement({
+      kind: 'vendor_payment', batch: rows.length > 1, rows, initialIds: selected, excursion: '',
+      baseCommission: vendor.baseCommission!, bonusPercent: vendor.bonusPercent, bonusAmount: vendor.bonusAmount!, paid: vendor.paid ?? 0,
+      data: { currency: vendor.currency, counterparties: [], reservations: [], baftravelLiquidation: { reservations: [] } },
+    });
   };
 
-  const [selected, setSelected] = useState<string[]>([]);
   const [repairing, setRepairing] = useState(false);
   const repairSales = async () => {
     const user = getAuthInstance().currentUser;
@@ -130,6 +133,7 @@ export default function ReferidosPage() {
     }
   };
   const toggleSel = (id: string) => {
+    if (selected.length >= 200 && !selected.includes(id)) return void toast.error('Seleccioná hasta 200 reservas.');
     setSelected(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
   };
   const clearSel = () => setSelected([]);
@@ -138,14 +142,14 @@ export default function ReferidosPage() {
     <ProtectedRoute>
       <AdminLayout>
         <div className="space-y-6">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap gap-3 items-center justify-between">
             <div>
               <h1 className="text-lg font-semibold text-gray-900 tracking-tight">Comisiones de vendedores</h1>
               <p className="mt-1 text-sm text-gray-600">Reservas con vendedor asignado y comisiones</p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button variant="outline" disabled={repairing} onClick={repairSales}>{repairing ? <Loader2 className="h-4 w-4 animate-spin" /> : "Reparar ventas y comisiones"}</Button>
-        <Button variant="secondary" disabled={!selected.length} onClick={() => markPaid(selected)}>Marcar pagadas</Button>
+              <Button variant="secondary" disabled={!selected.length || loading} onClick={pay}>Registrar pago{selected.length ? ` (${selected.length})` : ''}</Button>
               {selected.length > 0 && <Button variant="ghost" onClick={clearSel}>Limpiar selección</Button>}
             </div>
           </div>
@@ -174,7 +178,7 @@ export default function ReferidosPage() {
                 )}
                 <Button variant="secondary" onClick={() => setSearchTerm(searchInput)}>Buscar</Button>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <AdminCatalogSelect label="Vendedor" className="w-[220px]" value={vendorFilter} onValueChange={setVendorFilter}
                   options={[{ value: 'all', label: 'Todos los vendedores' }, ...vendors.map((v) => ({ value: v.id, label: v.name }))]} />
                 <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as any)}>
@@ -223,6 +227,7 @@ export default function ReferidosPage() {
             </CardContent>
           </Card>
         </div>
+        {settlement && <SettlementDialog target={settlement} preview={false} onClose={() => setSettlement(null)} onCloseFocus={() => {}} refresh={load} />}
       </AdminLayout>
     </ProtectedRoute>
   );

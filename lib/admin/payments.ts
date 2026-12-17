@@ -12,13 +12,14 @@ export type PaymentView = typeof paymentSections[number]['id'];
 export const legacyHotelPaymentFilters = { hoteles: 'payable', 'cobros-hoteles': 'receivable', balance: 'pending' } as const;
 type LegacyHotelPaymentView = keyof typeof legacyHotelPaymentFilters;
 export type PaymentReportView = PaymentView | LegacyHotelPaymentView;
-export type PaymentEntryKind = Extract<LedgerEntry['kind'], 'hotel_payment' | 'hotel_receipt' | 'provider_payment' | 'offset' | 'reversal'>;
+export type PaymentEntryKind = Extract<LedgerEntry['kind'], 'hotel_payment' | 'hotel_receipt' | 'provider_payment' | 'vendor_payment' | 'offset' | 'reversal'>;
 export type HotelReceiptStatus = 'receivable' | 'settled' | 'not_collected' | 'review';
 
 export const paymentEntryLabels: Record<PaymentEntryKind, string> = {
   hotel_payment: 'Pago a hotel',
   hotel_receipt: 'Pago de hotel a BAFT',
   provider_payment: 'Pago a proveedor',
+  vendor_payment: 'Pago a vendedor',
   offset: 'Compensación con hotel',
   reversal: 'Anulación de movimiento',
 };

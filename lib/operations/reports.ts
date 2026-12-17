@@ -123,6 +123,8 @@ export function buildReport(data: ReportData, filters: ReportFilters) {
       'Comisión TC': f.hotelCardCommission,
       'Comisión hotel': f.hotelCommission,
       'Comisión vendedor': f.vendorComplete ? f.vendorCommission : null,
+      'Comisión base vendedor': f.vendorComplete ? f.baseCommission : null,
+      'Plus BAFT': f.vendorComplete ? f.bonusAmount : null,
       Margen: f.margin,
       'Datos completos para calcular el margen': f.margin === null ? 'No' : 'Sí',
     })) },

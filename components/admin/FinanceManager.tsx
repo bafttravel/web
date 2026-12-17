@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { operationsFetch } from '@/lib/operations/client';
 import { getAuthInstance } from '@/lib/firebase';
-import { canSettleHotelReservation, hotelAccountTotals, type HotelAccountFilter, type HotelAccountMovement } from '@/lib/operations/hotel-accounts';
+import { buildHotelAccounts, canSettleHotelReservation, hotelAccountTotals, type HotelAccountFilter, type HotelAccountMovement } from '@/lib/operations/hotel-accounts';
 import { providerPaymentTotals, type ProviderPaymentRow } from '@/lib/operations/provider-payments';
 import { paymentScope, paymentStates, type FinanceData } from '@/lib/operations/payment-list';
 import { paymentTable, type PaymentOrder } from '@/lib/operations/payment-table';
@@ -16,7 +16,7 @@ import { currencySchema } from '@/lib/operations/schemas';
 import type { FinanceDetailTarget, FinanceReservationDetail } from '@/lib/operations/finance-detail';
 import type { LedgerEntry } from '@/lib/operations/types';
 import { currencyWarning } from '@/lib/operations/currency';
-import { matchesDepartureRange, paymentSections, paymentPartyKind, paymentMoneyFormatter, parsePaymentView, type PaymentView } from '@/lib/admin/payments';
+import { matchesDepartureRange, paymentLimit, paymentSections, paymentPartyKind, paymentMoneyFormatter, parsePaymentView, type PaymentView } from '@/lib/admin/payments';
 import { PAYMENT_SEARCH_MAX_LENGTH } from '@/lib/admin/payment-search';
 import AdminDatePicker from './AdminDatePicker';
 import AdminCatalogSelect from './AdminCatalogSelect';
@@ -24,6 +24,7 @@ import FinanceDetailDialog, { type FinanceDetailLoader } from './FinanceDetailDi
 import FinanceSkeleton from './FinanceSkeleton';
 import HotelAccountsList from './HotelAccountsList';
 import SettlementDialog, { type SettlementTarget } from './SettlementDialog';
+import type { StartMovement } from './SettlementActions';
 import ProviderPaymentsList from './ProviderPaymentsList';
 import BaftravelLiquidationsTable, { LiquidationTotals } from './BaftravelLiquidationsTable';
 import ServiceReviewDialog from './ServiceReviewDialog';
@@ -149,6 +150,42 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
       rows: candidates.filter(row => canSettleHotelReservation(row, kind)),
       initialIds: reservation ? [reservation.id] : [] });
   };
+  const refreshBalances = async () => {
+    await load();
+    setDetailTarget(current => current && { ...current });
+  };
+  const startMovement: StartMovement = ({ kind, partyId, reservationId, currency: code, balance }) => {
+    if (loading || busy) return;
+    const book = currencies?.find(item => item.currency === code);
+    const stale = () => {
+      toast.error('Los saldos cambiaron. Revisá la reserva actualizada.');
+      void refreshBalances();
+    };
+    if (!book) return stale();
+    const common = { data: book, batch: false, excursion: '' };
+    if (kind === 'vendor_payment') {
+      const sale = book.baftravelLiquidation.reservations.find(row => row.reservationId === reservationId);
+      const seller = sale?.vendor;
+      if (!sale || !seller || seller.id !== partyId || seller.payable !== balance ||
+        !['payable', 'partial'].includes(seller.status) || seller.baseCommission === null || seller.bonusAmount === null) return stale();
+      const row = { id: `${reservationId}:vendor`, reservationId, reservationCode: sale.reservationCode, excursion: sale.excursion,
+        date: sale.date, people: sale.people, customer: sale.customerName, name: seller.name, counterpartyId: partyId,
+        payable: balance, receivable: 0, provisional: false };
+      return startSettlement({ ...common, kind, rows: [row], initialIds: [row.id], baseCommission: seller.baseCommission,
+        bonusPercent: seller.bonusPercent, bonusAmount: seller.bonusAmount, paid: seller.paid ?? 0 });
+    }
+    const type = kind === 'provider_payment' ? 'provider' : 'hotel';
+    const row = book.obligations.find(item => item.type === type && item.reservationId === reservationId && item.counterpartyId === partyId);
+    if (!row || balance !== paymentLimit(kind, row) || !book.counterparties.some(item => item.id === partyId && item.kind === type)) return stale();
+    const selection = { ...common, initialIds: [row.id], rows: [row] };
+    if (kind === 'provider_payment') {
+      if (row.provisional) return stale();
+      return startSettlement({ ...selection, kind, clearSelection: () => {} });
+    }
+    const [hotel] = buildHotelAccounts(book.counterparties, [row], [], { hotelId: partyId });
+    if (!hotel || !canSettleHotelReservation(row, kind)) return stale();
+    startSettlement({ ...selection, kind, hotel });
+  };
   const exportExcel = async () => {
     setBusy(true);
     try {
@@ -174,8 +211,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
     try {
       await operationsFetch('/api/admin/finanzas', { method: 'POST', body: JSON.stringify({ ...original, kind: 'reversal', reversalOf: original.id, note, occurredAt: new Date().toISOString(), requestId: crypto.randomUUID() }) });
       toast.success('Movimiento anulado');
-      await load();
-      setDetailTarget((current) => current && { ...current });
+      await refreshBalances();
     }
     catch (e) { toast.error(e instanceof Error ? e.message : 'No se pudo anular'); } finally { setBusy(false); }
   };
@@ -311,7 +347,7 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
           </section>}
         {isHotelAccounts && review > 0 && <p className="dash-data-quality">Los totales incluyen solo importes calculados. Hay {review} {grouped ? 'cuenta' : 'reserva'}{review > 1 ? 's' : ''} por revisar.</p>}
         {visible.length > 0 && <div className="min-w-0">
-            {isLiquidation && <BaftravelLiquidationsTable rows={table.liquidations} sort={sort} emptyMessage={searchEmpty}
+            {isLiquidation && <BaftravelLiquidationsTable rows={table.liquidations} sort={sort} emptyMessage={searchEmpty} start={startMovement}
               viewDetail={(row) => viewDetail({ reservationId: row.reservationId }, `Ver detalle de la reserva ${row.reservationCode}`)} />}
             {isHotelAccounts && <HotelAccountsList accounts={table.hotels} grouped={grouped} sort={sort}
               openReservation={(reservationId, trigger) => { detailTrigger.current = trigger; setDetailTarget({ reservationId }); }}
@@ -331,12 +367,16 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
               }} />}
           </div>}
     </div>}
-      {settlement && <SettlementDialog target={settlement} preview={preview} refresh={load} onClose={() => setSettlement(null)}
+      {settlement && <SettlementDialog target={settlement} preview={preview} refresh={refreshBalances} onClose={() => setSettlement(null)}
         onCloseFocus={() => {
-          if (!hotelDetail) (settlementTrigger.current?.isConnected ? settlementTrigger.current : searchInput.current)?.focus({ preventScroll: true });
+          if (!hotelDetail && !detailTarget) (settlementTrigger.current?.isConnected ? settlementTrigger.current : searchInput.current)?.focus({ preventScroll: true });
         }} />}
          <FinanceDetailDialog target={detailTarget} loader={detailLoader} onClose={closeDetail} suspended={!!settlement}
-           demo={preview} onEdited={() => void load()}
+           demo={preview} onEdited={() => void load()} start={startMovement}
+           reverseVendor={id => {
+             const entry = currencies?.flatMap(book => book.ledger).find(item => item.kind === 'vendor_payment' && item.id === id);
+             if (entry && !busy) void reverse(entry);
+           }}
           restoreFocus={() => (detailTrigger.current?.isConnected ? detailTrigger.current : searchInput.current)?.focus({ preventScroll: true })}
           providerDetail={providerDetail ? {
             busy: busy || loading,

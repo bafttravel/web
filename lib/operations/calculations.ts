@@ -105,6 +105,11 @@ export function commissionRuleForMethod(rules: HotelCommissions, method: Commiss
   if (method === 'transfer') return rules.deposit ?? rules.bank;
   return rules.creditCard === null ? undefined : rules.creditCard ?? rules.bank ?? rules.deposit;
 }
+export type VendorPayoutSnapshot = {
+  bonusPercent: number; bonusAmount: number; grossProfit: number | null; baseCommission: number;
+  commissionType?: 'percent' | 'fixed'; commissionValue?: number;
+};
+
 export type BusinessReservation = {
   id: string; reservationCode?: string; packageId?: string; experienceId?: string; packageTitle?: string; experienceTitle?: string;
   date: string; createdAt?: unknown; people: number; amountTotal: number; currency: string; status: string;
@@ -116,7 +121,12 @@ export type BusinessReservation = {
     vendorId: string; vendorName: string; commissionAmount: number; commissionCurrency: string;
     commissionType?: 'percent' | 'fixed'; commissionValue?: number;
     payoutStatus?: string; payoutAt?: unknown;
+    paidAmount?: number;
+    payoutSnapshot?: VendorPayoutSnapshot;
   };
+  /** Read from the referred vendor's current profile, never from the sale channel. */
+  vendorBonusPercent?: number;
+  vendorUnavailable?: boolean;
   operations?: ReservationOperations;
   serviceExecutedAt?: unknown;
   createdByAdmin?: boolean;
@@ -220,8 +230,6 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const { amount, commission, issue: providerCostIssue } = assignedProviderSplit(r.operations, netSale, r.people, currency);
   const providers = (r.operations?.providers ?? []).map((p) => ({ ...p, amount, commission }));
   const providerCost = cancelled && !serviceExecuted ? 0 : amount ?? 0;
-  const vendorComplete = !r.referredBy || (!!currency && currencyCode(r.referredBy.commissionCurrency) === currency && Number.isSafeInteger(r.referredBy.commissionAmount) && r.referredBy.commissionAmount >= 0);
-  const vendorCommission = cancelled ? 0 : vendorComplete ? (r.referredBy?.commissionAmount ?? 0) : 0;
   const collectedByHotel = Math.max(0, matched.filter((p) => recordedPaymentCollector(r.operations?.sellerHotelId, p) === 'hotel').reduce((s, p) => s + signedPayment(p), 0));
   const entries = ledger.filter((e) => e.reservationId === r.id && !!currency && currencyCode(e.currency) === currency);
   const activeEntries = entries.filter((e) => e.kind !== 'reversal' && !entries.some((x) => x.reversalOf === e.id));
@@ -245,12 +253,29 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const hotelReceiptReview = !commissionComplete || collectedByHotel > 0 && !cashCommissionComplete || unknownHotelPayments || unknownHotelPaymentsLedger || unknownHotelReceiptsLedger;
   const moneyComplete = !!currency && !unknownPayments && !unknownEntries;
   // Direct sales without a provider still exclude pass-through extras.
-  const result = netSale !== null && Number.isSafeInteger(extras) && moneyComplete && !cancelled &&
-    (!providerCostIssue || providerCostIssue === 'missing') && commissionComplete && vendorComplete && r.referredBy?.payoutStatus !== 'cancelled'
-    ? netSale - (providers.length ? providerCost : extras) - hotelCommission - vendorCommission : null;
+  const grossProfit = netSale !== null && Number.isSafeInteger(extras) && moneyComplete && !cancelled &&
+    (!providerCostIssue || providerCostIssue === 'missing') ? netSale - (providers.length ? providerCost : extras) : null;
+  const referral = r.referredBy;
+  // Old paid commissions have no snapshot: their entire historical amount is the base.
+  const settled = referral?.payoutStatus === 'paid';
+  const snapshot = settled ? referral.payoutSnapshot : undefined;
+  const baseCommission = snapshot?.baseCommission ?? referral?.commissionAmount ?? 0;
+  const bonusPercent = settled ? snapshot?.bonusPercent ?? 0
+    : referral?.vendorId && !cancelled && referral.payoutStatus !== 'cancelled' ? r.vendorBonusPercent ?? 0 : 0;
+  const bonusBase = snapshot ? snapshot.grossProfit : grossProfit;
+  const points = Math.round(bonusPercent * 100);
+  const bonusAmount = snapshot?.bonusAmount ?? (bonusPercent === 0 ? 0 :
+    Number.isSafeInteger(bonusBase) && bonusBase !== null && bonusBase >= 0 && points >= 0 && points <= 10000 && points / 100 === bonusPercent
+      ? Math.floor(bonusBase / 10000) * points + Math.round((bonusBase % 10000) * points / 10000) : null);
+  const vendorComplete = !referral || (!!currency && currencyCode(referral.commissionCurrency) === currency &&
+    Number.isSafeInteger(referral.commissionAmount) && baseCommission >= 0 && bonusAmount !== null && bonusAmount >= 0 &&
+    Number.isSafeInteger(baseCommission + bonusAmount));
+  const vendorCommission = cancelled || !vendorComplete ? 0 : baseCommission + (bonusAmount ?? 0);
+  const result = grossProfit !== null && commissionComplete && vendorComplete && referral?.payoutStatus !== 'cancelled'
+    ? grossProfit - hotelCommission - vendorCommission : null;
   return {
     sale, netSale, extras, result, gross: cancelled ? 0 : gross, base, netPaid, refunds: sale.refunded,
-    hotelCommission, vendorCommission, providerCost, providers, allocatedExpenses,
+    hotelCommission, vendorCommission, baseCommission, bonusAmount, bonusPercent, bonusBase, grossProfit, providerCost, providers, allocatedExpenses,
     margin: result !== null && !providerCostIssue &&
       (!r.operations?.sellerHotelId || netPaid >= gross && classified === netPaid) ? result - allocatedExpenses : null,
     providerCostIssue, commissionComplete, vendorComplete, moneyComplete,

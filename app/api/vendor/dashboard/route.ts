@@ -4,7 +4,6 @@ import { loadVendorReservations } from '@/lib/vendor-reservations';
 
 export const runtime = 'nodejs';
 
-type Ccy = 'ars' | 'brl' | 'usd';
 const empty = () => ({ sales: 0, commission: 0, pending: 0, accrued: 0, paid: 0, count: 0 });
 
 /** Resumen del vendedor: totales por moneda, estado de comisiones, enlaces y últimas ventas. */
@@ -20,11 +19,13 @@ export async function GET(request: Request) {
       const sale = (byCurrency[r.currency] ??= empty());
       sale.sales += r.amountTotal;
       sale.count += 1;
-      const cc = (r.referredBy.commissionCurrency ?? r.currency) as Ccy;
+      const cc = r.referredBy.commissionCurrency ?? r.currency;
       const com = (byCurrency[cc] ??= empty());
-      com.commission += r.referredBy.commissionAmount;
+      com.commission += r.referredBy.commissionAmount ?? 0;
+      com.paid += r.referredBy.paid ?? 0;
       const st = r.referredBy.payoutStatus;
-      if (st === 'pending' || st === 'accrued' || st === 'paid') com[st] += r.referredBy.commissionAmount;
+      if (st === 'pending') com.pending += r.referredBy.payable ?? 0;
+      if (st === 'accrued' || st === 'partial') com.accrued += r.referredBy.payable ?? 0;
     }
 
     const byStatus = { pending: 0, reserved: 0, completed: 0, cancelled: 0 } as Record<string, number>;

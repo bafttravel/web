@@ -6,7 +6,7 @@ import { commissionRuleSchema } from './schemas.ts';
 import { providerRuleForCurrency } from './provider-terms.ts';
 import { EMPTY_RESERVATION_OPERATIONS, PROVIDER_RATE_BASIS, type Counterparty, type LedgerEntry, type PackageOperations, type ReservationOperations } from './types.ts';
 
-export type CommercialCatalog = { excursion?: PackageOperations; parties: ReadonlyMap<string, Counterparty> };
+export type CommercialCatalog = { excursion?: PackageOperations; parties: ReadonlyMap<string, Counterparty>; vendorBonuses?: ReadonlyMap<string, number> };
 
 export function commercialPackageId(reservation: BusinessReservation) {
   return reservation.packageId || reservation.experienceId;
@@ -56,6 +56,10 @@ function currentProviders(reservation: BusinessReservation, ledger: LedgerEntry[
 
 /** Same projection for financial reads, payment validation and durable synchronization. */
 export function liveCommercialRates<T extends BusinessReservation>(reservation: T, ledger: LedgerEntry[], catalog: CommercialCatalog): T {
+  if (reservation.referredBy?.vendorId && catalog.vendorBonuses) {
+    const bonus = catalog.vendorBonuses.get(reservation.referredBy.vendorId);
+    reservation = { ...reservation, vendorBonusPercent: bonus ?? 0, vendorUnavailable: bonus === undefined };
+  }
   const providers = currentProviders(reservation, ledger, catalog);
   if (!reservation.operations && !providers.length) return reservation;
   const previous: ReservationOperations = reservation.operations ?? {

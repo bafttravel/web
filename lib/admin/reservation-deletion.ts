@@ -42,7 +42,9 @@ function financialSnapshot(reservation: Record<string, any>) {
           code: referredBy.code ?? '',
           commissionType: referredBy.commissionType ?? null,
           commissionValue: referredBy.commissionValue ?? null,
-          commissionAmount: referredBy.commissionAmount ?? null,
+          commissionAmount: referredBy.payoutSnapshot
+            ? referredBy.payoutSnapshot.baseCommission + referredBy.payoutSnapshot.bonusAmount : referredBy.commissionAmount ?? null,
+          ...(referredBy.payoutSnapshot && { payoutSnapshot: referredBy.payoutSnapshot }),
           commissionCurrency: referredBy.commissionCurrency ?? null,
           payoutStatus: referredBy.payoutStatus ?? null,
         }

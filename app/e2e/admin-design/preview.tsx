@@ -105,6 +105,11 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
         }
       }
       if (legacy === 'extras') {
+        const bonus = fixture.reservations[4];
+        bonus.amountTotal = bonus.baseSubtotalAmount = fixture.payments[4].amount = 44000000;
+        bonus.operations!.providers[0].rule = { type: 'percent', value: 20, currency: 'ARS' };
+        bonus.vendorBonusPercent = 10;
+        bonus.referredBy = { ...bonus.referredBy!, commissionType: 'percent', commissionValue: 10, commissionAmount: 4400000, payoutStatus: 'accrued' };
         const row = fixture.reservations[6];
         row.amountTotal = fixture.payments[6].amount = 22000000;
         row.baseSubtotalAmount = 14000000;

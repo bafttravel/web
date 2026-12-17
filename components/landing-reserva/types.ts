@@ -107,7 +107,7 @@ export type ReservationReferralInfo = {
   channel?: 'link' | 'manual' | 'other';
   commissionType: 'percent' | 'fixed';
   commissionValue: number;
-  commissionCurrency: 'ars' | 'brl' | 'usd';
+  commissionCurrency: 'ars' | 'brl' | 'usd' | 'eur';
   commissionAmount: number;
   payoutStatus: 'pending' | 'accrued' | 'paid' | 'cancelled';
   payoutAt?: object;

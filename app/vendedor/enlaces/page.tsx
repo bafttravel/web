@@ -17,7 +17,7 @@ import { cn } from '@/lib/utils';
 import { formatDate, formatMoney, vendorFetch, type VendorLinkRow, type VendorPackageOption } from '@/lib/vendor-client';
 
 type Snapshot = { vendorId: string; links: VendorLinkRow[]; packages: VendorPackageOption[] };
-const CURRENCIES = ['ars', 'brl', 'usd'] as const;
+const CURRENCIES = ['ars', 'brl', 'usd', 'eur'] as const;
 
 function EnlacesView() {
   const { user } = useAuth();

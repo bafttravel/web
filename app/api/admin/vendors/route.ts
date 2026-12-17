@@ -26,10 +26,11 @@ const vendorFields = z.object({
   email: z.string().trim().toLowerCase().email('Email inválido'),
   dni: z.string().optional(),
   active: z.boolean().default(true),
+  bonusPercent: z.number().finite().min(0).max(100).multipleOf(0.01).optional(),
   defaultCommission: z.object({
     type: z.enum(['percent', 'fixed']),
     value: z.number().finite().min(0),
-    currency: z.enum(['ars', 'brl', 'usd']),
+    currency: z.enum(['ars', 'brl', 'usd', 'eur']),
   }),
 });
 
@@ -147,6 +148,7 @@ export async function POST(request: Request) {
       active: data.active,
       authUid: user.uid,
       mustChangePassword: false,
+      bonusPercent: data.bonusPercent ?? 0,
       defaultCommission: data.defaultCommission,
       createdAt: now,
       updatedAt: now,
@@ -181,6 +183,7 @@ export async function POST(request: Request) {
         active: data.active,
         authUid: user.uid,
         mustChangePassword: false,
+        bonusPercent: profile.bonusPercent,
         defaultCommission: data.defaultCommission,
       },
     });
@@ -252,6 +255,7 @@ export async function PATCH(request: Request) {
       ...(data.dni !== undefined ? { dni: data.dni, normalizedDni: null } : {}),
       active: data.active,
       authUid,
+      ...(data.bonusPercent !== undefined && { bonusPercent: data.bonusPercent }),
       defaultCommission: data.defaultCommission,
       updatedAt: Timestamp.now(),
     };
@@ -273,6 +277,7 @@ export async function PATCH(request: Request) {
         normalizedDni: data.dni === undefined ? current.normalizedDni ?? null : null,
         active: data.active,
         authUid,
+        bonusPercent: data.bonusPercent ?? current.bonusPercent ?? 0,
         defaultCommission: data.defaultCommission,
         createdAt: undefined,
         updatedAt: undefined,

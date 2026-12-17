@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, CalendarDays, ChevronDown, PencilLine, ReceiptText, UserRound, UsersRound, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -16,6 +16,7 @@ import HotelAccountDetail, { type HotelAccountDetailProps, type HotelAccountList
 import { HotelPaymentAlias } from './HotelAccountsList';
 import FinanceCorrectionForm, { type FinanceEditTarget } from './FinanceCorrectionForm';
 import ReservationSettlement from './ReservationSettlement';
+import type { StartMovement } from './SettlementActions';
 
 export type FinanceDetailLoader = (target: FinanceDetailTarget, signal: AbortSignal) => Promise<FinanceReservationDetail>;
 
@@ -70,6 +71,9 @@ function MovementContent({ movement }: { movement: Movement }) {
       <strong className="text-sm tabular-nums text-slate-900">{amountLabel(amount, movement.currency)}</strong>
     </div>
     <p className="text-sm text-slate-700">{[subtitle, movement.method ? paymentMethodLabel(movement.method) : 'Medio sin informar', status].filter(Boolean).join(' · ')}</p>
+    {'vendorTerms' in movement && movement.vendorTerms && <p className="finance-detail-caption">
+      Comisión habitual: {amountLabel(movement.vendorTerms.baseCommission, movement.currency)} · Plus BAFT ({movement.vendorTerms.bonusPercent.toLocaleString('es-AR')}%): {amountLabel(movement.vendorTerms.bonusAmount, movement.currency)}
+    </p>}
     <p className="text-xs text-slate-600 [overflow-wrap:anywhere]">
       Movimiento: {dateTimeLabel(movement.occurredAt)} · Carga: {dateTimeLabel(movement.createdAt)} · {movement.recordedBy || 'Usuario sin informar'}
     </p>
@@ -92,7 +96,9 @@ function MovementContent({ movement }: { movement: Movement }) {
   </>;
 }
 
-function FinanceDetailBody({ detail, movementId, passengerOpen, providerDetail, onEdit }: {
+type SettlementHandlers = { start: StartMovement; reverseVendor: (id: string) => void };
+
+function FinanceDetailBody({ detail, movementId, passengerOpen, providerDetail, onEdit, start, reverseVendor }: SettlementHandlers & {
   detail: FinanceReservationDetail; movementId?: string; passengerOpen: boolean;
   providerDetail?: ProviderDetailActions; onEdit: (target: FinanceEditTarget) => void;
 }) {
@@ -122,7 +128,7 @@ function FinanceDetailBody({ detail, movementId, passengerOpen, providerDetail, 
         selected.current?.scrollIntoView({ block: 'nearest' });
       }}>Ir al movimiento seleccionado</button>}
     </div>
-    {reservation && !detail.archived && <ReservationSettlement detail={detail} amount={amount}
+    {reservation && !detail.archived && <ReservationSettlement detail={detail} amount={amount} start={start}
       editHotel={hotel?.commissionEditable ? () => onEdit({ kind: 'commission', hotel }) : undefined} />}
     {detail.archived && detail.referral && <DetailSection label="Comisión de vendedor">
       <DetailFields fields={[
@@ -149,7 +155,7 @@ function FinanceDetailBody({ detail, movementId, passengerOpen, providerDetail, 
         </li>)}
       </ul> : <p className="text-sm text-slate-600">No hay movimientos del pasajero registrados.</p>}
     </DetailSection>}
-    {movements.length > 0 && <DetailSection label="Movimientos de hoteles y proveedores" count={movements.length} open={!!movementId || !!providerDetail}>
+    {movements.length > 0 && <DetailSection label={movements.some(item => item.kind === 'vendor_payment') ? 'Movimientos de hoteles, proveedores y vendedores' : 'Movimientos de hoteles y proveedores'} count={movements.length} open={!!movementId || !!providerDetail}>
       <ul className="space-y-2">{movements.map((movement) => {
         const highlighted = movement.id === movementId;
         return <li key={movement.id} ref={highlighted ? selected : undefined} tabIndex={highlighted ? -1 : undefined} aria-current={highlighted || undefined}
@@ -161,6 +167,8 @@ function FinanceDetailBody({ detail, movementId, passengerOpen, providerDetail, 
               onClick={() => onEdit({ kind: 'ledger', movement })}><PencilLine aria-hidden="true" />Editar movimiento</Button>}
             {providerDetail?.paymentIds.has(movement.id) && !movement.reversal && !detail.archived &&
               <Button size="sm" variant="ghost" disabled={providerDetail.busy} onClick={() => providerDetail.reversePayment(movement.id)}>Anular pago</Button>}
+            {movement.kind === 'vendor_payment' && !movement.reversal && !detail.archived &&
+              <Button size="sm" variant="ghost" onClick={() => reverseVendor(movement.id)}>Anular pago al vendedor</Button>}
           </div>
         </li>;
       })}</ul>
@@ -183,7 +191,7 @@ function FinanceDetailBody({ detail, movementId, passengerOpen, providerDetail, 
   </div>;
 }
 
-export default function FinanceDetailDialog({ target, hotelDetail, providerDetail, loader, onClose, restoreFocus, onEdited, suspended = false, demo = false }: {
+export default function FinanceDetailDialog({ target, hotelDetail, providerDetail, loader, onClose, restoreFocus, onEdited, start, reverseVendor, suspended = false, demo = false }: SettlementHandlers & {
   target: FinanceDetailTarget | null;
   hotelDetail?: HotelAccountDetailProps & { currency: string; excursion?: string; onBack: () => void; viewLiquidation: () => void };
   providerDetail?: ProviderDetailActions;
@@ -203,14 +211,27 @@ export default function FinanceDetailDialog({ target, hotelDetail, providerDetai
   const scrollPositions = useRef(new Map<string, number>());
   const editTrigger = useRef<HTMLElement | null>(null);
   const accountAction = useRef<string | undefined>(undefined);
+  const participantAction = useRef<string | undefined>(undefined);
   const account = hotelDetail?.account;
   const accountId = account?.id;
   const atAccount = !!hotelDetail && !target;
   const filterState = filters.id === accountId ? filters : { id: accountId, query: '', filter: 'all' as const };
   const key = atAccount ? `${accountId}:${hotelDetail.section}` : `record:${target?.reservationId ?? target?.movementId ?? ''}`;
+  const current = result?.target === target && result.attempt === attempt ? result : undefined;
+  const restoreParticipant = useCallback(() => {
+    const container = scroll.current;
+    if (!container || !participantAction.current || !current?.detail || suspended) return;
+    const button = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-settlement-action]'))
+      .find(element => element.dataset.settlementAction === participantAction.current);
+    participantAction.current = undefined;
+    container.scrollTop = scrollPositions.current.get(key) ?? 0;
+    button?.focus({ preventScroll: true });
+    button?.scrollIntoView({ block: 'nearest' });
+  }, [key, current, suspended]);
   useLayoutEffect(() => {
-    if (scroll.current && !suspended) scroll.current.scrollTop = editing ? 0 : scrollPositions.current.get(key) ?? 0;
-  }, [key, suspended, editing]);
+    if (scroll.current && !suspended && (atAccount || current?.detail)) scroll.current.scrollTop = editing ? 0 : scrollPositions.current.get(key) ?? 0;
+    restoreParticipant();
+  }, [key, suspended, editing, current, atAccount, restoreParticipant]);
   useEffect(() => {
     if (!target) return;
     const controller = new AbortController();
@@ -228,7 +249,6 @@ export default function FinanceDetailDialog({ target, hotelDetail, providerDetai
     ).find((button) => button.dataset.financeRecordAction === accountAction.current);
     (lastAction || heading.current)?.focus({ preventScroll: true });
   }, [accountId, target, suspended, editing, atAccount]);
-  const current = result?.target === target && result.attempt === attempt ? result : undefined;
   const reservation = current?.detail?.reservation;
   const finishEdit = (saved: boolean) => {
     setEditing(null);
@@ -246,6 +266,7 @@ export default function FinanceDetailDialog({ target, hotelDetail, providerDetai
     setFilters({ query: '', filter: 'all' });
     scrollPositions.current.clear();
     accountAction.current = undefined;
+    participantAction.current = undefined;
     onClose();
   };
   const rememberAccountAction = () => {
@@ -254,7 +275,12 @@ export default function FinanceDetailDialog({ target, hotelDetail, providerDetai
 
   return <Dialog open={!suspended && (!!target || !!account)} onOpenChange={(open) => { if (!open && !editing) close(); }}>
     <DialogContent showCloseButton={false} className={`finance-detail-dialog ${account ? 'finance-detail-dialog-hotel' : ''}`}
-      onOpenAutoFocus={(event) => { event.preventDefault(); heading.current?.focus({ preventScroll: true }); }}
+      onOpenAutoFocus={(event) => {
+        event.preventDefault();
+        heading.current?.focus({ preventScroll: true });
+        if (scroll.current) scroll.current.scrollTop = scrollPositions.current.get(key) ?? 0;
+        restoreParticipant();
+      }}
       onCloseAutoFocus={(event) => { event.preventDefault(); if (!suspended) restoreFocus(); }}>
       <DialogHeader className="finance-detail-header text-left">
         <div className="finance-detail-header-title">
@@ -276,14 +302,18 @@ export default function FinanceDetailDialog({ target, hotelDetail, providerDetai
         </div>}
       </DialogHeader>
       <div ref={scroll} className={`finance-detail-scroll ${atAccount ? 'finance-detail-account-scroll' : ''}`}
-        onScroll={(event) => { if (!editing && !suspended) scrollPositions.current.set(key, event.currentTarget.scrollTop); }}>
+        onScroll={(event) => { if (!editing && !suspended && (atAccount || current?.detail)) scrollPositions.current.set(key, event.currentTarget.scrollTop); }}>
         {atAccount ? <HotelAccountDetail key={accountId} {...hotelDetail} query={filterState.query} filter={filterState.filter}
           onQuery={(query) => { setFilters({ ...filterState, query }); if (scroll.current) scroll.current.scrollTop = 0; }}
           onFilter={(filter) => { setFilters({ ...filterState, filter }); if (scroll.current) scroll.current.scrollTop = 0; }}
           settle={(...args) => { rememberAccountAction(); hotelDetail.settle(...args); }}
           openRecord={(record) => { rememberAccountAction(); hotelDetail.openRecord(record); }} />
           : current?.detail ? <>
-            <div hidden={!!editing}><FinanceDetailBody key={key} detail={current.detail} movementId={target?.movementId}
+            <div hidden={!!editing}><FinanceDetailBody key={key} detail={current.detail} movementId={target?.movementId} start={action => {
+              if (scroll.current) scrollPositions.current.set(key, scroll.current.scrollTop);
+              participantAction.current = `${action.kind}:${action.partyId}`;
+              start(action);
+            }} reverseVendor={reverseVendor}
             passengerOpen={target?.section === 'passenger'} providerDetail={providerDetail} onEdit={(edit) => {
               editTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
               setEditing(edit);

@@ -1,5 +1,5 @@
 export type CommissionType = 'percent' | 'fixed';
-export type CurrencyCode = 'ars' | 'brl' | 'usd';
+export type CurrencyCode = 'ars' | 'brl' | 'usd' | 'eur';
 
 export type Vendor = {
   id: string;
@@ -10,6 +10,7 @@ export type Vendor = {
   active: boolean;
   authUid?: string | null;
   mustChangePassword?: boolean | null;
+  bonusPercent?: number;
   defaultCommission: {
     type: CommissionType;
     value: number;

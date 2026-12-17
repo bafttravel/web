@@ -1,45 +1,27 @@
 import { NextResponse } from 'next/server';
-import { z } from 'zod';
 import { guardAdmin } from '@/lib/vendor-admin';
-import { Timestamp } from 'firebase-admin/firestore';
-import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
+import { auditActor } from '@/lib/admin/audit-server';
+import { vendorPaymentBatchSchema } from '@/lib/operations/payment-schemas';
+import { recordSettlementBatch, SettlementConflict } from '@/lib/operations/settlement-batch-server';
 
 export const runtime = 'nodejs';
-
-const schema = z.object({
-  reservationIds: z.array(z.string().regex(/^[\w-]{1,128}$/)).min(1).max(200),
-});
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
-  const guard = await guardAdmin(request); if (guard instanceof NextResponse) return guard;
-  const body = await request.json().catch(() => null);
-  const parsed = schema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json({ error: 'Datos inválidos' }, { status: 400 });
+  const guard = await guardAdmin(request);
+  if (guard instanceof NextResponse) return guard;
+  const parsed = vendorPaymentBatchSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success || Date.parse(parsed.data.occurredAt) > Date.now() + 60000) {
+    return NextResponse.json({ error: 'Revisá la fecha, los importes y los medios de pago.' }, { status: 400 });
   }
-  const { db } = guard;
-  const refs = [...new Set(parsed.data.reservationIds)].map((id) => db.collection('reservas').doc(id));
+  const input = parsed.data;
   try {
-    await db.runTransaction(async (tx) => {
-      const snapshots = await tx.getAll(...refs);
-      const now = Timestamp.now();
-      for (const reservation of snapshots) {
-        const data = reservation.data();
-        const referred = data?.referredBy;
-        if (!referred || referred.payoutStatus === 'paid') continue;
-        tx.update(reservation.ref, {
-          'referredBy.payoutStatus': 'paid',
-          'referredBy.payoutAt': now,
-          updatedAt: now,
-        });
-        appendAuditEvent(db, tx, auditActor(request, guard.user), {
-          module: 'commissions', action: 'payment', recordId: reservation.id, label: data?.reservationCode || reservation.id,
-          before: { status: referred.payoutStatus }, after: { status: 'paid', vendorId: referred.vendorId, amount: referred.commissionAmount },
-        });
-      }
-    });
-    return NextResponse.json({ ok: true });
-  } catch {
-    return NextResponse.json({ error: 'No se pudo actualizar' }, { status: 500 });
+    await recordSettlementBatch(guard.db, guard.user.email ?? guard.user.uid,
+      { ...input, kind: 'vendor_payment', receiptUrl: input.receiptUrl ?? '' }, input, auditActor(request, guard.user));
+    return NextResponse.json({ ok: true, id: input.requestId, count: input.items.length });
+  } catch (error) {
+    if (error instanceof SettlementConflict) return NextResponse.json({ error: error.message }, { status: 409 });
+    console.error('[pagos-vendedores]', error);
+    return NextResponse.json({ error: 'No se pudo registrar el pago. Actualizá los saldos.' }, { status: 500 });
   }
 }

@@ -18,7 +18,7 @@ export function paymentCurrencyData(data: ReportData, currency: string, includeM
     reservationCode: r.reservationCode, created: adminCreationTime(r.createdAt), date: r.date, packageTitle: r.packageTitle, experienceTitle: r.experienceTitle,
     customerName: r.customerName, currency: r.currency, image: images.get(r.packageId || r.experienceId || ''),
   }));
-  const kinds = new Set<LedgerEntry['kind']>(['hotel_payment', 'hotel_receipt', 'provider_payment', 'offset']);
+  const kinds = new Set<LedgerEntry['kind']>(['hotel_payment', 'hotel_receipt', 'provider_payment', 'vendor_payment', 'offset']);
   const entries = sortFinanceRecordsByCreation(data.ledger.filter(entry => currencyCode(entry.currency) === currency));
   const ids = new Set(entries.filter(e => kinds.has(e.kind)).map(e => e.id));
   return {

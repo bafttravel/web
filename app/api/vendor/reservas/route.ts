@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { randomUUID } from 'crypto';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { guardVendor, toJson, type VendorContext } from '@/lib/vendor-guard';
-import { isManualReservation, loadVendorReservations, toVendorRow } from '@/lib/vendor-reservations';
+import { isManualReservation, loadVendorReservations, referralBalances, toVendorRow } from '@/lib/vendor-reservations';
 import { createReservaCore, patchReservaCore, type ReservaActorContext } from '@/lib/admin/reservas-core';
 import { normalizeDigits, normalizeEmail } from '@/lib/reservas/code';
 import { manualPassengerSchema, optionalBirthDate, optionalReservationEmail } from '@/lib/reservas/passengers';
@@ -58,7 +58,7 @@ export async function GET(request: Request) {
       .map((p) => toJson({ id: p.id, ...(p.data() as any) }))
       .sort((a: any, b: any) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')));
 
-    const row = toVendorRow(snap);
+    const row = toVendorRow(snap, (await referralBalances(ctx.db, [snap])).get(snap.id) ?? null);
     return NextResponse.json({
       ok: true,
       reservation: {

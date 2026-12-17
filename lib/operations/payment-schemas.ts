@@ -48,9 +48,16 @@ function validSettlementItem(item: { amount: number; expectedBalance?: number; p
     (!item.parts || item.parts.reduce((total, part) => total + part.amount, 0) === item.amount);
 }
 
-export const providerPaymentBatchSchema = z.object({
+const outgoingPayment = z.object({
   requestId: z.string().uuid(), currency: currencySchema, occurredAt: z.string().datetime(),
   method: moneyMethod, note: z.string().trim().max(1000).default(''), receiptUrl: receiptUrl.optional(),
+});
+
+export const vendorPaymentBatchSchema = outgoingPayment.extend({
+  items: z.array(settlementItem.extend({ counterpartyId: id }).refine(validSettlementItem)).min(1).max(200),
+}).refine(({ items }) => new Set(items.map(item => item.reservationId)).size === items.length);
+
+export const providerPaymentBatchSchema = outgoingPayment.extend({
   items: z.array(z.object({ counterpartyId: id, ...settlementItem.shape, expectedBalance: amount.optional() })
     .refine(validSettlementItem)).min(1).max(MAX_PROVIDER_BATCH_SIZE),
 }).refine(({ items }) => items.length > 1 || items[0]?.expectedBalance !== undefined)

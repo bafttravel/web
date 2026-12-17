@@ -20,9 +20,10 @@ export async function readAll(query: Query): Promise<Array<Record<string, unknow
   return rows;
 }
 export async function readOperationsData(db: Firestore) {
-  const [reservations, counterparties, packages, ledger, excursions] = await Promise.all([
+  const [reservations, counterparties, packages, ledger, excursions, vendors] = await Promise.all([
     readAll(db.collection('reservas')), readAll(db.collection('counterparties')),
     readAll(db.collection('paquetes')), readAll(db.collection('operationsLedger')), readAll(db.collection('packageOperations')),
+    readAll(db.collection('vendors').select('bonusPercent')),
   ]);
   const payments: PaymentRecord[] = [];
   // Bounded parallelism; query only existing reservation payment subcollections.
@@ -35,6 +36,7 @@ export async function readOperationsData(db: Firestore) {
   }
   const parties = new Map(counterparties.map((row) => [row.id, row as unknown as Counterparty]));
   const configurations = new Map(excursions.map((row) => [row.id, row as unknown as PackageOperations]));
+  const vendorBonuses = new Map(vendors.map(row => [row.id, Number(row.bonusPercent ?? 0)]));
   const movements = ledger as unknown as LedgerEntry[];
   const movementsByReservation = new Map<string, LedgerEntry[]>();
   for (const entry of movements) {
@@ -44,7 +46,7 @@ export async function readOperationsData(db: Firestore) {
   }
   const pricedReservations = (reservations as unknown as BusinessReservation[]).map((reservation) => {
     const id = commercialPackageId(reservation);
-    return liveCommercialRates(reservation, movementsByReservation.get(reservation.id) ?? [], { parties, excursion: id ? configurations.get(id) : undefined });
+    return liveCommercialRates(reservation, movementsByReservation.get(reservation.id) ?? [], { parties, vendorBonuses, excursion: id ? configurations.get(id) : undefined });
   });
   return { reservations: pricedReservations, counterparties: [...parties.values()], packages, ledger: movements, payments };
 }
@@ -57,10 +59,15 @@ export async function readCommercialCatalogs(db: Firestore, tx: Transaction, res
   const partyIds = [...extraPartyIds, ...reservations.flatMap(({ operations }) =>
     [operations?.sellerHotelId, operations?.pickupHotelId, ...(operations?.providers ?? []).map((provider) => provider.providerId)]),
     ...[...excursions.values()].flatMap(config => (config.providers ?? []).map(provider => provider.providerId))];
-  const parties = await readCounterparties(db, partyIds.filter(validDocumentId), tx);
+  const vendorIds = [...new Set(reservations.map(row => row.referredBy?.vendorId).filter(validDocumentId))];
+  const [parties, vendors] = await Promise.all([
+    readCounterparties(db, partyIds.filter(validDocumentId), tx),
+    vendorIds.length ? tx.getAll(...vendorIds.map(id => db.collection('vendors').doc(id))) : [],
+  ]);
+  const vendorBonuses = new Map(vendors.filter(doc => doc.exists).map(doc => [doc.id, Number(doc.data()?.bonusPercent ?? 0)]));
   return (reservation: BusinessReservation) => {
     const id = commercialPackageId(reservation);
-    return { parties, excursion: id ? excursions.get(id) : undefined };
+    return { parties, vendorBonuses, excursion: id ? excursions.get(id) : undefined };
   };
 }
 

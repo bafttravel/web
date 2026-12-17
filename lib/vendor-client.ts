@@ -1,6 +1,6 @@
 import type { User } from 'firebase/auth';
 
-export type PayoutStatus = 'pending' | 'accrued' | 'paid' | 'cancelled';
+export type PayoutStatus = 'pending' | 'accrued' | 'partial' | 'paid' | 'cancelled' | 'review';
 
 export type VendorReservationRow = {
   id: string;
@@ -19,7 +19,12 @@ export type VendorReservationRow = {
   canEdit: boolean;
   referredBy: {
     code: string | null;
-    commissionAmount: number;
+    commissionAmount: number | null;
+    baseCommission: number | null;
+    bonusAmount: number | null;
+    bonusPercent: number;
+    paid: number | null;
+    payable: number | null;
     commissionCurrency: string | null;
     payoutStatus: PayoutStatus;
   };
@@ -62,8 +67,8 @@ export type VendorLinkRow = {
   experienceSlug?: string;
   createdAt: string | null;
   salesCount: number;
-  revenueByCurrency: Record<'ars' | 'brl' | 'usd', number>;
-  commissionByCurrency: Record<'ars' | 'brl' | 'usd', number>;
+  revenueByCurrency: Record<'ars' | 'brl' | 'usd' | 'eur', number>;
+  commissionByCurrency: Record<'ars' | 'brl' | 'usd' | 'eur', number>;
 };
 
 export type VendorPackageOption = { id: string; title: string; slug: string };
@@ -113,7 +118,8 @@ export async function fetchVendorReservation(user: User, id: string): Promise<Ve
 
 /* ---------- formato y etiquetas ---------- */
 
-export function formatMoney(cents: number, currency: string): string {
+export function formatMoney(cents: number | null, currency: string): string {
+  if (cents === null || !currency) return 'Por revisar';
   const code = String(currency || 'ars').toUpperCase();
   try {
     return new Intl.NumberFormat('es-AR', { style: 'currency', currency: code, maximumFractionDigits: 2 }).format((cents || 0) / 100);
@@ -136,6 +142,8 @@ export const STATUS_LABEL: Record<string, string> = {
 };
 
 export const PAYOUT_LABEL: Record<string, string> = {
+  partial: 'Pago parcial',
+  review: 'Por revisar',
   pending: 'Pendiente',
   accrued: 'Devengada',
   paid: 'Pagada',
@@ -150,6 +158,8 @@ export const STATUS_TONE: Record<string, string> = {
 };
 
 export const PAYOUT_TONE: Record<string, string> = {
+  partial: 'bg-sky-50 text-sky-700 ring-sky-200',
+  review: 'bg-amber-50 text-amber-700 ring-amber-200',
   pending: 'bg-amber-50 text-amber-700 ring-amber-200',
   accrued: 'bg-sky-50 text-sky-700 ring-sky-200',
   paid: 'bg-emerald-50 text-emerald-700 ring-emerald-200',

@@ -275,6 +275,7 @@ function normalizePaymentMovementMethod(method: string, movementType: z.infer<ty
 }
 
 async function resolveReservationReferralAssignment(params: {
+  currency?: string;
   packageId: string;
   amountTotal: number;
   people: number;
@@ -322,6 +323,7 @@ async function resolveReservationReferralAssignment(params: {
       throw new Error('El vendedor no tiene habilitado este paquete.');
     }
     const comm = computeCommission({
+      currency: params.currency,
       amountTotal: params.amountTotal,
       people: params.people,
       vendor,
@@ -351,6 +353,7 @@ async function resolveReservationReferralAssignment(params: {
       throw new Error('El vendedor seleccionado no opera este paquete.');
     }
     const comm = computeCommission({
+      currency: params.currency,
       amountTotal: params.amountTotal,
       people: params.people,
       vendor,
@@ -642,6 +645,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
     const paymentDate = AdminTimestamp.fromDate(initialDate.date);
 
     const referredBy = await resolveReservationReferralAssignment({
+      currency,
       packageId: paquete.id,
       amountTotal: repriced.subtotalAmount,
       people,
@@ -1113,6 +1117,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
       const firestore = adminDb;
       if (!firestore) throw new Error('Firestore Admin no disponible.');
       const referredBy = payload.clearReferredBy ? null : await resolveReservationReferralAssignment({
+        currency: reservation.currency,
         packageId: String(reservation.packageId ?? reservation.experienceId ?? ''),
         amountTotal: reservation.amountTotal ?? 0,
         people: reservation.people ?? 0,
@@ -1128,7 +1133,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         const changed = await firestore.runTransaction(async (tx) => {
           const current = (await tx.get(ref)).data();
           if (!current) throw new Error('La reserva no existe.');
-          if (current.referredBy?.payoutStatus === 'paid') return false;
+          if (current.referredBy?.payoutStatus === 'paid' || current.referredBy?.paidAmount > 0) return false;
           tx.update(ref, { referredBy, updatedAt: AdminTimestamp.now() });
           if (ctx.audit) appendAuditEvent(firestore, tx, ctx.audit, {
             module: 'commissions', action: 'update', recordId: ref.id, label: current.reservationCode || ref.id,
@@ -1136,7 +1141,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
           });
           return true;
         });
-        if (!changed) return NextResponse.json({ error: 'No se puede cambiar el vendedor de una comisión ya liquidada.' }, { status: 409 });
+        if (!changed) return NextResponse.json({ error: 'No se puede cambiar el vendedor de una comisión con pagos registrados.' }, { status: 409 });
       }
     }
 
