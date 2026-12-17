@@ -26,9 +26,20 @@ No hay importación ni migración del sistema antiguo.
 
 Los importes operativos se almacenan en centavos enteros. Los valores de tarifas fijas en formularios se expresan en unidades de moneda y se convierten al calcular. Nunca se suman ARS, USD, BRL y EUR. Una tarifa fija en otra moneda impide afirmar un margen hasta resolver la condición; no se aplica un tipo de cambio implícito.
 
-En Pagos, el panel y sus Excel muestran centavos solo cuando existen. Al abrir una reserva se propone el saldo completo. Podés editar el importe para registrar un parcial y consultar el saldo restante. El lápiz permite revisar las reservas habilitadas y ajustar cada importe. Cada lote admite hasta 50 pagos a proveedores o 250 reservas del mismo hotel, siempre en una sola moneda. En hoteles podés ampliar la selección a todas las excursiones dentro del rango de fechas.
+En Pagos, el panel y sus Excel muestran centavos solo cuando existen. Al abrir una reserva se propone el saldo completo. Podés editar el importe para registrar un parcial y consultar el saldo restante. El lápiz abre la selección ampliada y conserva el importe que ingresaste.
 
-**Pago combinado** reparte el total entre medios por importe o porcentaje. Cada reserva conserva su importe y se registra un movimiento por medio utilizado, con fecha, nota y comprobante compartidos. Las entregas del hotel admiten efectivo y transferencia. Las compensaciones cruzan saldos del mismo hotel y moneda sin movimiento de dinero. Si cambia el saldo disponible al confirmar, se rechaza el lote completo antes de registrar movimientos.
+### Pagos y cobros por lote
+
+**Pagar selección** y las acciones agrupadas de pago o cobro abren **Reservas pendientes** junto al resumen. En celular, el total y los botones de confirmación quedan al pie.
+
+- Buscá por código, excursión, pasajero, fecha o proveedor. La selección general afecta las filas visibles. Las reservas marcadas que quedan fuera de la búsqueda conservan sus importes y siguen incluidas en el total. Usá **Ver seleccionadas** para revisarlas o **Ver todas las excursiones** para ampliar el listado dentro del rango de fechas.
+- Editá el importe de cada reserva para pagar o cobrar una parte. El resumen muestra el saldo restante. **Usar saldo completo** restaura el importe inicial de esa fila.
+- Cada lote usa una sola moneda. Podés incluir hasta **50 reservas de proveedores**, con un solo proveedor por reserva y subtotales por proveedor, o **250 reservas de un mismo hotel**. Si el grupo supera el límite, elegí las reservas del primer lote antes de confirmar.
+- En un lote de una sola contraparte, **Cambiar** permite elegir otra con saldo habilitado. El cambio limpia la selección, la nota y el comprobante, y restablece el medio inicial: transferencia para pagos y efectivo para cobros.
+
+**Pago combinado** y **Cobro combinado** reparten el total entre medios. Si editás la selección, los porcentajes se recalculan sobre el nuevo total. Si usás importes fijos, ajustalos hasta que coincidan con el total. Cada reserva conserva su importe y se registra un movimiento por medio utilizado, con fecha, nota y comprobante compartidos. Las entregas del hotel admiten efectivo y transferencia. Las compensaciones cruzan saldos del mismo hotel y moneda sin movimiento de dinero. Si cambia el saldo disponible al confirmar, se rechaza el lote completo antes de registrar movimientos.
+
+### Comisiones
 
 La comisión hotelera se calcula sobre la base de la excursión de la reserva —sin adicionales—, sin depender de cuánto haya pagado el pasajero. Las reservas canceladas no generan comisión; sus cobros y entregas previos siguen pudiendo liquidarse. Descuentos y devoluciones ajustan la base. El medio indicado en la reserva selecciona la regla: efectivo/pesos, depósito/transferencia o tarjeta. Las tarifas fijas deben estar en la moneda de la reserva. Las condiciones antiguas con una única regla bancaria se conservan como respaldo para depósito y tarjeta.
 

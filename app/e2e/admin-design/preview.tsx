@@ -76,7 +76,7 @@ function ExcursionHotelsPreview({ hotels }: { hotels: Counterparty[] }) {
   </form>;
 }
 
-export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashboard' | 'hotels' | 'providers' | 'finance' | 'commissions' | 'datepickers' | 'uploads' | 'manual-reservation' | 'reservation-form' | 'voucher' | 'emails' | 'communication' | 'excursion-hotels' | 'excursion-create' | 'excursion-edit'; legacy?: 'referral' | 'currencies' | 'extras' }) {
+export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashboard' | 'hotels' | 'providers' | 'finance' | 'commissions' | 'datepickers' | 'uploads' | 'manual-reservation' | 'reservation-form' | 'voucher' | 'emails' | 'communication' | 'excursion-hotels' | 'excursion-create' | 'excursion-edit'; legacy?: 'referral' | 'currencies' | 'extras' | 'large-batch' }) {
   const [selected, setSelected] = useState<string[]>([]);
   const data = useMemo(() => {
     const fixture = fixtureData();
@@ -89,6 +89,13 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
       fixture.reservations[0].operations!.providers = [];
     }
     if (screen === 'finance') {
+      if (legacy === 'large-batch') {
+        for (let i = 0; i < 251; i++) {
+          const id = `batch-${i}`;
+          fixture.reservations.push({ ...fixture.reservations[6], id, reservationCode: `LOTE-${2000 + i}` });
+          fixture.payments.push({ ...fixture.payments[6], id: `payment-${id}`, reservationId: id });
+        }
+      }
       if (legacy === 'currencies') {
         for (const i of [3, 6, 9]) {
           const row = fixture.reservations[i];

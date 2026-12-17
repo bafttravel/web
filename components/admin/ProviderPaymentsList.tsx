@@ -18,7 +18,7 @@ type Props = {
   busy: boolean;
   emptyMessage: string;
   view: (row: Row, trigger: HTMLButtonElement) => void;
-  pay: (rows: Row[], clearSelection: () => void) => void;
+  pay: (rows: Row[], batch: boolean, clearSelection: () => void) => void;
 };
 
 function ProviderAmounts({ netSale, commission, pending, money, partial, grouped }: Pick<ProviderPaymentRow, 'netSale' | 'commission' | 'pending'> & {
@@ -67,7 +67,7 @@ export default function ProviderPaymentsList({ rows, groups, sort, busy, emptyMe
     }
     setSelected(next);
   };
-  const start = (items: Row[]) => pay(items, () => setSelected(new Set()));
+  const start = (items: Row[], batch: boolean) => pay(items, batch, () => setSelected(new Set()));
 
   const renderRow = (row: Row) => {
     const { format: money, code } = row.book;
@@ -86,7 +86,7 @@ export default function ProviderPaymentsList({ rows, groups, sort, busy, emptyMe
         {!!row.paymentExcess && <span className="admin-balance-review">Pago excedente: {money(row.paymentExcess)}</span>}
       </div></td>
       <td role="cell" data-label="Acciones"><div className="liquidation-row-actions">
-        {canPay && <Button size="icon-sm" variant="outline" title="Pagar" aria-label="Pagar" aria-haspopup="dialog" disabled={busy} onClick={() => start([row])}>
+        {canPay && <Button size="icon-sm" variant="outline" title="Pagar" aria-label="Pagar" aria-haspopup="dialog" disabled={busy} onClick={() => start([row], false)}>
           <CurrencyDollar size={16} weight="bold" aria-hidden="true" />
         </Button>}
         <Button size="icon-sm" variant="outline" title="Ver detalle" aria-haspopup="dialog" aria-label={`Ver detalle de la reserva ${row.reservationCode}`}
@@ -98,7 +98,7 @@ export default function ProviderPaymentsList({ rows, groups, sort, busy, emptyMe
   return <div className="space-y-3">
     {selection.length > 0 && <div className="admin-provider-selection">
        <p role="status">{selection.length} {selection.length === 1 ? 'fila seleccionada' : 'filas seleccionadas'} · <strong>{selection[0].book.format(selection.reduce((sum, row) => sum + (row.pending ?? 0), 0))}</strong></p>
-      <Button disabled={busy} aria-haspopup="dialog" onClick={() => start(selection)}>
+      <Button disabled={busy} aria-haspopup="dialog" onClick={() => start(selection, true)}>
         <CurrencyDollar size={16} weight="bold" aria-hidden="true" />Pagar selección ({selection.length})
       </Button>
       <Button variant="ghost" disabled={busy} onClick={() => setSelected(new Set())}>Limpiar selección</Button>
@@ -143,9 +143,9 @@ export default function ProviderPaymentsList({ rows, groups, sort, busy, emptyMe
                   <ProviderStatus key={status} status={status} count={group.statuses.size > 1 ? count : undefined} />)}
               </div></td>
               <td role="cell" data-label="Acciones"><div className="liquidation-row-actions">
-                {paymentRows.length > 0 && paymentRows.length <= MAX_PROVIDER_BATCH_SIZE && <Button size="icon-sm" variant="outline"
+                {paymentRows.length > 0 && <Button size="icon-sm" variant="outline"
                   title={paymentLabel} aria-label={paymentLabel} aria-haspopup="dialog" disabled={busy}
-                  onClick={() => start(paymentRows)}>
+                  onClick={() => start(paymentRows, true)}>
                   <CurrencyDollar size={16} weight="bold" aria-hidden="true" />
                 </Button>}
                 <Button size="icon-sm" variant="outline" title={label} aria-label={`${label} de ${group.name}`} aria-expanded={open}

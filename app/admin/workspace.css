@@ -782,8 +782,7 @@ body[data-admin-ui='true'] .settlement-dialog {
 }
 .settlement-number:focus-within { border-color: var(--settlement-blue); box-shadow: 0 0 0 2px var(--admin-accent-soft); }
 .settlement-number[data-invalid='true'] { border-color: #be314b; }
-body[data-admin-ui='true'] [role='dialog'].settlement-dialog .settlement-number input[type='text'],
-.settlement-number button { flex: 1; min-width: 0; font: inherit; height: auto; padding: 0; background: transparent; text-align: left; outline: none; }
+body[data-admin-ui='true'] [role='dialog'].settlement-dialog .settlement-number input[type='text'] { flex: 1; min-width: 0; font: inherit; height: auto; padding: 0; background: transparent; text-align: left; outline: none; }
 .settlement-number strong { font-size: var(--admin-text-caption); color: var(--settlement-blue); background: var(--admin-accent-soft); padding: 5px 9px; border-radius: 6px; }
 .settlement-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 14px; }
 .settlement-controls > p { align-self: center; color: var(--admin-muted); }
@@ -802,18 +801,93 @@ body[data-admin-ui='true'] [role='dialog'] .settlement-footer [data-slot='button
   @keyframes settlement-reveal { from { opacity: 0; transform: translateY(-4px); } }
 }
 .hotel-settlement-field { display: grid; gap: 5px; min-width: 0; }
-.hotel-settlement-select-all { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; }
-.hotel-settlement-reservations { max-height: min(40dvh, 400px); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--admin-border); border-radius: 9px; }
-.hotel-settlement-reservations > li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(130px, 32%); gap: 6px 12px; padding: 9px 12px; border-bottom: 1px solid var(--admin-border); }
-.hotel-settlement-reservations > li:last-child { border-bottom: 0; }
-.hotel-settlement-reservations > li[data-selected='true'] { background: var(--admin-accent-soft); }
-.hotel-settlement-reservation { display: flex; align-items: start; gap: 8px; min-width: 0; cursor: pointer; overflow-wrap: anywhere; }
-.hotel-settlement-reservation input { margin-top: 4px; flex: none; }
-.hotel-settlement-reservation .finance-detail-caption { display: block; }
-.hotel-settlement-value { display: grid; align-content: start; gap: 4px; min-width: 0; }
-.hotel-settlement-value input { font-variant-numeric: tabular-nums; }
-.hotel-settlement-form input[type='checkbox'] { accent-color: var(--admin-primary); }
-body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { outline: 1px solid #be314b; }
+
+/* The batch editor keeps the account, reservation list and live total in view together. */
+body[data-admin-ui='true'] .settlement-dialog.settlement-batch {
+  --settlement-pad: 24px;
+  --batch-line: #d5dfeb;
+  --batch-input: #b7c7da;
+  width: 94vw; max-width: 1100px; height: min(760px, 92dvh); max-height: 92dvh; border-radius: 16px;
+}
+body[data-admin-ui='true'] [role='dialog'].settlement-batch .settlement-header h2 { font-size: var(--admin-text-title); font-weight: 700; }
+.settlement-batch .settlement-header { padding-block: 16px 12px; }
+.settlement-batch .settlement-card { flex-wrap: wrap; background: #eaf5ff; padding: 12px 18px; }
+.settlement-batch .settlement-card .batch-change { display: inline-flex; width: auto; padding: 0 6px; gap: 6px; font-weight: 600; }
+.batch-change[aria-expanded='true'] svg { transform: rotate(180deg); }
+.settlement-batch .settlement-card > .admin-catalog-select { flex: 1 0 100%; }
+.settlement-batch .settlement-card .admin-catalog-select input { background: white; }
+.batch-panels { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 24px; min-height: 0; }
+.settlement-batch :is(.batch-tools, .batch-summary) h3 { display: flex; align-items: center; gap: 10px; font-size: var(--admin-text-section); line-height: 1.4; font-weight: 700; }
+.batch-reservations { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
+.batch-tools { display: grid; gap: 10px; padding-top: 8px; }
+.batch-tools > .settlement-between { min-height: 34px; }
+.batch-tools h3 span { color: var(--settlement-blue); font-size: var(--admin-text-body); padding: 2px 10px; border-radius: 20px; background: #e5f1ff; }
+.batch-search { position: relative; }
+.batch-search svg { position: absolute; inset: 50% auto auto 13px; transform: translateY(-50%); color: var(--admin-muted); pointer-events: none; }
+body[data-admin-ui='true'] [role='dialog'].settlement-batch .batch-search input[type='search'],
+body[data-admin-ui='true'] [role='dialog'].settlement-batch .batch-summary :is(select, textarea, .admin-datepicker-trigger, input:not([type='file'], .admin-date-validation)) {
+  background-color: white; border: 1px solid var(--batch-input); min-height: 42px; border-radius: 8px; min-width: 0;
+}
+body[data-admin-ui='true'] [role='dialog'].settlement-batch .batch-search input[type='search'] { padding-left: 42px; }
+body[data-admin-ui='true'] [role='dialog'].settlement-batch :is(.batch-summary, .batch-tools, .batch-rows) label { color: var(--admin-ink); font-weight: 600; }
+.batch-columns, .batch-rows > li { display: grid; grid-template-columns: minmax(0, 1fr) clamp(152px, 34%, 204px); align-items: center; gap: 6px 14px; border-bottom: 1px solid var(--batch-line); }
+.batch-columns { padding: 5px 4px 10px; font-weight: 600; }
+.batch-columns > span { text-align: right; }
+.batch-check { display: flex; align-items: center; gap: 12px; min-height: 28px; min-width: 0; cursor: pointer; }
+.batch-check input { width: 19px; height: 19px; flex: none; accent-color: var(--settlement-blue); cursor: pointer; }
+.batch-check:has(input:disabled), .batch-check input:disabled { cursor: default; }
+.batch-tools > .batch-check { flex-wrap: wrap; gap: 6px 12px; }
+.batch-tools .settlement-caption { margin: 0; }
+.batch-rows { flex: 1; min-height: 80px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.batch-rows > li { min-height: 68px; padding: 10px 4px; }
+.batch-rows > li:hover { background: #f6faff; }
+.batch-rows .batch-check { align-self: stretch; }
+.batch-rows strong { display: block; font-weight: 650; }
+.batch-detail { display: block; margin-top: 2px; color: var(--admin-muted); font-size: var(--admin-text-caption); font-weight: 450; line-height: 1.45; }
+.batch-value { text-align: right; font-size: var(--admin-text-caption); color: var(--admin-muted); font-variant-numeric: tabular-nums; }
+.batch-pending { font-size: var(--admin-text-body); padding-right: 12px; font-weight: 550; }
+.batch-input { display: flex; align-items: center; justify-content: flex-end; gap: 4px; background: white; border: 1px solid var(--batch-input); border-radius: 8px; padding-inline: 12px; margin-block: 1px; cursor: text; }
+.batch-input:focus-within { border-color: var(--settlement-blue); box-shadow: 0 0 0 2px var(--admin-accent-soft); }
+.batch-input[data-invalid='true'] { border-color: #be314b; }
+body[data-admin-ui='true'] [role='dialog'].settlement-batch .batch-input input[type='text'] { field-sizing: content; width: auto; min-width: 1ch; font: inherit; padding: 0; outline: 0; box-shadow: none; background: transparent; text-align: right; }
+.batch-input + div { display: grid; justify-items: end; margin-top: 4px; }
+.batch-value .settlement-link { min-height: 24px; }
+.settlement-batch .batch-notice, .settlement-batch .batch-help { color: var(--admin-muted); font-size: var(--admin-text-caption); }
+.batch-help { display: flex; align-items: center; gap: 8px; padding: 12px 0 4px 4px; }
+.batch-help svg { flex: none; }
+.batch-summary, .batch-settings { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-height: 0; gap: 16px; }
+.batch-summary { background: #f1f6fc; border-radius: 12px; padding: 18px 22px; }
+.batch-summary > header { padding-bottom: 16px; border-bottom: 1px solid #cbd8e7; }
+.batch-summary header p { margin-top: 5px; color: var(--admin-muted); }
+.batch-summary header .admin-balance-review, .batch-input + div .admin-balance-review { color: #aa2640; font-size: var(--admin-text-caption); }
+.batch-summary .settlement-number { gap: 12px; margin-top: 10px; padding: 0; border: 0; font-weight: 700; letter-spacing: -.025em; line-height: 1.3; }
+.batch-summary .settlement-number[data-long='true'] { font-size: var(--admin-text-title); }
+.batch-summary .settlement-number strong { color: #394963; background: #e0eaf5; letter-spacing: 0; font-weight: 600; }
+.batch-remaining { display: grid; gap: 4px; margin-top: 12px; color: var(--admin-muted); font-size: var(--admin-text-caption); }
+.batch-summary .settlement-groups { padding-bottom: 10px; border-bottom: 1px solid var(--batch-line); }
+.batch-summary .settlement-controls { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.batch-summary .settlement-extras { flex-direction: column; align-items: flex-start; gap: 2px; }
+.batch-summary .settlement-extras button { gap: 10px; }
+.batch-summary .settlement-extras svg { width: 19px; height: 19px; }
+.batch-summary .finance-edit-allocation-summary { background: white; }
+body[data-admin-ui='true'] [role='dialog'].settlement-batch .admin-file-dropzone { gap: 8px; padding: 10px; background: white; }
+.settlement-batch .settlement-footer { border-color: var(--batch-line); }
+body[data-admin-ui='true'] [role='dialog'].settlement-batch .settlement-footer [data-slot='button'] { min-height: 44px; font-weight: 600; }
+body[data-admin-ui='true'] [role='dialog'].settlement-batch .settlement-footer [type='submit'] { padding-inline: 20px; }
+.batch-mobile-total { display: none; }
+@media (min-width: 900px) and (min-height: 640px) {
+  .settlement-batch .settlement-scroll { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); overflow: hidden; }
+  .settlement-batch .settlement-body { grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
+  .batch-summary { grid-template-rows: auto minmax(86px, 1fr); overflow-y: auto; }
+  .batch-settings { overflow-y: auto; scrollbar-width: thin; margin: -4px -10px; padding: 4px 10px; }
+}
+@media (max-width: 899px), (max-height: 639px) {
+  .batch-panels { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .batch-reservations, .batch-summary { overflow: visible; }
+  .batch-rows { flex: auto; max-height: 48dvh; overscroll-behavior: auto; }
+  .batch-mobile-total { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+  .batch-mobile-total strong { font-size: var(--admin-text-section); }
+}
 @media (max-width: 520px) {
   body[data-admin-ui='true'] .settlement-dialog { --settlement-pad: 16px; width: calc(100% - 16px); max-height: calc(100dvh - 16px); }
   .settlement-header, .settlement-footer { padding-block: 10px; }
@@ -828,7 +902,23 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
   .settlement-footer [type='submit'] { flex: 1; }
   .settlement-extras { gap: 0 14px; }
   .settlement-extras button { min-height: 40px; }
-  .hotel-settlement-reservations > li { grid-template-columns: minmax(0, 1fr) minmax(104px, 31%); padding-inline: 8px; }
+  body[data-admin-ui='true'] .settlement-dialog.settlement-batch { --settlement-pad: 14px; width: calc(100% - 12px); height: calc(100dvh - 12px); max-height: calc(100dvh - 12px); }
+  .settlement-batch .settlement-header { padding-block: 8px; }
+  body[data-admin-ui='true'] [role='dialog'].settlement-batch .settlement-header h2 { font-size: var(--admin-text-section); }
+  .settlement-batch .settlement-card { padding: 10px; gap: 7px; }
+  .settlement-batch .settlement-card h3, .batch-tools .settlement-link { font-size: var(--admin-text-body); }
+  .settlement-batch .settlement-card .batch-change { padding: 0; gap: 3px; font-size: var(--admin-text-caption); }
+  .batch-tools { padding-top: 0; gap: 6px; }
+  .batch-tools .settlement-link { min-height: 28px; }
+  .batch-columns, .batch-rows > li { grid-template-columns: minmax(0, 1fr); padding-inline: 2px; }
+  .batch-columns > span { display: none; }
+  .batch-value { padding-left: 31px; }
+  .batch-rows .batch-check { align-items: start; }
+  .batch-rows .batch-check input { margin-top: 1px; }
+  .batch-value .settlement-link { min-height: 32px; }
+  .batch-summary { padding: 14px; }
+  .batch-summary .settlement-number[data-long='true'] { font-size: var(--admin-text-section); }
+  body[data-admin-ui='true'] [role='dialog'].settlement-batch .settlement-footer [type='submit'] { padding-inline: 8px; }
 }
 .finance-detail-amounts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .finance-detail-amounts[data-columns='two'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }

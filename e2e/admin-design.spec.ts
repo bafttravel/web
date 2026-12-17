@@ -1736,7 +1736,7 @@ test('hotel receipt selects filtered reservations, allows partial amounts, and e
   await chooseCatalog(excursion, 'Perito Moreno');
   const hotel = page.locator('.admin-hotel-account-row').filter({ hasText: 'Hotel Lago Austral' });
   await hotel.getByRole('button', { name: 'Cobrar', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Pago de hotel a BAFT', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Cobro a hotel', exact: true });
   const choices = dialog.getByRole('list', { name: 'Reservas del movimiento' });
   const confirm = dialog.getByRole('button', { name: /^Registrar (\d+ )?cobros?$/ });
   await expect(confirm).toBeInViewport();
@@ -1745,8 +1745,9 @@ test('hotel receipt selects filtered reservations, allows partial amounts, and e
   await expect(dialog.getByRole('combobox', { name: 'Medio del movimiento' })).toHaveValue('cash');
   await expect(confirm).toBeDisabled();
   await dialog.getByRole('checkbox', { name: 'Seleccionar todas las visibles' }).check();
-  const total = dialog.locator('.hotel-settlement-total');
-  await expect(total).toHaveText(/3 reservas seleccionadas · Total: \$\s*259\.000 ARS$/);
+  const total = dialog.getByRole('complementary', { name: 'Resumen del cobro' });
+  await expect(total).toContainText('3 reservas seleccionadas');
+  await expect(total.locator('.settlement-number')).toHaveText(/\$\s*259\.000ARS$/);
   const amount = dialog.getByRole('textbox', { name: 'Importe de DEMO-1000', exact: true });
   await amount.fill('43001');
   await expect(confirm).toBeDisabled();
@@ -1759,7 +1760,7 @@ test('hotel receipt selects filtered reservations, allows partial amounts, and e
   await expect(choices.getByRole('listitem')).toHaveCount(1);
   await dialog.getByRole('checkbox', { name: 'Seleccionar DEMO-1006', exact: true }).check();
   await expect(total).toContainText('4 reservas seleccionadas');
-  await expect(total).toContainText('3 fuera de la vista');
+  await expect(dialog).toContainText('3 seleccionadas fuera de la vista');
   await dialog.getByRole('button', { name: 'Ver seleccionadas' }).click();
   await expect(choices.getByRole('listitem')).toHaveCount(4);
   await expect(amount).toHaveValue('42.999,50');
@@ -1853,7 +1854,8 @@ test('payment grouping keeps filtered amounts and opens actions on the correct r
   await rows.getByRole('button', { name: 'Ver reservas de Navegaciones del Sur' }).click();
   await providerRow(page).getByRole('checkbox').check();
   await rows.getByRole('button', { name: 'Pagar selección de Navegaciones del Sur (1)' }).click();
-  await expect(dialog.locator('.settlement-card')).toContainText('DEMO-1001');
+  await expect(dialog.locator('.batch-rows li[data-selected=true]')).toHaveCount(1);
+  await expect(dialog.locator('.batch-rows li[data-selected=true]')).toContainText('DEMO-1001');
   await dialog.getByRole('button', { name: 'Cancelar' }).click();
   await byReservation.click();
   await expect(providerRow(page).getByRole('checkbox')).toBeChecked();
@@ -1928,7 +1930,7 @@ test('provider payment table offers one selection and confirms amounts grouped b
   await expect(paySelected.locator('svg')).toBeVisible();
   await expect(page.locator('.admin-provider-selection')).toContainText(/251\.000/);
   await paySelected.click();
-  const dialog = page.getByRole('dialog', { name: 'Registrar pagos seleccionados' });
+  const dialog = page.getByRole('dialog', { name: 'Pago a proveedores', exact: true });
   await expect(dialog.locator('.settlement-number')).toHaveText(/251\.000ARS$/);
   const groups = dialog.getByRole('list', { name: 'Subtotales por proveedor' });
   await expect(groups.getByRole('heading', { name: 'Guías de la Patagonia' })).toBeVisible();
@@ -1936,10 +1938,10 @@ test('provider payment table offers one selection and confirms amounts grouped b
   await expect(groups).toContainText('105.000');
   await expect(groups).toContainText('146.000');
   await expect(groups).not.toContainText(',00');
-  await dialog.getByRole('button', { name: 'Editar selección de reservas' }).click();
+  await expect(dialog.getByRole('button', { name: 'Editar selección de reservas' })).toHaveCount(0);
   await dialog.getByRole('textbox', { name: 'Importe de DEMO-1001' }).fill('100000');
   await expect(groups).toContainText('100.000');
-  await dialog.getByRole('button', { name: 'Editar selección de reservas' }).click();
+  await expect(dialog.getByRole('button', { name: 'Cambiar', exact: true })).toHaveCount(0);
   await expect(dialog.locator('.settlement-number')).toHaveText(/246\.000ARS$/);
   await expect(dialog.getByRole('button', { name: 'Registrar 2 pagos' })).toBeEnabled();
   await dialog.getByRole('button', { name: 'Cancelar', exact: true }).click();
@@ -2058,6 +2060,134 @@ test('hotel balances lead to the matching settlement and offsets stay with the s
   await expect(dialog.getByRole('textbox', { name: 'Importe del movimiento' })).toHaveValue('17.400');
   await readyForScreenshot(page);
   await page.screenshot({ path: testInfo.outputPath('admin_pagos_liquidacion_dialog.png'), fullPage: true });
+});
+
+test('batch payment expands an individual payment, preserves partial amounts and resets on supplier change', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.goto('/e2e/admin-design?screen=finance');
+  await providerRow(page).getByRole('button', { name: 'Pagar', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Importe del movimiento').fill('90.000,25');
+  await dialog.getByRole('button', { name: 'Editar selección de reservas' }).click();
+  const list = dialog.getByRole('list', { name: 'Reservas del movimiento' });
+  const summary = dialog.getByRole('complementary', { name: 'Resumen del pago' });
+  const amount = dialog.getByLabel('Importe de DEMO-1001');
+  const submit = dialog.getByRole('button', { name: /^Registrar/ });
+  const search = dialog.getByRole('searchbox');
+  await expect(amount).toHaveValue('90.000,25');
+  await expect(summary).toContainText('14.999,75');
+  await expect(dialog.getByRole('checkbox', { name: 'Seleccionar todas las visibles' })).toHaveJSProperty('indeterminate', true);
+  await search.fill('#DEMO-1004 acompañante');
+  await list.getByRole('checkbox').check();
+  await expect(summary).toContainText('2 reservas seleccionadas');
+  await expect(dialog).toContainText('1 seleccionada fuera de la vista');
+  await search.clear();
+  await expect(amount).toHaveValue('90.000,25');
+  await list.getByRole('button', { name: 'Usar saldo completo' }).click();
+  await expect(amount).toHaveValue('105.000');
+  await expect(summary).not.toContainText('Saldo restante');
+  await list.getByRole('checkbox', { name: 'Seleccionar DEMO-1005' }).check();
+  await list.getByRole('checkbox', { name: 'Seleccionar DEMO-1006' }).check();
+  await expect(summary).toContainText('4 reservas seleccionadas');
+  await readyForScreenshot(page);
+  await dialog.screenshot({ path: testInfo.outputPath('proveedor-lote.png'), animations: 'disabled' });
+  for (const width of [1440, 1280, 1024, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: width === 1440 ? 960 : 744 });
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    for (const area of [dialog, dialog.locator('.settlement-scroll'), list, summary]) {
+      expect(await area.evaluate(el => el.scrollWidth <= el.clientWidth), `Ancho ${width}`).toBe(true);
+    }
+    if (width >= 900) {
+      expect((await list.boundingBox())!.x + (await list.boundingBox())!.width).toBeLessThan((await summary.boundingBox())!.x);
+      await expect(summary.locator('.settlement-number')).toBeInViewport();
+    } else await expect(dialog.locator('.batch-mobile-total')).toBeInViewport();
+    if (width === 390) await dialog.screenshot({ path: testInfo.outputPath('proveedor-lote-movil.png') });
+  }
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await summary.getByRole('combobox', { name: 'Medio del movimiento' }).selectOption('combined');
+  await expect(summary.getByLabel('Importe de Transferencia')).toHaveValue('265.500');
+  await expect(submit).toBeEnabled();
+  await amount.fill('100000');
+  await expect(submit).toBeDisabled();
+  await expect(summary).toContainText(/Excedente: \$\s*5\.000/);
+  await summary.getByLabel('Distribución del pago').selectOption('percent');
+  await summary.getByLabel('Porcentaje de Transferencia').fill('75');
+  await summary.getByLabel('Porcentaje de Efectivo').fill('25');
+  await amount.fill('80.000,05');
+  await expect(submit).toBeEnabled();
+  await summary.getByRole('button', { name: 'Agregar nota' }).click();
+  await summary.getByLabel('Nota', { exact: true }).fill('Nota de Navegaciones');
+  await summary.getByRole('button', { name: 'Adjuntar comprobante' }).click();
+  await expect(summary.locator('.settlement-number')).toBeInViewport({ ratio: 1 });
+  await expect(summary.locator('.admin-file-label')).toBeInViewport();
+  await summary.locator('input[type=file]').setInputFiles({ name: 'recibo.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') });
+  await expect(summary.getByRole('link', { name: 'Ver comprobante' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cambiar', exact: true }).click();
+  await chooseCatalog(dialog.getByRole('combobox', { name: 'Cambiar proveedor' }), 'Guías de la Patagonia');
+  await expect(dialog.locator('.settlement-card')).toContainText('Guías de la Patagonia');
+  await expect(list).not.toContainText('DEMO-1001');
+  await expect(summary).toContainText('0 reservas seleccionadas');
+  await expect(summary.getByRole('button', { name: 'Agregar nota' })).toBeVisible();
+  await expect(summary.getByRole('button', { name: 'Adjuntar comprobante' })).toBeVisible();
+  await expect(summary.getByRole('combobox', { name: 'Medio del movimiento' })).toHaveValue('transfer');
+  await expect(submit).toBeDisabled();
+  await list.getByRole('checkbox', { name: 'Seleccionar DEMO-1002' }).check();
+  await expect(summary.locator('.settlement-number')).toContainText('146.000');
+  await expect(submit).toBeEnabled();
+});
+
+test('batch payments cap reservations at 50 for suppliers or 250 for a hotel including hidden rows', async ({ page }) => {
+  await page.goto('/e2e/admin-design?screen=finance&legacy=large-batch');
+  await page.getByRole('button', { name: 'Por proveedor', exact: true }).click();
+  await page.getByRole('button', { name: 'Pagar a Navegaciones del Sur' }).click();
+  const dialog = page.getByRole('dialog');
+  const list = dialog.getByRole('list', { name: 'Reservas del movimiento' });
+  for (const limit of [50, 250]) {
+    if (limit === 250) {
+      await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
+      await page.getByRole('button', { name: 'Por hotel', exact: true }).click();
+      await page.locator('.admin-hotel-account-row').filter({ hasText: 'Hotel Lago Austral' })
+        .getByRole('button', { name: 'Cobrar', exact: true }).click();
+    }
+    const submit = dialog.getByRole('button', { name: /^Registrar/ });
+    await expect(submit).toBeDisabled();
+    await dialog.getByRole('searchbox').fill('DEMO-1006');
+    await list.getByRole('checkbox').check();
+    await dialog.getByRole('searchbox').fill('LOTE-');
+    await expect(list.getByRole('listitem')).toHaveCount(251);
+    await dialog.getByRole('checkbox', { name: 'Seleccionar todas las visibles' }).click();
+    await expect(dialog).toContainText(`${limit} reservas seleccionadas`);
+    await expect(list.locator('input:checked')).toHaveCount(limit - 1);
+    await expect(list.getByRole('checkbox').last()).toBeDisabled();
+    await expect(submit).toBeEnabled();
+    await list.getByRole('checkbox').first().uncheck();
+    await list.getByRole('checkbox').last().check();
+    await dialog.getByRole('checkbox', { name: 'Desmarcar todas las visibles' }).click();
+    await expect(dialog).toContainText('1 reserva seleccionada');
+    await dialog.getByRole('button', { name: 'Ver seleccionadas' }).click();
+    await expect(list).toContainText('DEMO-1006');
+    await dialog.getByRole('button', { name: 'Cancelar' }).click();
+  }
+});
+
+test('batch hotel payments switch account, alias and reservations within one currency', async ({ page }, testInfo) => {
+  await page.goto('/e2e/admin-design?screen=finance&legacy=currencies');
+  await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
+  await page.getByRole('button', { name: 'Por hotel', exact: true }).click();
+  await page.locator('.admin-hotel-account-row[data-currency="ARS"]').filter({ hasText: 'Hostería del Bosque' }).getByRole('button', { name: 'Pagar', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Pago a hotel' });
+  const list = dialog.getByRole('list', { name: 'Reservas del movimiento' });
+  await list.getByRole('checkbox', { name: 'Seleccionar DEMO-1002' }).check();
+  await dialog.getByRole('button', { name: 'Cambiar', exact: true }).click();
+  await chooseCatalog(dialog.getByRole('combobox', { name: 'Cambiar hotel' }), 'Hotel Lago Austral');
+  await expect(dialog.getByRole('button', { name: 'Copiar alias de Hotel Lago Austral' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Registrar pago' })).toBeDisabled();
+  await expect(list).not.toContainText('DEMO-1002');
+  await expect(list).not.toContainText('DEMO-1006');
+  await dialog.getByRole('checkbox', { name: 'Seleccionar todas las visibles' }).check();
+  await expect(dialog.locator('.settlement-number strong')).toHaveText('ARS');
+  await expect(dialog.getByRole('button', { name: /^Registrar/ })).toBeEnabled();
+  await dialog.screenshot({ path: testInfo.outputPath('hotel-lote.png'), animations: 'disabled' });
 });
 
 test('payment modal keeps combined methods, notes and confirmation accessible on small screens', async ({ page }, testInfo) => {

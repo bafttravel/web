@@ -144,8 +144,9 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
     const hotel = scope.hotels.find(account => account.id === hotelId);
     if (!hotel?.inCatalog) return;
     const candidates = kind === 'offset' ? hotel.reservations : scope.data.obligations.filter(row =>
-      row.type === 'hotel' && row.counterpartyId === hotelId && matchesDepartureRange(row.date, departureFrom, departureTo));
-    startSettlement({ kind, hotel, data: scope.data, excursion, rows: candidates.filter(row => canSettleHotelReservation(row, kind)),
+      row.type === 'hotel' && matchesDepartureRange(row.date, departureFrom, departureTo));
+    startSettlement({ kind, hotel, data: scope.data, excursion, batch: !reservation && kind !== 'offset',
+      rows: candidates.filter(row => canSettleHotelReservation(row, kind)),
       initialIds: reservation ? [reservation.id] : [] });
   };
   const exportExcel = async () => {
@@ -319,12 +320,12 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
             {isProvider && <ProviderPaymentsList key={JSON.stringify([currency, party, excursion, departureFrom, departureTo, settled, query])}
               rows={table.providers} groups={table.groups} sort={sort} busy={busy || loading} emptyMessage={searchEmpty}
               view={(row, trigger) => { setOperationCurrency(row.book.code); openProviderDetail(row, trigger); }}
-              pay={(items, clearSelection) => {
-                const { scope, rows, code } = items[0].book;
+              pay={(items, batch, clearSelection) => {
+                const { scope, code } = items[0].book;
                 if (items.some(item => item.book.code !== code)) return;
-                const candidates = items.length > 1 ? items : rows.filter(row => row.counterpartyId === items[0].counterpartyId);
-                const ready = new Map(candidates.filter(row => row.status === 'ready').map(row => [row.id, row.name]));
-                startSettlement({ kind: 'provider_payment', data: scope.data, initialIds: items.map(row => row.id), clearSelection,
+                const ready = new Map(scope.providers.filter(row => row.status === 'ready' && matchesDepartureRange(row.date, departureFrom, departureTo))
+                  .map(row => [row.id, row.name]));
+                startSettlement({ kind: 'provider_payment', data: scope.data, batch, excursion, initialIds: items.map(row => row.id), clearSelection,
                   rows: scope.data.obligations.filter(row => row.type === 'provider' && ready.has(row.id) && !row.provisional)
                     .map(row => ({ ...row, name: ready.get(row.id)! })) });
               }} />}

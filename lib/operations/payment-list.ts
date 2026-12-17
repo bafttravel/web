@@ -24,7 +24,10 @@ export function paymentCurrencyData(data: ReportData, currency: string, includeM
   return {
     obligations, balances, totals, currencyIssues, currency, reservations,
     ledger: entries.filter(e => kinds.has(e.kind) || e.kind === 'reversal' && ids.has(e.reversalOf)),
-    counterparties: data.counterparties.map(({ id, name, kind, paymentAlias }) => ({ id, name, kind, ...(kind === 'hotel' && { paymentAlias }) })),
+    counterparties: data.counterparties.map(({ id, name, kind, paymentAlias, image }) => ({
+      id, name, kind, ...(kind === 'hotel' && { paymentAlias }),
+      ...(typeof image === 'string' && /^(https:\/\/|\/[^/])/.test(image) && { image }),
+    })),
     hotelCurrencyReview: includeMissing ? hotelReservationsWithoutCurrency(data.reservations) : [],
     baftravelLiquidation: buildBaftravelLiquidation(data, currency),
   };

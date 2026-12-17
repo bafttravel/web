@@ -23,6 +23,7 @@ export type Counterparty = {
   id: string;
   kind: 'hotel' | 'provider';
   name: string;
+  image?: string;
   paymentAlias?: string;
   taxId: string;
   active: boolean;
