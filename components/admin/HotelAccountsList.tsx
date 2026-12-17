@@ -7,20 +7,21 @@ import { Button } from '@/components/ui/button';
 import { adminDateLabel, dateOnly } from '@/lib/admin/dates';
 import type { HotelBalanceObligation } from '@/lib/operations/finance';
 import { canSettleHotelReservation, hotelAccountStatusLabels, type HotelAccount, type HotelAccountMovement } from '@/lib/operations/hotel-accounts';
+import type { PaymentTable } from '@/lib/operations/payment-table';
+import { PaymentHeaders, type PaymentSort } from './PaymentSort';
 
+type Scope = PaymentTable['hotels'][number]['book']['scope'];
 type Props = {
-  accounts: HotelAccount[];
+  accounts: PaymentTable['hotels'];
   grouped: boolean;
-  offsetHotels: ReadonlySet<string>;
-  money: (amount: number) => string;
+  sort: PaymentSort;
   busy: boolean;
-  settle: (kind: HotelAccountMovement, hotelId: string, reservation?: HotelBalanceObligation) => void;
-  openDetail: (accountId: string, trigger: HTMLButtonElement) => void;
+  settle: (scope: Scope, kind: HotelAccountMovement, hotelId: string, reservation?: HotelBalanceObligation) => void;
+  openDetail: (scope: Scope, accountId: string, trigger: HTMLButtonElement) => void;
   openReservation: (reservationId: string, trigger: HTMLButtonElement) => void;
   emptyMessage: string;
 };
 
-const headers = ['Hotel', 'Fecha de excursión', 'Excursión / reserva', 'Monto', 'Estado', 'Acciones'];
 const hotelActions = {
   hotel_receipt: { label: 'Cobrar', icon: ArrowDownLeft },
   hotel_payment: { label: 'Pagar', icon: ArrowUpRight },
@@ -54,7 +55,7 @@ function summarizeReservations(account: HotelAccount) {
   };
 }
 
-function AccountAmounts({ account, money, grouped }: Pick<Props, 'money' | 'grouped'> & { account: HotelAccount }) {
+function AccountAmounts({ account, money, grouped }: { account: HotelAccount; money: (amount: number) => string; grouped: boolean }) {
   const totalLabel = grouped ? 'Total acumulado de las reservas' : 'Total de la reserva';
   const sides = [
     { side: 'receivable', label: 'Por cobrar', icon: ArrowDownLeft, amount: account.receivable, review: account.receivableNeedsReview },
@@ -93,16 +94,17 @@ export function HotelPaymentAlias({ alias, hotelName }: { alias: string; hotelNa
   </span>;
 }
 
-export default function HotelAccountsList({ accounts, grouped, offsetHotels, money, busy, settle, openDetail, openReservation, emptyMessage }: Props) {
+export default function HotelAccountsList({ accounts, grouped, sort, busy, settle, openDetail, openReservation, emptyMessage }: Props) {
   return <div className="admin-data-table admin-hotel-accounts overflow-x-auto">
     <table role="table" aria-label={grouped ? 'Saldos por hotel' : 'Saldos de hoteles por reserva'}>
-      <thead role="rowgroup"><tr role="row">{headers.map((header) => <th key={header} scope="col" role="columnheader">{header}</th>)}</tr></thead>
+      <thead role="rowgroup"><tr role="row"><PaymentHeaders view="cuentas-hoteles" {...sort} /></tr></thead>
       <tbody role="rowgroup">{accounts.map((account) => {
+        const { scope, code, format: money } = account.book;
         const summary = summarizeReservations(account);
         const reservation = grouped ? undefined : account.reservations[0];
         const reservationId = grouped ? undefined : (reservation ?? account.missingCurrency[0]).reservationId;
-        const canOffset = offsetHotels.has(account.id) && (grouped || (reservation && canSettleHotelReservation(reservation, 'offset')));
-        return <tr key={reservationId ?? account.id} className="admin-hotel-account-row" role="row">
+        const canOffset = account.offsetAllowed && (grouped || (reservation && canSettleHotelReservation(reservation, 'offset')));
+        return <tr key={`${code}:${reservationId ?? account.id}`} data-currency={account.reservations.length ? code : undefined} className="admin-hotel-account-row" role="row">
           <th scope="row" role="rowheader"><strong>{account.name}</strong>{!account.inCatalog && <p className="admin-cell-secondary">Hotel fuera del catálogo</p>}</th>
           <td role="cell" data-label="Fecha de excursión"><div>
             {summary.date}{summary.dateNote && <p className="admin-cell-secondary">{summary.dateNote}</p>}
@@ -114,10 +116,10 @@ export default function HotelAccountsList({ accounts, grouped, offsetHotels, mon
           <td role="cell" data-label="Monto"><AccountAmounts account={account} money={money} grouped={grouped} /></td>
           <td role="cell" data-label="Estado"><span className="admin-hotel-account-status" data-status={account.status}>{hotelAccountStatusLabels[account.status]}</span></td>
           <td role="cell"><div className="admin-hotel-account-actions">
-            {account.inCatalog && account.receivable > 0 && <HotelActionButton action="hotel_receipt" disabled={busy} onClick={() => settle('hotel_receipt', account.id, reservation)} />}
-            {account.inCatalog && account.payable > 0 && <HotelActionButton action="hotel_payment" disabled={busy} onClick={() => settle('hotel_payment', account.id, reservation)} />}
-            {canOffset && <HotelActionButton action="offset" disabled={busy} onClick={() => settle('offset', account.id, reservation)} />}
-            <HotelActionButton action="detail" onClick={(event) => reservationId ? openReservation(reservationId, event.currentTarget) : openDetail(account.id, event.currentTarget)} />
+            {account.inCatalog && account.receivable > 0 && <HotelActionButton action="hotel_receipt" disabled={busy} onClick={() => settle(scope, 'hotel_receipt', account.id, reservation)} />}
+            {account.inCatalog && account.payable > 0 && <HotelActionButton action="hotel_payment" disabled={busy} onClick={() => settle(scope, 'hotel_payment', account.id, reservation)} />}
+            {canOffset && <HotelActionButton action="offset" disabled={busy} onClick={() => settle(scope, 'offset', account.id, reservation)} />}
+            <HotelActionButton action="detail" onClick={(event) => reservationId ? openReservation(reservationId, event.currentTarget) : openDetail(scope, account.id, event.currentTarget)} />
           </div></td>
         </tr>;
       })}</tbody>

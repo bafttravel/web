@@ -1,5 +1,6 @@
 import type { BusinessReservation } from './calculations';
 import { matchesDepartureRange } from '../admin/payments.ts';
+import { adminCreationTime } from '../admin/dates.ts';
 import { currencyCode } from './currency.ts';
 import type { HotelBalanceFilters, HotelBalanceObligation } from './finance';
 import type { Counterparty } from './types';
@@ -7,6 +8,7 @@ import type { Counterparty } from './types';
 export type HotelAccountParty = Pick<Counterparty, 'id' | 'kind' | 'name' | 'paymentAlias'>;
 export type HotelCurrencyReview = {
   reservationId: string;
+  created?: number;
   reservationCode: string;
   counterpartyId: string;
   name: string;
@@ -84,7 +86,7 @@ export function hotelReservationsWithoutCurrency(reservations: readonly Business
     const hotel = reservation.operations;
     if (!hotel?.sellerHotelId || currencyCode(reservation.currency)) return [];
     return [{
-      reservationId: reservation.id, reservationCode: reservation.reservationCode || 'Sin código',
+      reservationId: reservation.id, reservationCode: reservation.reservationCode || 'Sin código', created: adminCreationTime(reservation.createdAt),
       counterpartyId: hotel.sellerHotelId, name: hotel.sellerHotelName,
       excursion: reservation.packageTitle ?? reservation.experienceTitle ?? '', date: reservation.date,
     }];

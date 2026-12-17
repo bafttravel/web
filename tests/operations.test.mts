@@ -24,6 +24,7 @@ import { liveCommercialRates, type CommercialCatalog } from '../lib/operations/c
 import { commercialImpact, commercialUpdateForSource } from '../lib/operations/commercial-sync-server.ts';
 import { planSellerCorrection } from '../lib/operations/seller-correction.ts';
 import { paymentClientData, paymentCurrencyData, paymentScope, paymentStates } from '../lib/operations/payment-list.ts';
+import { paymentTable } from '../lib/operations/payment-table.ts';
 import { paymentWorkbook } from '../lib/operations/excel.ts';
 import { providerRuleForCurrency } from '../lib/operations/provider-terms.ts';
 
@@ -109,6 +110,42 @@ test('one payment dataset keeps party groups, filters and numeric Excel amounts 
       assert.ok(text.includes(i ? '1500' : '1000'));
     }
   }
+});
+
+test('one payment table sorts all currencies, keeps unknown values last and resolves actions to the right account', () => {
+  const fixture = data();
+  const codes = ['ARS', 'USD', 'BRL', 'EUR'];
+  fixture.counterparties = [...commercialCatalog().parties.values()];
+  fixture.reservations = codes.map((currency, index) => {
+    const row = r();
+    row.operations!.serviceExecuted = true;
+    row.operations!.providers[0].rule = { type: 'percent', value: 20, currency: 'ARS' };
+    const amountTotal = [100000, 500, 25000, 12000][index];
+    return { ...row, currency, id: currency, reservationCode: `RES-${[20, 3, 4, 11][index]}`, amountTotal, baseSubtotalAmount: amountTotal,
+      createdAt: `2026-11-0${index + 1}`, date: ['2026-12-01', 'sin-fecha', '2026-11-02', '2026-11-30'][index] };
+  });
+  fixture.payments = fixture.reservations.map(row => p(row.amountTotal!, 'cash', { currency: row.currency, reservationId: row.id }));
+  const books = (view: 'proveedores' | 'cuentas-hoteles' | 'liquidaciones') => codes.map(code => {
+    const scope = paymentScope(paymentClientData(paymentCurrencyData(fixture, code)), {
+      view, party: '', vendor: '', query: '', excursion: '', from: '', to: '', grouped: view !== 'liquidaciones',
+    });
+    return { ...scope.visible('all'), code, scope, format: paymentMoneyFormatter(code, true) };
+  });
+  const providers = books('proveedores');
+  assert.deepEqual(paymentTable(providers, 'default', true).providers.map(row => row.book.code), ['EUR', 'BRL', 'USD', 'ARS']);
+  const groups = paymentTable(providers, 'amounts:asc', true).groups!;
+  assert.deepEqual(groups.map(group => group.book.code), ['USD', 'EUR', 'BRL', 'ARS']);
+  for (const group of groups) {
+    assert.equal(group.items.length, 1);
+    assert.equal(group.items[0].reservationId, group.book.scope.data.currency);
+    assert.ok(group.book.format(group.netSale!).includes(group.book.code));
+  }
+  const hotels = books('cuentas-hoteles');
+  assert.deepEqual(paymentTable(hotels, 'date:asc', true).hotels.map(row => row.book.code), ['BRL', 'EUR', 'ARS', 'USD']);
+  assert.deepEqual(paymentTable(hotels, 'date:desc', true).hotels.map(row => row.book.code), ['ARS', 'EUR', 'BRL', 'USD']);
+  const sales = books('liquidaciones');
+  assert.deepEqual(paymentTable(sales, 'reservation:asc', false).liquidations.map(row => row.book.code), ['USD', 'BRL', 'EUR', 'ARS']);
+  assert.deepEqual(paymentTable(sales, 'sale:desc', false).liquidations.map(row => row.book.code), ['ARS', 'BRL', 'EUR', 'USD']);
 });
 
 test('correcting a BAFT sale keeps a deposit at BAFT unless the admin confirms the hotel received it', () => {

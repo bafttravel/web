@@ -1,4 +1,5 @@
 import { createPaymentSearch } from '../admin/payment-search.ts';
+import { adminCreationTime } from '../admin/dates.ts';
 import { paymentReservationLabel, type PaymentView } from '../admin/payments.ts';
 import { currencyCode } from './currency.ts';
 import { buildBaftravelLiquidation, buildFinancialDashboard, liquidationFilters, matchesLiquidationFilters, sortFinanceRecordsByCreation, type LiquidationReservation } from './finance.ts';
@@ -14,7 +15,7 @@ export function paymentCurrencyData(data: ReportData, currency: string, includeM
       .find((url): url is string => typeof url === 'string' && /^(https:\/\/|\/[^/])/.test(url))]));
   const reservations = data.reservations.filter(r => currencyCode(r.currency) === currency).map(r => ({
     id: r.id, name: paymentReservationLabel(r), hotelId: r.operations?.sellerHotelId ?? '', netSale: netSales.get(r.id),
-    reservationCode: r.reservationCode, date: r.date, packageTitle: r.packageTitle, experienceTitle: r.experienceTitle,
+    reservationCode: r.reservationCode, created: adminCreationTime(r.createdAt), date: r.date, packageTitle: r.packageTitle, experienceTitle: r.experienceTitle,
     customerName: r.customerName, currency: r.currency, image: images.get(r.packageId || r.experienceId || ''),
   }));
   const kinds = new Set<LedgerEntry['kind']>(['hotel_payment', 'hotel_receipt', 'provider_payment', 'offset']);

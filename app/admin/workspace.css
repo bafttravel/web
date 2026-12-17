@@ -584,6 +584,11 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
 .admin-payment-search .admin-search-input > button { position: absolute; inset: 2px 2px 2px auto; display: grid; width: 36px; place-items: center; border-radius: 6px; cursor: pointer; color: var(--admin-muted); }
 .admin-payment-search .admin-search-input > button:hover { background: var(--admin-accent-soft); }
 .admin-payment-search .admin-search-input > button:focus-visible { outline: 2px solid var(--admin-primary); outline-offset: -2px; }
+.payment-sort { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; white-space: normal; text-align: inherit; cursor: pointer; line-height: 1.35; }
+.payment-sort svg { flex: none; color: var(--admin-caption); }
+.payment-sort:hover, .payment-sort:hover svg, th[aria-sort] .payment-sort, th[aria-sort] .payment-sort svg { color: #2155bc; }
+th[aria-sort] .payment-sort { font-weight: 650; }
+.admin-finance .admin-data-table thead th:has(.payment-sort) { padding-block: 7px; }
 .admin-provider-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 16px; border-radius: 9px; background: var(--admin-accent-soft); }
 .admin-provider-selection > p { flex: 1 1 auto; }
 .admin-provider-payments { container: provider-payments / inline-size; }
@@ -608,6 +613,7 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
   .admin-provider-payments table, .admin-provider-payments tbody { display: block; width: 100%; min-width: 0; }
   .admin-provider-payments thead tr { display: flex; align-items: center; }
   .admin-provider-payments thead th:not(:first-child) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .admin-provider-payments .payment-sort { display: none; }
   .admin-provider-payments thead th:first-child { display: flex; align-items: center; gap: 10px; }
   .admin-provider-payments thead th:first-child::after { content: 'Seleccionar pagos'; }
   .admin-provider-payments tbody tr { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px 10px; padding: 14px; border-bottom: 1px solid var(--admin-border); }
@@ -623,7 +629,7 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
 .payment-state-options button[aria-pressed=true] { color: #fff; background: #193867; border-color: #193867; }
 .payment-state-options button:disabled:not([aria-pressed=true]) { opacity: .45; }
 .payment-state-options b { padding: 1px 6px; border-radius: 6px; background: #eaf0fa; color: #193867; font-variant-numeric: tabular-nums; }
-.payment-state-options button:enabled, .payment-balance-action { cursor: pointer; }
+.payment-state-options button:enabled { cursor: pointer; }
 .payment-state-options button:focus-visible { outline: 2px solid var(--admin-primary); outline-offset: 2px; }
 .admin-operation-provider :is(fieldset, select, input, label) { min-width: 0; max-width: 100%; }
 .admin-operation-provider details label { display: grid; align-content: end; gap: 6px; }
@@ -631,20 +637,15 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
 .admin-operation-provider .payment-state-options button { min-height: 40px; }
 .admin-operation-provider .payment-state-options button:disabled[aria-pressed=true] { opacity: 1; }
 @media (max-width: 640px) {
-  .admin-finance .payment-state-options { flex-wrap: nowrap; overflow-x: auto; padding: 4px; margin-inline: -4px; }
-  .admin-finance .payment-state-options button { flex: none; min-height: 42px; }
   .admin-operation-provider-heading { flex-wrap: wrap; }
   .admin-operation-provider-heading > :first-child { flex-basis: 170px; min-width: 0; }
 }
-.admin-payment-balances > div .payment-balance-action { position: absolute; inset: 0; border-radius: inherit; }
-.payment-balance-action:hover, .payment-balance-action:focus-visible, .payment-balance-action[aria-pressed=true] { outline: 2px solid #3565ae; outline-offset: 2px; }
-.admin-payment-balances strong + strong { margin-top: 5px; }
+.admin-payment-balances strong + strong { margin-top: 3px; }
 .admin-payment-balances > div {
-  position: relative;
   display: grid;
   align-content: start;
-  gap: 5px;
-  padding: 16px 19px;
+  gap: 4px;
+  padding: 12px 16px;
   border: 1px solid var(--balance-border);
   border-radius: 12px;
   background: var(--balance-surface);
@@ -654,12 +655,13 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
 .admin-payment-balances > [data-tone='payable'] { --balance-surface: #f9e4eb; --balance-border: #e8b0c3; --balance-ink: #792747; --balance-context: #73435a; --balance-icon: #f2c7d7; }
 .admin-payment-balances > [data-tone='total'] { --balance-surface: #172c56; --balance-border: #172c56; --balance-ink: #fff; --balance-context: #d1def3; --balance-icon: #2d4878; }
 .admin-payment-balances > div > header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.admin-content .admin-payment-balances h3 { color: var(--balance-ink); font-size: 15px; font-weight: 650; line-height: 1.35; }
-.admin-payment-balance-icon { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: 8px; background: var(--balance-icon); }
+.admin-content .admin-payment-balances h3 { color: var(--balance-ink); font-size: var(--admin-text-body); font-weight: 650; line-height: 1.35; }
+.admin-payment-balance-icon { display: grid; flex: none; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: var(--balance-icon); }
 .admin-content .admin-payment-balances > div > p { display: block; margin: 0; color: var(--balance-ink); }
-.admin-payment-balances strong { margin: 0; font-size: var(--admin-text-metric); font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.admin-payment-balances strong { margin: 0; font-size: var(--admin-text-section); font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .admin-payment-balance-context { color: var(--balance-context); font-size: var(--admin-text-caption); }
 .admin-balance-review-note { padding: 11px 14px; border: 1px solid #e5dfd2; border-radius: 8px; background: #faf8f3; color: #756644; font-size: 12px; }
+.admin-hotel-accounts { container: hotel-accounts / inline-size; }
 .admin-hotel-accounts > table { min-width: 860px; }
 .admin-hotel-accounts th, .admin-hotel-accounts td { vertical-align: middle; }
 .admin-content .admin-hotel-account-row > th { min-width: 140px; border-bottom: 1px solid var(--admin-separator); white-space: normal; overflow-wrap: break-word; }
@@ -695,9 +697,10 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
 .admin-hotel-account-status[data-status='offset'] { color: #163eae; background: #e4efff; }
 .admin-hotel-account-status[data-status='review'] { color: #874500; background: #fff1d9; }
 .admin-hotel-account-row .admin-hotel-account-status { border: 1px solid color-mix(in srgb, currentColor 25%, transparent); }
-@media (max-width: 900px) {
+@container hotel-accounts (max-width: 900px) {
   .admin-hotel-accounts > table, .admin-hotel-accounts tbody { display: block; min-width: 0; }
   .admin-hotel-accounts thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .admin-hotel-accounts .payment-sort { display: none; }
   .admin-hotel-account-row { display: block; }
   .admin-hotel-accounts .admin-hotel-account-row { padding: 12px 16px; border-bottom: 1px solid #e1e5eb; }
   .admin-hotel-accounts .admin-hotel-account-row > th, .admin-hotel-accounts .admin-hotel-account-row > td { min-width: 0; border: 0; padding: 5px 0; white-space: normal; }
@@ -966,7 +969,7 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
   .finance-account-sticky { position: relative; }
 }
 .admin-balance-review { color: #8a6830; font-size: 12px; font-weight: 600; }
-/* All payment views share two rows with extra space for the search field. */
+/* Four main filters, then dates, currency, order and search. */
 .admin-payment-filter-body {
   display: grid;
   align-items: end;
@@ -976,6 +979,14 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
 .admin-payment-filters { display: contents; }
 .admin-payment-filters > * { grid-column: span 3; }
 .admin-payment-search { grid-column: span 3; }
+@container (min-width: 1000px) {
+  .admin-payment-filter-body { grid-template-columns: repeat(20, minmax(0, 1fr)); }
+  .admin-payment-filters > :nth-child(-n+4) { grid-column: span 5; }
+  .admin-payment-filters > :nth-child(n+5), .admin-payment-search { grid-column: span 4; }
+}
+@container (min-width: 760px) and (max-width: 999px) {
+  .admin-payment-search { grid-column: 1 / -1; }
+}
 .admin-payment-filter-panel .admin-search-input { width: 100%; }
 .admin-payment-filters > * > span:first-child:has(svg) { display: flex; align-items: center; gap: 6px; }
 .admin-payment-filters > * > span:first-child svg { flex: none; width: 17px; height: 17px; color: #526a94; }
@@ -986,7 +997,7 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
 @container (max-width: 759px) {
   .admin-payment-filter-body { gap: 12px 8px; }
   .admin-payment-filters > * { grid-column: span 6; }
-  .admin-payment-search { grid-column: span 6; }
+  .admin-payment-search { grid-column: 1 / -1; }
 }
 @container (max-width: 560px) {
   .admin-payment-filter-header > div { flex-wrap: wrap; }
@@ -996,7 +1007,7 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
   .admin-content .admin-payment-filter-panel :is(.admin-datepicker-trigger, select) { padding-inline: 7px; gap: 5px; font-size: 13px; }
   .payment-grouping button { padding-inline: 2px; font-size: 12px; }
   .admin-payment-filters > .payment-grouping, .payment-grouping + label { grid-column: 1 / -1; }
-  .admin-payment-filters > .admin-payment-filter-currency, .admin-payment-search,
+  .admin-payment-filters > .admin-payment-filter-currency, .admin-payment-filters > .payment-order, .admin-payment-search,
   .admin-payment-filter-panel[data-view='liquidaciones'] .admin-payment-filters > label:nth-child(3),
   .admin-payment-filter-panel[data-view='liquidaciones'] .admin-payment-filters > label:nth-child(4) { grid-column: 1 / -1; }
 }
@@ -1013,9 +1024,9 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
 .liquidation-totals > [data-tone] {
   display: flex;
   align-items: stretch;
-  gap: clamp(12px, 1.5cqw, 22px);
+  gap: 12px;
   min-width: 0;
-  padding: clamp(14px, 1.6cqw, 22px);
+  padding: 12px 14px;
   background: var(--tone-bg);
   border: 1px solid var(--tone-border);
   border-radius: 13px;
@@ -1023,25 +1034,16 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
   font-variant-numeric: tabular-nums;
   text-align: left;
 }
-.liquidation-totals > button {
-  cursor: pointer;
-  transition: border-color 140ms, box-shadow 140ms;
-}
 .liquidation-totals [data-tone='payable'] { --tone: #b32a3c; --tone-bg: #fff5f5; --tone-border: #f7cfd3; --tone-icon: #ffe1e4; }
 .liquidation-totals [data-tone='receivable'] { --tone: #08714e; --tone-bg: #effbf6; --tone-border: #bce8d5; --tone-icon: #cef2e2; }
 .liquidation-totals [data-tone='review'] { --tone: #955000; --tone-bg: #fffaee; --tone-border: #f5dfaa; --tone-icon: #ffebbb; }
 .liquidation-totals [data-tone='result'] { --tone: #2353a2; --tone-bg: #eff6ff; --tone-border: #c5dcfc; --tone-icon: #dbeafe; }
-.liquidation-totals > button:enabled:hover, .liquidation-totals > button[aria-pressed='true'] { border-color: currentColor; }
-.liquidation-totals > button:disabled { cursor: default; }
-.liquidation-totals > button[aria-pressed='true'] { box-shadow: inset 0 0 0 1px currentColor; }
-.liquidation-totals > button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
-.liquidation-total-main { display: flex; flex-direction: column; align-items: flex-start; gap: 9px; min-width: 0; }
+.liquidation-total-main { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
 .liquidation-total-label, .liquidation-total-action { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; line-height: 1.3; }
 .liquidation-total-label svg { flex: none; box-sizing: content-box; padding: 6px; border-radius: 9px; background: var(--tone-icon); }
-.liquidation-total-main strong { font-size: clamp(22px, 2.35cqw, 30px); font-weight: 700; line-height: 1.2; letter-spacing: -.035em; overflow-wrap: anywhere; }
+.liquidation-total-main strong { font-size: var(--admin-text-section); font-weight: 700; line-height: 1.2; letter-spacing: -.025em; overflow-wrap: anywhere; }
 .liquidation-total-action { margin-top: auto; font-size: 12px; gap: 5px; }
-.liquidation-total-action svg { width: 15px; height: 15px; }
-.liquidation-totals-breakdown { display: grid; align-content: center; gap: 9px; margin-left: auto; border-left: 1px solid var(--tone-border); padding-left: clamp(12px, 1.5cqw, 22px); font-size: 13px; color: #67444e; }
+.liquidation-totals-breakdown { display: grid; align-content: center; gap: 6px; margin-left: auto; border-left: 1px solid var(--tone-border); padding-left: 12px; font-size: var(--admin-text-caption); color: #67444e; }
 .liquidation-totals-breakdown > span { display: flex; align-items: center; gap: 6px; }
 .liquidation-totals-breakdown svg { width: 16px; height: 16px; color: var(--tone); }
 .liquidation-totals-breakdown b { margin-left: auto; padding-left: 6px; text-align: right; overflow-wrap: anywhere; font-weight: 650; color: #492b36; }
@@ -1060,8 +1062,6 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
   .liquidation-total-main { flex: 1; gap: 7px; }
   .liquidation-totals-breakdown { width: 100%; border-left: 0; padding: 9px 0 0; border-top: 1px solid var(--tone-border); gap: 4px; }
   .liquidation-total-label { font-size: 13px; }
-  .liquidation-total-main strong { font-size: clamp(16px, 5cqw, 22px); }
-  .liquidation-totals > :is(:first-child, :last-child) strong { font-size: 23px; }
 }
 @container (max-width: 315px) {
   .liquidation-totals { grid-template-columns: minmax(0, 1fr); }
@@ -1130,6 +1130,7 @@ body[data-admin-ui='true'] .hotel-settlement-value input[aria-invalid='true'] { 
 @container baft-liquidations (max-width: 900px) {
   .admin-baftravel-liquidation-table table, .admin-baftravel-liquidation-table tbody { display: block; min-width: 0; width: 100%; }
   .admin-baftravel-liquidation-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .admin-baftravel-liquidation-table .payment-sort { display: none; }
   .admin-baftravel-liquidation-table tbody > .liquidation-reservation-row { display: grid; padding: 10px 12px; border-bottom: 1px solid var(--admin-border); }
   .liquidation-reservation-row > td[data-label] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr); align-items: start; gap: 2px 8px; padding: 6px 0; border: 0; white-space: normal; text-align: left; }
   .liquidation-reservation-row > td[data-label]::before { grid-row: 1 / span 3; content: attr(data-label); color: var(--admin-muted); font-size: 13px; }
@@ -1247,7 +1248,6 @@ body[data-admin-ui='true'] .admin-finance-dialog form select { width: 100%; min-
   .admin-finance-metrics.admin-payment-balances { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .admin-payment-balances > div { padding: 12px; }
   .admin-payment-balances > [data-tone='total'] { grid-column: 1 / -1; }
-  .admin-payment-balances strong { font-size: clamp(20px, 5.5vw, 26px); }
   .admin-payment-balance-icon { width: 29px; height: 29px; }
   .admin-payment-balance-icon svg { width: 17px; height: 17px; }
 }

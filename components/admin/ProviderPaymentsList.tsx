@@ -4,19 +4,25 @@ import { Fragment, useState } from 'react';
 import { ArrowUpRight, CaretDown, ChartLineUp, CheckCircle, Clock, CurrencyDollar, Eye, WarningCircle } from '@phosphor-icons/react';
 import { Button } from '@/components/ui/button';
 import { adminDateLabel } from '@/lib/admin/dates';
-import { MAX_PROVIDER_BATCH_SIZE, providerPaymentStatusLabels, type groupProviderPayments, type ProviderPaymentRow } from '@/lib/operations/provider-payments';
+import { MAX_PROVIDER_BATCH_SIZE, providerPaymentStatusLabels, type ProviderPaymentRow } from '@/lib/operations/provider-payments';
+import type { PaymentTable } from '@/lib/operations/payment-table';
+import { PaymentHeaders, type PaymentSort } from './PaymentSort';
+
+type Row = PaymentTable['providers'][number];
+const rowKey = (row: Pick<Row, 'book' | 'id'>) => `${row.book.code}:${row.id}`;
 
 type Props = {
-  rows: ProviderPaymentRow[];
-  groups?: ReturnType<typeof groupProviderPayments>;
-  money: (amount: number) => string;
+  rows: Row[];
+  groups: PaymentTable['groups'];
+  sort: PaymentSort;
   busy: boolean;
   emptyMessage: string;
-  view: (row: ProviderPaymentRow, trigger: HTMLButtonElement) => void;
-  pay: (rows: ProviderPaymentRow[], clearSelection: () => void) => void;
+  view: (row: Row, trigger: HTMLButtonElement) => void;
+  pay: (rows: Row[], clearSelection: () => void) => void;
 };
 
-function ProviderAmounts({ netSale, commission, pending, money, partial, grouped }: Pick<ProviderPaymentRow, 'netSale' | 'commission' | 'pending'> & Pick<Props, 'money'> & {
+function ProviderAmounts({ netSale, commission, pending, money, partial, grouped }: Pick<ProviderPaymentRow, 'netSale' | 'commission' | 'pending'> & {
+  money: (amount: number) => string;
   partial?: boolean;
   grouped?: boolean;
 }) {
@@ -44,29 +50,32 @@ function ProviderStatus({ status, count }: { status: ProviderPaymentRow['status'
   </span>;
 }
 
-export default function ProviderPaymentsList({ rows, groups, money, busy, emptyMessage, view, pay }: Props) {
+export default function ProviderPaymentsList({ rows, groups, sort, busy, emptyMessage, view, pay }: Props) {
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [expanded, setExpanded] = useState<string>();
   const payableRows = rows.filter((row) => row.status === 'ready');
-  const selection = payableRows.filter((row) => selected.has(row.id));
-  const selectVisible = payableRows.slice(0, MAX_PROVIDER_BATCH_SIZE);
-  const allSelected = selectVisible.length > 0 && selectVisible.every((row) => selected.has(row.id));
-  const toggle = (items: ProviderPaymentRow[], checked: boolean) => {
-    const next = new Set(selection.map((row) => row.id));
-    for (const { id } of items) {
-      if (!checked) next.delete(id);
-      else if (next.size < MAX_PROVIDER_BATCH_SIZE) next.add(id);
+  const selection = payableRows.filter(row => selected.has(rowKey(row)));
+  const mixed = new Set(payableRows.map(row => row.book.code)).size > 1;
+  const currency = selection[0]?.book.code ?? (!mixed ? payableRows[0]?.book.code : undefined);
+  const selectVisible = payableRows.filter(row => row.book.code === currency).slice(0, MAX_PROVIDER_BATCH_SIZE);
+  const allSelected = selectVisible.length > 0 && selectVisible.every(row => selected.has(rowKey(row)));
+  const toggle = (items: Row[], checked: boolean) => {
+    const next = new Set(selection.map(rowKey));
+    for (const row of items) {
+      if (!checked) next.delete(rowKey(row));
+      else if (next.size < MAX_PROVIDER_BATCH_SIZE && row.book.code === (currency ?? items[0].book.code)) next.add(rowKey(row));
     }
     setSelected(next);
   };
-  const start = (items: ProviderPaymentRow[]) => pay(items, () => setSelected(new Set()));
+  const start = (items: Row[]) => pay(items, () => setSelected(new Set()));
 
-  const renderRow = (row: ProviderPaymentRow) => {
+  const renderRow = (row: Row) => {
+    const { format: money, code } = row.book;
     const canPay = row.status === 'ready';
-    const checked = canPay && selected.has(row.id);
-    return <tr key={row.id} role="row" className={groups ? 'provider-child' : undefined}>
+    const checked = canPay && selected.has(rowKey(row));
+    return <tr key={rowKey(row)} data-currency={code} role="row" className={groups ? 'provider-child' : undefined}>
       <td role="cell"><input type="checkbox" aria-label={`Seleccionar ${row.reservationCode} · ${row.name}`} checked={checked}
-        disabled={!canPay || busy || (!checked && selection.length >= MAX_PROVIDER_BATCH_SIZE)} onChange={() => toggle([row], !checked)} /></td>
+        disabled={!canPay || busy || (!!currency && currency !== code) || (!checked && selection.length >= MAX_PROVIDER_BATCH_SIZE)} onChange={() => toggle([row], !checked)} /></td>
       <td role="cell">{row.name}</td>
       <td role="cell" data-label="Fecha de excursión">{row.date === 'sin-fecha' ? 'A coordinar' : adminDateLabel(row.date)}</td>
       <td role="cell" data-label="Excursión / reserva"><div><strong>{row.excursion || 'Sin excursión'}</strong>
@@ -88,35 +97,38 @@ export default function ProviderPaymentsList({ rows, groups, money, busy, emptyM
 
   return <div className="space-y-3">
     {selection.length > 0 && <div className="admin-provider-selection">
-      <p role="status">{selection.length} {selection.length === 1 ? 'fila seleccionada' : 'filas seleccionadas'} · <strong>{money(selection.reduce((sum, row) => sum + (row.pending ?? 0), 0))}</strong></p>
+       <p role="status">{selection.length} {selection.length === 1 ? 'fila seleccionada' : 'filas seleccionadas'} · <strong>{selection[0].book.format(selection.reduce((sum, row) => sum + (row.pending ?? 0), 0))}</strong></p>
       <Button disabled={busy} aria-haspopup="dialog" onClick={() => start(selection)}>
         <CurrencyDollar size={16} weight="bold" aria-hidden="true" />Pagar selección ({selection.length})
       </Button>
       <Button variant="ghost" disabled={busy} onClick={() => setSelected(new Set())}>Limpiar selección</Button>
     </div>}
+    {mixed && !currency && <p className="admin-caption">Para seleccionar en lote, marcá una fila o elegí una moneda en Filtros.</p>}
     {payableRows.length > MAX_PROVIDER_BATCH_SIZE && <p className="admin-caption">Se pueden registrar hasta {MAX_PROVIDER_BATCH_SIZE} filas por lote.</p>}
     <div className="admin-data-table admin-provider-payments overflow-x-auto">
       <table aria-label="Pagos a proveedores" role="table"><thead role="rowgroup"><tr role="row">
-        <th scope="col"><input type="checkbox" aria-label={`Seleccionar hasta ${MAX_PROVIDER_BATCH_SIZE} pagos visibles`} checked={allSelected}
-          disabled={busy || !selectVisible.length} onChange={() => setSelected(new Set(allSelected ? [] : selectVisible.map((row) => row.id)))} /></th>
-        {['Proveedor', 'Fecha de excursión', 'Excursión / reserva', 'Montos', 'Estado', 'Acciones'].map((label) => <th scope="col" key={label}>{label}</th>)}
+        <th scope="col"><input type="checkbox" aria-label={`Seleccionar hasta ${MAX_PROVIDER_BATCH_SIZE} pagos visibles${currency ? ` en ${currency}` : ''}`} checked={allSelected}
+          disabled={busy || !selectVisible.length} onChange={() => setSelected(new Set(allSelected ? [] : selectVisible.map(rowKey)))} /></th>
+        <PaymentHeaders view="proveedores" {...sort} />
       </tr></thead><tbody role="rowgroup">
         {!groups ? rows.map(renderRow) : groups.map(group => {
-          const open = expanded === group.id;
+          const { format: money, code } = group.book;
+          const key = rowKey(group);
+          const open = expanded === key;
           const eligible = group.items.filter(row => row.status === 'ready');
-          const chosen = eligible.filter(row => selected.has(row.id));
+          const chosen = eligible.filter(row => selected.has(rowKey(row)));
           const count = chosen.length;
           const paymentRows = count ? chosen : eligible;
           const paymentLabel = count ? `Pagar selección de ${group.name} (${count})` : `Pagar a ${group.name}`;
           const dates = group.items.map(row => row.date).filter(date => date && date !== 'sin-fecha').sort();
           const excursions = new Set(group.items.map(row => row.excursion).filter(Boolean));
           const label = open ? 'Ocultar reservas' : 'Ver reservas';
-          return <Fragment key={group.id}>
-            <tr role="row" className="provider-group" data-expanded={open}>
-              <td role="cell"><input type="checkbox" aria-label={`Seleccionar pagos de ${group.name}`}
+          return <Fragment key={key}>
+            <tr role="row" className="provider-group" data-currency={code} data-expanded={open}>
+              <td role="cell"><input type="checkbox" aria-label={`Seleccionar pagos de ${group.name} en ${code}`}
                 ref={input => { if (input) input.indeterminate = count > 0 && count < eligible.length; }}
                 checked={count > 0 && count === eligible.length}
-                disabled={busy || !eligible.length || (!count && selection.length >= MAX_PROVIDER_BATCH_SIZE)}
+                disabled={busy || !eligible.length || (!!currency && currency !== code) || (!count && selection.length >= MAX_PROVIDER_BATCH_SIZE)}
                 onChange={() => toggle(eligible, !count)} /></td>
               <td role="cell"><strong>{group.name}</strong></td>
               <td role="cell" data-label="Fecha de excursión">{dates.length ? adminDateLabel(dates[0]) : 'A coordinar'}
@@ -137,7 +149,7 @@ export default function ProviderPaymentsList({ rows, groups, money, busy, emptyM
                   <CurrencyDollar size={16} weight="bold" aria-hidden="true" />
                 </Button>}
                 <Button size="icon-sm" variant="outline" title={label} aria-label={`${label} de ${group.name}`} aria-expanded={open}
-                  onClick={() => setExpanded(open ? undefined : group.id)}>
+                  onClick={() => setExpanded(open ? undefined : key)}>
                   <CaretDown size={16} aria-hidden="true" className={open ? 'rotate-180' : undefined} />
                 </Button>
               </div></td>

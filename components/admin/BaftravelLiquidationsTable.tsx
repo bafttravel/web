@@ -1,7 +1,7 @@
 'use client';
 
 import { Fragment, useId, useState, type ReactNode } from 'react';
-import { ArrowDownLeft, ArrowRight, ArrowUpRight, Buildings, CaretDown, ChartBar, ChartLineUp, CheckCircle, CircleHalf, Clock, Handshake, Hourglass, UserCircle, WarningCircle, X } from '@phosphor-icons/react';
+import { ArrowDownLeft, ArrowUpRight, Buildings, CaretDown, ChartBar, ChartLineUp, CheckCircle, CircleHalf, Clock, Handshake, Hourglass, UserCircle, WarningCircle } from '@phosphor-icons/react';
 import { Button } from '@/components/ui/button';
 import { adminDateLabel } from '@/lib/admin/dates';
 import { paymentMoneyFormatter } from '@/lib/admin/payments';
@@ -9,8 +9,9 @@ import { salesChannelLabel } from '@/lib/admin/sales-channels';
 import { liquidationPaymentLabels, summarizeBaftravelLiquidation, type LiquidationReservation } from '@/lib/operations/finance';
 import { moneyMethodLabels, paymentPartsTotal } from '@/lib/operations/payment-allocation';
 import { providerRuleLabel } from '@/lib/operations/reservation-provider';
+import { paymentColumns, type PaymentTable } from '@/lib/operations/payment-table';
+import { PaymentHeaders, type PaymentSort } from './PaymentSort';
 
-const headings = ['Fecha de excursión', 'Reserva / pasajeros', 'Excursión / canal', 'Venta neta', 'Proveedores', 'Hotel', 'Vendedor', 'Resultado BAFT', 'Acciones'];
 const amountLabel = (value: number | null, money: (amount: number) => string) => value === null ? 'Por revisar' : money(value);
 type PaymentStatus = keyof typeof liquidationPaymentLabels;
 const statusIcons = { payable: ArrowUpRight, receivable: ArrowDownLeft, partial: CircleHalf, settled: CheckCircle, review: WarningCircle, waiting: Hourglass, service: Clock, gain: ChartLineUp };
@@ -28,11 +29,8 @@ function Status({ status, party }: { status: PaymentStatus | 'receivable'; party
   </span>;
 }
 
-export function LiquidationTotals({ buckets, state, onStateChange, states }: {
+export function LiquidationTotals({ buckets }: {
   buckets: { liquidations: LiquidationReservation[]; code: string; format: (amount: number) => string }[];
-  states: { id: string }[];
-  state: string;
-  onStateChange: (state: string) => void;
 }) {
   const summaries = buckets.map(({ liquidations, code, format }) => ({ ...summarizeBaftravelLiquidation(liquidations), code, format }));
   const amounts = (key: 'payable' | 'receivable' | 'providersPayable' | 'hotelsPayable' | 'vendorsPayable' | 'commission') =>
@@ -42,29 +40,25 @@ export function LiquidationTotals({ buckets, state, onStateChange, states }: {
   const calculated = summaries.reduce((sum, item) => sum + item.count - item.commissionNeedsReview, 0);
   const reservationCount = `${count} ${count === 1 ? 'reserva' : 'reservas'}`;
   const cards = [
-    { id: 'payable', label: 'Por pagar ahora', value: amounts('payable'), icon: ArrowUpRight, action: 'Ver pagos' },
-    { id: 'receivable', label: 'Por cobrar a hoteles', value: amounts('receivable'), icon: ArrowDownLeft, action: 'Ver cobros' },
-    { id: 'review', label: 'Reservas por revisar', value: summaries.reduce((sum, item) => sum + item.needsReview, 0), icon: WarningCircle, action: 'Ver reservas' },
+    { id: 'payable', label: 'Por pagar ahora', value: amounts('payable'), icon: ArrowUpRight },
+    { id: 'receivable', label: 'Por cobrar a hoteles', value: amounts('receivable'), icon: ArrowDownLeft },
+    { id: 'review', label: 'Reservas por revisar', value: summaries.reduce((sum, item) => sum + item.needsReview, 0), icon: WarningCircle },
   ];
   return <section className="liquidation-summary" aria-label="Saldos de las liquidaciones listadas">
     <div className="liquidation-totals">
-      {cards.map(({ id, label, value, icon: Icon, action }) => {
-        const active = state === id;
-        const available = states.some(item => item.id === id);
-        return <button key={id} type="button" data-tone={id} aria-pressed={active} disabled={!available}
-          onClick={() => onStateChange(active ? 'all' : id)}>
+      {cards.map(({ id, label, value, icon: Icon }) => (
+        <article key={id} data-tone={id} aria-label={label}>
           <span className="liquidation-total-main">
             <span className="liquidation-total-label"><Icon size={19} weight="bold" aria-hidden="true" />{label}</span>
             <strong>{value}</strong>
-            {available && <span className="liquidation-total-action">{active ? <>Quitar filtro <X aria-hidden="true" /></> : <>{action} <ArrowRight aria-hidden="true" /></>}</span>}
           </span>
           {id === 'payable' && <span className="liquidation-totals-breakdown">
             <span><Handshake aria-hidden="true" />Proveedores <b>{amounts('providersPayable')}</b></span>
             <span><Buildings aria-hidden="true" />Hoteles <b>{amounts('hotelsPayable')}</b></span>
             <span><UserCircle aria-hidden="true" />Vendedores <b>{amounts('vendorsPayable')}</b></span>
           </span>}
-        </button>;
-      })}
+        </article>
+      ))}
       <article data-tone="result" aria-label="Resultado BAFT">
         <div className="liquidation-total-main">
           <span className="liquidation-total-label"><ChartBar size={19} weight="bold" aria-hidden="true" />Resultado BAFT</span>
@@ -155,9 +149,9 @@ function ReservationSettlement({ row, money }: { row: LiquidationReservation; mo
   </div>;
 }
 
-export default function BaftravelLiquidationsTable({ rows, money, emptyMessage, viewDetail }: {
-  rows: LiquidationReservation[];
-  money: (amount: number) => string;
+export default function BaftravelLiquidationsTable({ rows, sort, emptyMessage, viewDetail }: {
+  rows: PaymentTable['liquidations'];
+  sort: PaymentSort;
   emptyMessage: string;
   viewDetail: (row: LiquidationReservation) => ReactNode;
 }) {
@@ -166,15 +160,17 @@ export default function BaftravelLiquidationsTable({ rows, money, emptyMessage, 
 
   return <div className="admin-data-table admin-baftravel-liquidation-table overflow-x-auto">
     <table aria-label="Liquidaciones BAFT" role="table">
-      <thead role="rowgroup"><tr role="row">{headings.map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
+      <thead role="rowgroup"><tr role="row"><PaymentHeaders view="liquidaciones" {...sort} /></tr></thead>
       <tbody role="rowgroup">
         {rows.map((row) => {
           const { hotel, vendor, providers, reservationId, reservationCode } = row;
+          const { format: money, code } = row.book;
           const provider = providers.length === 1 ? providers[0] : null;
-          const isOpen = expanded === reservationId;
-          const detailId = `${prefix}-${reservationId}`;
-          return <Fragment key={reservationId}>
-            <tr role="row" className="liquidation-reservation-row" data-expanded={isOpen}>
+          const key = `${code}:${reservationId}`;
+          const isOpen = expanded === key;
+          const detailId = `${prefix}-${key}`;
+          return <Fragment key={key}>
+            <tr role="row" className="liquidation-reservation-row" data-currency={code} data-expanded={isOpen}>
               <td role="cell" data-label="Fecha de excursión">{row.date === 'sin-fecha' ? 'A coordinar' : adminDateLabel(row.date)}</td>
               <td role="cell" data-label="Reserva / pasajeros"><strong>{row.pax[0] || 'Sin informar'}</strong>
                 <p className="admin-cell-secondary">{reservationCode} · {row.people} {row.people === 1 ? 'pasajero' : 'pasajeros'}</p>
@@ -206,14 +202,14 @@ export default function BaftravelLiquidationsTable({ rows, money, emptyMessage, 
               <td role="cell" data-label="Acciones"><div className="liquidation-row-actions">
                 <Button type="button" size="sm" variant="outline" aria-expanded={isOpen} aria-controls={isOpen ? detailId : undefined} title={isOpen ? 'Ocultar desglose' : 'Ver desglose'}
                   aria-label={`${isOpen ? 'Ocultar' : 'Ver'} desglose de la reserva ${reservationCode}`}
-                  onClick={() => setExpanded(isOpen ? undefined : reservationId)}>
+                  onClick={() => setExpanded(isOpen ? undefined : key)}>
                   <CaretDown size={14} aria-hidden="true" className={isOpen ? 'rotate-180' : undefined} /><span>{isOpen ? 'Ocultar' : 'Desglose'}</span>
                 </Button>
                 {viewDetail(row)}
               </div></td>
             </tr>
             {isOpen && <tr role="row" id={detailId} className="liquidation-expanded-row">
-              <td role="cell" colSpan={headings.length}><ReservationSettlement row={row} money={money} /></td>
+              <td role="cell" colSpan={paymentColumns.liquidaciones.length + 1}><ReservationSettlement row={row} money={money} /></td>
             </tr>}
           </Fragment>;
         })}
