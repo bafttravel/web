@@ -1,6 +1,6 @@
 import { createPaymentSearch } from '../admin/payment-search.ts';
 import { adminCreationTime } from '../admin/dates.ts';
-import { paymentReservationLabel, type PaymentView } from '../admin/payments.ts';
+import { paymentReservationInfo, paymentReservationLabel, type PaymentReservationInfo, type PaymentView } from '../admin/payments.ts';
 import { currencyCode } from './currency.ts';
 import { buildBaftravelLiquidation, buildFinancialDashboard, liquidationFilters, matchesLiquidationFilters, sortFinanceRecordsByCreation, type LiquidationReservation } from './finance.ts';
 import { buildHotelAccounts, hotelAccountFilters, hotelAccountMatchesFilter, hotelReservationsWithoutCurrency, parseHotelAccountFilter } from './hotel-accounts.ts';
@@ -14,6 +14,7 @@ export function paymentCurrencyData(data: ReportData, currency: string, includeM
     [pkg.imagenTarjeta, pkg.imagenPrincipal, pkg.imagenPortadaMobile, pkg.imagenPortada]
       .find((url): url is string => typeof url === 'string' && /^(https:\/\/|\/[^/])/.test(url))]));
   const reservations = data.reservations.filter(r => currencyCode(r.currency) === currency).map(r => ({
+    ...paymentReservationInfo(r),
     id: r.id, name: paymentReservationLabel(r), hotelId: r.operations?.sellerHotelId ?? '', netSale: netSales.get(r.id),
     reservationCode: r.reservationCode, created: adminCreationTime(r.createdAt), date: r.date, packageTitle: r.packageTitle, experienceTitle: r.experienceTitle,
     customerName: r.customerName, currency: r.currency, image: images.get(r.packageId || r.experienceId || ''),
@@ -47,7 +48,9 @@ export function paymentScope<T extends LiquidationReservation>(
   data: Omit<FinanceData, 'baftravelLiquidation'> & { baftravelLiquidation: { reservations: T[] } },
   { view, grouped, party, vendor, excursion, from, to, query }: PaymentFilters,
 ) {
-  const search = createPaymentSearch(query, data.currency);
+  const reservationInfo = new Map<string, PaymentReservationInfo>(data.reservations.map(row => [row.id, row]));
+  for (const row of data.hotelCurrencyReview) reservationInfo.set(row.reservationId, row);
+  const search = createPaymentSearch(query, data.currency, reservationInfo);
   const providers = view === 'proveedores'
     ? buildProviderPaymentRows(data.obligations, data.ledger, data.reservations, data.counterparties, data.currency) : [];
   const candidates = providers.filter(row => providerPaymentRowVisible(row, { providerId: party, excursion, from, to }) && (!search || search.provider(row)));
@@ -66,7 +69,7 @@ export function paymentScope<T extends LiquidationReservation>(
       : view === 'cuentas-hoteles' ? hotelRows.length : liquidations.length;
     return { rows, hotelRows, liquidations, count };
   };
-  return { data, providers, hotels, filter, visible(state: string) {
+  return { data, reservationInfo, providers, hotels, filter, visible(state: string) {
     const result = filter(state);
     return { ...result, groups: grouped && view === 'proveedores' ? groupProviderPayments(result.rows) : undefined };
   } };

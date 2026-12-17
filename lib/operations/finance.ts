@@ -2,7 +2,7 @@ import { commissionRuleForMethod, dateKey, providerCostIssueLabels, providerSpli
 import type { ReportData, ReportRow } from './reports';
 import type { CommissionPaymentMethod, CommissionRule, LedgerEntry, PaymentRecord } from './types';
 import { currencyCode, currencyIssues } from './currency.ts';
-import { hotelReceiptStatus, matchesDepartureRange, type HotelReceiptStatus } from '../admin/payments.ts';
+import { hotelReceiptStatus, matchesDepartureRange, paymentReservationInfo, type HotelReceiptStatus } from '../admin/payments.ts';
 import { adminCreationTime } from '../admin/dates.ts';
 import type { HotelMoneyMovement } from './hotel-accounts';
 import { moneyMethodLabels, moneyMethods, paymentPartsTotal } from './payment-allocation.ts';
@@ -426,11 +426,6 @@ export function buildBaftravelLiquidation(data: ReportData, currency: string): B
       const ledger = movementGroups.get(reservation.id) ?? [];
       const active = effectiveLedger(ledger);
       const finance = reservationFinancials(reservation, payments, ledger);
-      const passengerNames = [
-        reservation.customerName?.trim() ?? '',
-        ...(reservation.passengerDetails ?? []).map((passenger) => `${passenger.firstName} ${passenger.lastName}`.trim()),
-      ].filter(Boolean);
-
       return {
         reservationId: reservation.id,
         reservationCode: reservation.reservationCode || 'Sin código',
@@ -439,10 +434,8 @@ export function buildBaftravelLiquidation(data: ReportData, currency: string): B
         customerName: reservation.customerName ?? '',
         email: reservation.customerEmail ?? '',
         phone: reservation.customerPhone ?? '',
-        pax: passengerNames,
-        people: reservation.people,
+        ...paymentReservationInfo(reservation),
         excursion: reservation.packageTitle ?? reservation.experienceTitle ?? 'Sin excursión',
-        channel: reservation.operations?.channel ?? 'other',
         ...reservationLiquidation(reservation, finance, active, currency, hotelNames, providerNames),
       };
     });

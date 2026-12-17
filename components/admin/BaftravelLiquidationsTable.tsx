@@ -5,12 +5,12 @@ import { ArrowDownLeft, ArrowUpRight, Buildings, CaretDown, ChartBar, ChartLineU
 import { Button } from '@/components/ui/button';
 import { adminDateLabel } from '@/lib/admin/dates';
 import { paymentMoneyFormatter } from '@/lib/admin/payments';
-import { salesChannelLabel } from '@/lib/admin/sales-channels';
 import { liquidationPaymentLabels, summarizeBaftravelLiquidation, type LiquidationReservation } from '@/lib/operations/finance';
 import { moneyMethodLabels, paymentPartsTotal } from '@/lib/operations/payment-allocation';
 import { providerRuleLabel } from '@/lib/operations/reservation-provider';
 import { paymentColumns, type PaymentTable } from '@/lib/operations/payment-table';
 import { PaymentHeaders, type PaymentSort } from './PaymentSort';
+import PaymentReservationCells from './PaymentReservationCells';
 import SettlementActions, { type StartMovement } from './SettlementActions';
 
 const amountLabel = (value: number | null, money: (amount: number) => string) => value === null ? 'Por revisar' : money(value);
@@ -182,17 +182,12 @@ export default function BaftravelLiquidationsTable({ rows, sort, emptyMessage, v
           const detailId = `${prefix}-${key}`;
           return <Fragment key={key}>
             <tr role="row" className="liquidation-reservation-row" data-currency={code} data-expanded={isOpen}>
-              <td role="cell" data-label="Fecha de excursión">{row.date === 'sin-fecha' ? 'A coordinar' : adminDateLabel(row.date)}</td>
-              <td role="cell" data-label="Reserva / pasajeros"><strong>{row.pax[0] || 'Sin informar'}</strong>
-                <p className="admin-cell-secondary">{reservationCode} · {row.people} {row.people === 1 ? 'pasajero' : 'pasajeros'}</p>
-                {row.pax.length > 1 && <p className="admin-cell-secondary">{row.pax.slice(1).join(', ')}</p>}
-              </td>
-              <td role="cell" data-label="Excursión / canal"><strong>{row.excursion}</strong><p className="admin-cell-secondary">{salesChannelLabel(row.channel)}</p></td>
+              <PaymentReservationCells fields={row.fields} />
               <td role="cell" data-label="Venta neta" className="admin-liquidation-amount">
                 {row.total === null ? <Status status="review" /> : <strong>{money(row.total)}</strong>}
               </td>
               <td role="cell" data-label="Proveedores">{providers.length ? <>
-                <p>{providers.map(({ name }) => name).join(' · ')}</p>
+                <strong>{providers.map(({ name }) => name).join(' · ')}</strong>
                 {!provider || provider.commission === null ? <p className="admin-balance-review">Por revisar</p> : <>
                   <Amount tone={provider.payable === null ? 'review' : 'payable'} label="Por pagar al proveedor" value={amountLabel(provider.payable, money)} />
                   <Amount tone="gain" label="Ganancia bruta BAFT" value={money(provider.commission)} />
@@ -210,7 +205,6 @@ export default function BaftravelLiquidationsTable({ rows, sort, emptyMessage, v
                   <strong>Total: {amountLabel(vendor.amount, money)}</strong>
                 </div>}
                 {(!vendor.bonusPercent || vendor.status === 'partial') && <div><PartyAmounts item={vendor} money={vendor.currency ? paymentMoneyFormatter(vendor.currency, true) : money} /></div>}
-                <Status status={vendor.status} party="vendor" />
               </> : 'Sin vendedor'}</td>
               <td role="cell" data-label="Resultado BAFT" className="admin-liquidation-amount">{row.commission === null ? <Status status="review" /> : <strong data-result={row.commission < 0 ? 'loss' : 'gain'}>{money(row.commission)}</strong>}
                 {row.commission !== null && !!row.total && <p className="admin-cell-secondary">{(100 * row.commission / row.total).toLocaleString('es-AR', { maximumFractionDigits: 2 })}% neto</p>}

@@ -589,6 +589,19 @@ body[data-admin-ui='true'] [role='dialog'] label, body[data-admin-ui='true'] [ro
 .payment-sort:hover, .payment-sort:hover svg, th[aria-sort] .payment-sort, th[aria-sort] .payment-sort svg { color: #2155bc; }
 th[aria-sort] .payment-sort { font-weight: 650; }
 .admin-finance .admin-data-table thead th:has(.payment-sort) { padding-block: 7px; }
+.admin-finance .admin-data-table thead th { white-space: normal; font-size: 13px; font-weight: 650; color: #40506f; border-bottom: 1px solid var(--admin-border); }
+.admin-finance th:is([data-column='created'], [data-column='date']) { width: 1%; overflow-wrap: normal; }
+.admin-finance th[data-column='reservation'] { width: 15%; }
+.payment-date { font-variant-numeric: tabular-nums; }
+.payment-date span { white-space: nowrap; }
+.payment-date-selection { display: flex; align-items: center; gap: 10px; }
+.payment-date-selection input { flex: none; }
+.admin-content .payment-info { overflow-wrap: anywhere; line-height: 1.4; }
+.admin-content .payment-info strong { color: var(--admin-ink); font-weight: 650; }
+.admin-content .payment-info .admin-cell-secondary, .admin-content .payment-date .admin-cell-secondary { line-height: 1.4; margin-top: 2px; }
+@container (min-width: 901px) and (max-width: 1320px) {
+  .admin-data-table td:is(.payment-info, .payment-date) { font-size: 13px; }
+}
 .admin-provider-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 16px; border-radius: 9px; background: var(--admin-accent-soft); }
 .admin-provider-selection > p { flex: 1 1 auto; }
 .admin-provider-payments { container: provider-payments / inline-size; }
@@ -608,15 +621,14 @@ th[aria-sort] .payment-sort { font-weight: 650; }
 .admin-provider-payments th:last-child { text-align: right; }
 .admin-provider-payments input[type='checkbox'] { width: 16px; height: 16px; cursor: pointer; }
 .admin-provider-payments input[type='checkbox']:disabled { cursor: default; }
-.admin-provider-payments td:first-child, .admin-provider-payments th:first-child { text-align: center; }
 @container provider-payments (max-width: 900px) {
   .admin-provider-payments table, .admin-provider-payments tbody { display: block; width: 100%; min-width: 0; }
   .admin-provider-payments thead tr { display: flex; align-items: center; }
   .admin-provider-payments thead th:not(:first-child) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .admin-provider-payments .payment-sort { display: none; }
-  .admin-provider-payments thead th:first-child { display: flex; align-items: center; gap: 10px; }
+  .admin-provider-payments thead th:first-child { display: flex; align-items: center; gap: 10px; width: auto; }
   .admin-provider-payments thead th:first-child::after { content: 'Seleccionar pagos'; }
-  .admin-provider-payments tbody tr { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px 10px; padding: 14px; border-bottom: 1px solid var(--admin-border); }
+  .admin-provider-payments tbody tr { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 14px; border-bottom: 1px solid var(--admin-border); }
   .admin-provider-payments tbody td { padding: 0; border: 0; }
   .admin-provider-payments td[data-label] { display: grid; grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); align-items: start; gap: 8px; }
   .admin-provider-payments td[data-label]::before { content: attr(data-label); color: var(--admin-muted); font-size: 13px; white-space: normal; }
@@ -663,11 +675,9 @@ th[aria-sort] .payment-sort { font-weight: 650; }
 .admin-balance-review-note { padding: 11px 14px; border: 1px solid #e5dfd2; border-radius: 8px; background: #faf8f3; color: #756644; font-size: 12px; }
 .admin-hotel-accounts { container: hotel-accounts / inline-size; }
 .admin-hotel-accounts > table { min-width: 860px; }
-.admin-hotel-accounts th, .admin-hotel-accounts td { vertical-align: middle; }
-.admin-content .admin-hotel-account-row > th { min-width: 140px; border-bottom: 1px solid var(--admin-separator); white-space: normal; overflow-wrap: break-word; }
+.admin-hotel-accounts th, .admin-hotel-accounts td { vertical-align: middle; padding: 12px 10px; }
+.admin-content .admin-hotel-account-row > th { min-width: 105px; border-bottom: 1px solid var(--admin-separator); white-space: normal; overflow-wrap: anywhere; }
 .admin-content .admin-hotel-account-row:last-child > th { border-bottom: 0; }
-.admin-hotel-account-row > td[data-label='Fecha de excursión'] { min-width: 125px; font-variant-numeric: tabular-nums; }
-.admin-hotel-account-row > td[data-label='Excursión / reserva'] { min-width: 125px; overflow-wrap: anywhere; }
 .admin-hotel-account-amounts { display: grid; gap: 3px; min-width: 144px; width: max-content; max-width: 100%; }
 .admin-hotel-account-amounts > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 1px 9px; }
 .admin-hotel-account-amounts dt, .admin-hotel-account-amounts dd { font-size: var(--admin-text-caption); }
@@ -677,7 +687,7 @@ th[aria-sort] .payment-sort { font-weight: 650; }
 .admin-hotel-account-amounts .admin-hotel-account-net { padding-bottom: 3px; border-bottom: 1px solid var(--admin-border); }
 .admin-hotel-account-net dd { color: var(--admin-ink); font-size: var(--admin-text-body); font-weight: 650; }
 .admin-hotel-account-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.admin-hotel-account-row > td:last-child { min-width: 199px; }
+.admin-hotel-account-row > td:last-child { min-width: 100px; }
 .admin-content .admin-hotel-account-actions > [data-slot='button'] {
   --action-color: #244789;
   width: 36px;
@@ -704,9 +714,9 @@ th[aria-sort] .payment-sort { font-weight: 650; }
   .admin-hotel-account-row { display: block; }
   .admin-hotel-accounts .admin-hotel-account-row { padding: 12px 16px; border-bottom: 1px solid #e1e5eb; }
   .admin-hotel-accounts .admin-hotel-account-row > th, .admin-hotel-accounts .admin-hotel-account-row > td { min-width: 0; border: 0; padding: 5px 0; white-space: normal; }
-  .admin-hotel-account-row > th, .admin-hotel-account-row > td:last-child { display: block; min-width: 0; }
-  .admin-hotel-account-row > td[data-label] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); align-items: start; gap: 8px; }
-  .admin-hotel-account-row > td[data-label]::before { content: attr(data-label); color: var(--admin-muted); }
+  .admin-hotel-account-row > td:last-child { display: block; min-width: 0; }
+  .admin-hotel-account-row > [data-label] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); align-items: start; gap: 8px; }
+  .admin-hotel-account-row > [data-label]::before { content: attr(data-label); color: var(--admin-muted); font-size: 13px; font-weight: 400; }
   .admin-hotel-account-amounts { min-width: 0; width: 100%; }
   .admin-content .admin-hotel-account-actions > [data-slot='button'] { width: 42px; height: 42px; }
 }
@@ -1175,23 +1185,21 @@ body[data-admin-ui='true'] [role='dialog'].settlement-batch .settlement-footer [
 
 .admin-baftravel-liquidation-table { container: baft-liquidations / inline-size; border: 1px solid var(--admin-border); }
 .admin-baftravel-liquidation-table :is(th, td) { padding: 12px 10px; }
-.admin-baftravel-liquidation-table th { white-space: normal; line-height: 1.35; font-weight: 650; font-size: 13px; color: #40506f; border-bottom: 1px solid var(--admin-border); }
-.admin-baftravel-liquidation-table th:first-child { width: 9%; }
-.admin-baftravel-liquidation-table th:nth-child(2) { width: 15%; }
-.admin-baftravel-liquidation-table th:nth-child(6) { width: 14%; min-width: 142px; }
-.admin-baftravel-liquidation-table th:nth-child(7) { width: 12%; }
+.admin-baftravel-liquidation-table th[data-column='hotel'] { width: 13%; min-width: 132px; }
+.admin-baftravel-liquidation-table th[data-column='vendor'] { width: 12%; }
 .admin-baftravel-liquidation-table th:last-child { text-align: center; }
-.admin-baftravel-liquidation-table th:nth-child(4), .admin-baftravel-liquidation-table th:nth-child(8),
+.admin-baftravel-liquidation-table th:is([data-column='sale'], [data-column='result']),
 .liquidation-reservation-row > td.admin-liquidation-amount { text-align: right; }
 .admin-baftravel-liquidation-table tbody .liquidation-reservation-row:is(:hover, [data-expanded='true']) { background: #f3f7ff; }
 .liquidation-reservation-row > td { overflow-wrap: anywhere; line-height: 1.4; border-bottom: 1px solid var(--admin-border); }
-.liquidation-reservation-row > td:first-child, .admin-baftravel-liquidation-table :is(.admin-liquidation-amount, .liquidation-amount) { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.admin-baftravel-liquidation-table :is(.admin-liquidation-amount, .liquidation-amount) { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .admin-content .liquidation-reservation-row p { line-height: 1.4; margin-top: 2px; }
 .admin-content .liquidation-reservation-row .admin-balance-review { font-size: 12px; white-space: normal; color: #955000; }
 .liquidation-reservation-row strong { color: var(--admin-ink); font-weight: 650; }
 .liquidation-reservation-row strong[data-result='loss'] { color: #b2233d; }
 .liquidation-reservation-row strong[data-result='gain'] { color: #08724d; }
 .liquidation-reservation-row > td[data-label='Venta neta'] strong { font-weight: 700; }
+.liquidation-reservation-row > td[data-label='Proveedores'] strong { font-weight: 700; }
 .liquidation-reservation-row .liquidation-amount[data-tone='gain'] { color: #205bc0; }
 .liquidation-amount { display: flex; align-items: center; gap: 4px; font-weight: 650; }
 .liquidation-reservation-row .liquidation-amount { margin-top: 3px; }
@@ -1229,11 +1237,15 @@ body[data-admin-ui='true'] [role='dialog'].settlement-batch .settlement-footer [
 .liquidation-balances:empty { display: none; }
 .liquidation-balances .liquidation-amount { line-height: 1.35; }
 .liquidation-balances svg { width: 17px; height: 17px; }
-@container baft-liquidations (min-width: 901px) and (max-width: 1220px) {
+@container baft-liquidations (min-width: 901px) and (max-width: 1320px) {
   .admin-baftravel-liquidation-table :is(th, td) { padding: 11px 7px; font-size: 13px; }
-  .admin-content .liquidation-reservation-row > td[data-label='Proveedores'] p { font-size: 13px; }
-  .admin-baftravel-liquidation-table th:nth-child(6) { min-width: 126px; }
+  .admin-baftravel-liquidation-table th[data-column='hotel'] { min-width: 110px; }
   .liquidation-row-actions button > span { display: none; }
+}
+@container baft-liquidations (min-width: 901px) and (max-width: 1050px) {
+  .admin-baftravel-liquidation-table :is(th, td) { padding-inline: 4px; }
+  .admin-baftravel-liquidation-table th[data-column='hotel'] { min-width: 98px; }
+  .liquidation-row-actions { flex-direction: column; }
 }
 @container baft-liquidations (max-width: 900px) {
   .admin-baftravel-liquidation-table table, .admin-baftravel-liquidation-table tbody { display: block; min-width: 0; width: 100%; }

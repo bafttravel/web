@@ -4,7 +4,7 @@ import { ArrowDownLeft, ArrowUpRight, ArrowsLeftRight, Copy, Eye } from '@phosph
 import type { ComponentProps } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
-import { adminDateLabel, dateOnly } from '@/lib/admin/dates';
+import PaymentReservationCells from './PaymentReservationCells';
 import type { HotelBalanceObligation } from '@/lib/operations/finance';
 import { canSettleHotelReservation, hotelAccountStatusLabels, type HotelAccount, type HotelAccountMovement } from '@/lib/operations/hotel-accounts';
 import type { PaymentTable } from '@/lib/operations/payment-table';
@@ -33,26 +33,6 @@ function HotelActionButton({ action, disabled, onClick }: Pick<ComponentProps<ty
   const { label, icon: Icon } = hotelActions[action];
   return <Button type="button" size="icon-sm" variant="ghost" data-action={action} title={label} aria-label={label} aria-haspopup="dialog"
     disabled={disabled} onClick={onClick}><Icon size={18} aria-hidden="true" /></Button>;
-}
-
-function summarizeReservations(account: HotelAccount) {
-  const reservations = [...account.reservations, ...account.missingCurrency];
-  if (!reservations.length) return { date: '—', excursion: 'Sin reservas' };
-
-  const dates = reservations.map((row) => row.date).filter((date) => dateOnly(date)).sort();
-  const first = dates[0];
-  const last = dates.at(-1);
-  const undated = reservations.length - dates.length;
-  const excursions = new Set(reservations.map((row) => row.excursion?.trim()).filter(Boolean));
-  const withoutExcursion = reservations.filter((row) => !row.excursion?.trim()).length;
-  return {
-    date: !first ? (reservations.every((row) => row.date === 'sin-fecha') ? 'A coordinar' : 'Sin fecha')
-      : first === last ? adminDateLabel(first) : `${adminDateLabel(first)} – ${adminDateLabel(last)}`,
-    dateNote: first && undated ? `${undated} sin fecha` : undefined,
-    excursion: excursions.size > 1 ? `${excursions.size} excursiones` : [...excursions][0] ?? 'Sin excursión',
-    reservation: reservations.length === 1 ? reservations[0].reservationCode
-      : `${reservations.length} reservas${withoutExcursion > 0 && excursions.size > 0 ? ` · ${withoutExcursion} sin excursión` : ''}`,
-  };
 }
 
 function AccountAmounts({ account, money, grouped }: { account: HotelAccount; money: (amount: number) => string; grouped: boolean }) {
@@ -100,19 +80,12 @@ export default function HotelAccountsList({ accounts, grouped, sort, busy, settl
       <thead role="rowgroup"><tr role="row"><PaymentHeaders view="cuentas-hoteles" {...sort} /></tr></thead>
       <tbody role="rowgroup">{accounts.map((account) => {
         const { scope, code, format: money } = account.book;
-        const summary = summarizeReservations(account);
         const reservation = grouped ? undefined : account.reservations[0];
         const reservationId = grouped ? undefined : (reservation ?? account.missingCurrency[0]).reservationId;
         const canOffset = account.offsetAllowed && (grouped || (reservation && canSettleHotelReservation(reservation, 'offset')));
         return <tr key={`${code}:${reservationId ?? account.id}`} data-currency={account.reservations.length ? code : undefined} className="admin-hotel-account-row" role="row">
-          <th scope="row" role="rowheader"><strong>{account.name}</strong>{!account.inCatalog && <p className="admin-cell-secondary">Hotel fuera del catálogo</p>}</th>
-          <td role="cell" data-label="Fecha de excursión"><div>
-            {summary.date}{summary.dateNote && <p className="admin-cell-secondary">{summary.dateNote}</p>}
-          </div></td>
-          <td role="cell" data-label="Excursión / reserva"><div>
-            <strong>{summary.excursion}</strong>{summary.reservation && <p className="admin-cell-secondary">{summary.reservation}</p>}
-            {reservation?.customer && <p className="admin-cell-secondary">{reservation.customer}</p>}
-          </div></td>
+          <PaymentReservationCells fields={account.fields} grouped={grouped} />
+          <th scope="row" role="rowheader" data-label="Hotel"><div><strong>{account.name}</strong>{!account.inCatalog && <p className="admin-cell-secondary">Hotel fuera del catálogo</p>}</div></th>
           <td role="cell" data-label="Monto"><AccountAmounts account={account} money={money} grouped={grouped} /></td>
           <td role="cell" data-label="Estado"><span className="admin-hotel-account-status" data-status={account.status}>{hotelAccountStatusLabels[account.status]}</span></td>
           <td role="cell"><div className="admin-hotel-account-actions">

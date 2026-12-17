@@ -3,7 +3,7 @@
 import { Fragment, useState } from 'react';
 import { ArrowUpRight, CaretDown, ChartLineUp, CheckCircle, Clock, CurrencyDollar, Eye, WarningCircle } from '@phosphor-icons/react';
 import { Button } from '@/components/ui/button';
-import { adminDateLabel } from '@/lib/admin/dates';
+import PaymentReservationCells from './PaymentReservationCells';
 import { MAX_PROVIDER_BATCH_SIZE, providerPaymentStatusLabels, type ProviderPaymentRow } from '@/lib/operations/provider-payments';
 import type { PaymentTable } from '@/lib/operations/payment-table';
 import { PaymentHeaders, type PaymentSort } from './PaymentSort';
@@ -74,12 +74,11 @@ export default function ProviderPaymentsList({ rows, groups, sort, busy, emptyMe
     const canPay = row.status === 'ready';
     const checked = canPay && selected.has(rowKey(row));
     return <tr key={rowKey(row)} data-currency={code} role="row" className={groups ? 'provider-child' : undefined}>
-      <td role="cell"><input type="checkbox" aria-label={`Seleccionar ${row.reservationCode} · ${row.name}`} checked={checked}
-        disabled={!canPay || busy || (!!currency && currency !== code) || (!checked && selection.length >= MAX_PROVIDER_BATCH_SIZE)} onChange={() => toggle([row], !checked)} /></td>
-      <td role="cell">{row.name}</td>
-      <td role="cell" data-label="Fecha de excursión">{row.date === 'sin-fecha' ? 'A coordinar' : adminDateLabel(row.date)}</td>
-      <td role="cell" data-label="Excursión / reserva"><div><strong>{row.excursion || 'Sin excursión'}</strong>
-        <p className="admin-cell-secondary">{[row.reservationCode, row.customer].filter(Boolean).join(' · ')}</p></div></td>
+      <PaymentReservationCells fields={row.fields} selection={
+        <input type="checkbox" aria-label={`Seleccionar ${row.reservationCode} · ${row.name}`} checked={checked}
+          disabled={!canPay || busy || (!!currency && currency !== code) || (!checked && selection.length >= MAX_PROVIDER_BATCH_SIZE)} onChange={() => toggle([row], !checked)} />
+      } />
+      <td role="cell" data-label="Proveedor"><strong>{row.name}</strong></td>
       <td role="cell" data-label="Montos"><ProviderAmounts netSale={row.netSale} money={money} commission={row.commission} pending={row.pending} /></td>
       <td role="cell" data-label="Estado"><div className="provider-statuses">
         <ProviderStatus status={row.status} />
@@ -107,9 +106,10 @@ export default function ProviderPaymentsList({ rows, groups, sort, busy, emptyMe
     {payableRows.length > MAX_PROVIDER_BATCH_SIZE && <p className="admin-caption">Se pueden registrar hasta {MAX_PROVIDER_BATCH_SIZE} filas por lote.</p>}
     <div className="admin-data-table admin-provider-payments overflow-x-auto">
       <table aria-label="Pagos a proveedores" role="table"><thead role="rowgroup"><tr role="row">
-        <th scope="col"><input type="checkbox" aria-label={`Seleccionar hasta ${MAX_PROVIDER_BATCH_SIZE} pagos visibles${currency ? ` en ${currency}` : ''}`} checked={allSelected}
-          disabled={busy || !selectVisible.length} onChange={() => setSelected(new Set(allSelected ? [] : selectVisible.map(rowKey)))} /></th>
-        <PaymentHeaders view="proveedores" {...sort} />
+        <PaymentHeaders view="proveedores" {...sort} selection={
+          <input type="checkbox" aria-label={`Seleccionar hasta ${MAX_PROVIDER_BATCH_SIZE} pagos visibles${currency ? ` en ${currency}` : ''}`} checked={allSelected}
+            disabled={busy || !selectVisible.length} onChange={() => setSelected(new Set(allSelected ? [] : selectVisible.map(rowKey)))} />
+        } />
       </tr></thead><tbody role="rowgroup">
         {!groups ? rows.map(renderRow) : groups.map(group => {
           const { format: money, code } = group.book;
@@ -120,23 +120,17 @@ export default function ProviderPaymentsList({ rows, groups, sort, busy, emptyMe
           const count = chosen.length;
           const paymentRows = count ? chosen : eligible;
           const paymentLabel = count ? `Pagar selección de ${group.name} (${count})` : `Pagar a ${group.name}`;
-          const dates = group.items.map(row => row.date).filter(date => date && date !== 'sin-fecha').sort();
-          const excursions = new Set(group.items.map(row => row.excursion).filter(Boolean));
           const label = open ? 'Ocultar reservas' : 'Ver reservas';
           return <Fragment key={key}>
             <tr role="row" className="provider-group" data-currency={code} data-expanded={open}>
-              <td role="cell"><input type="checkbox" aria-label={`Seleccionar pagos de ${group.name} en ${code}`}
-                ref={input => { if (input) input.indeterminate = count > 0 && count < eligible.length; }}
-                checked={count > 0 && count === eligible.length}
-                disabled={busy || !eligible.length || (!!currency && currency !== code) || (!count && selection.length >= MAX_PROVIDER_BATCH_SIZE)}
-                onChange={() => toggle(eligible, !count)} /></td>
-              <td role="cell"><strong>{group.name}</strong></td>
-              <td role="cell" data-label="Fecha de excursión">{dates.length ? adminDateLabel(dates[0]) : 'A coordinar'}
-                {dates.length && dates[0] !== dates.at(-1) ? ` – ${adminDateLabel(dates.at(-1)!)}` : null}</td>
-              <td role="cell" data-label="Excursión / reserva"><div>
-                <strong>{excursions.size > 1 ? `${excursions.size} excursiones` : [...excursions][0] || 'Sin excursión'}</strong>
-                <p className="admin-cell-secondary">{group.items.length} {group.items.length === 1 ? 'reserva' : 'reservas'}</p>
-              </div></td>
+              <PaymentReservationCells grouped fields={group.fields} selection={
+                <input type="checkbox" aria-label={`Seleccionar pagos de ${group.name} en ${code}`}
+                  ref={input => { if (input) input.indeterminate = count > 0 && count < eligible.length; }}
+                  checked={count > 0 && count === eligible.length}
+                  disabled={busy || !eligible.length || (!!currency && currency !== code) || (!count && selection.length >= MAX_PROVIDER_BATCH_SIZE)}
+                  onChange={() => toggle(eligible, !count)} />
+              } />
+              <td role="cell" data-label="Proveedor"><strong>{group.name}</strong></td>
               <td role="cell" data-label="Montos"><ProviderAmounts grouped netSale={group.netSale} commission={group.commission} pending={group.pending} money={money} partial={group.partial} /></td>
               <td role="cell" data-label="Estado"><div className="provider-statuses">
                 {Array.from(group.statuses, ([status, count]) =>

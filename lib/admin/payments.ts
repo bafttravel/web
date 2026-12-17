@@ -1,4 +1,5 @@
 import type { LedgerEntry } from '../operations/types';
+import type { BusinessReservation } from '../operations/calculations';
 import { fractionDigitsForCents } from '../utils/currency.ts';
 export { matchesDepartureRange } from './dates.ts';
 
@@ -34,6 +35,19 @@ export function paymentMoneyFormatter(currency: string, displayCode = false) {
 export function paymentReservationLabel(reservation: { reservationCode?: string; customerName?: string; packageTitle?: string; experienceTitle?: string }) {
   return `${reservation.reservationCode || 'Sin código'} — ${reservation.customerName ?? ''} — ${reservation.packageTitle ?? reservation.experienceTitle ?? ''}`;
 }
+
+export function paymentReservationInfo(reservation: BusinessReservation) {
+  return {
+    people: reservation.people,
+    pax: [
+      reservation.customerName?.trim() ?? '',
+      ...(reservation.passengerDetails ?? []).map(({ firstName, lastName }) => [firstName, lastName].filter(Boolean).join(' ').trim()),
+    ].filter(Boolean),
+    channel: reservation.operations?.channel ?? 'other',
+  };
+}
+
+export type PaymentReservationInfo = ReturnType<typeof paymentReservationInfo> & { created?: number };
 
 export function parsePaymentView(value: unknown): PaymentView {
   if (isLegacyHotelPaymentView(value)) return 'cuentas-hoteles';

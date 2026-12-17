@@ -1,5 +1,5 @@
 import { adminDateLabel } from './dates.ts';
-import { hotelReceiptExplanation, paymentEntryLabels, type PaymentEntryKind, type PaymentReportView } from './payments.ts';
+import { hotelReceiptExplanation, paymentEntryLabels, type PaymentEntryKind, type PaymentReportView, type PaymentReservationInfo } from './payments.ts';
 import { salesChannelLabel } from './sales-channels.ts';
 import { paymentMethodLabel } from '../operations/labels.ts';
 import { liquidationPaymentLabels, type HotelBalanceObligation, type LiquidationReservation } from '../operations/finance.ts';
@@ -16,7 +16,7 @@ function normalize(value: SearchField) {
     .replace(/(\p{Sc})\s+(?=\d)/gu, '$1').replace(/\s+/g, ' ').trim();
 }
 
-export function createPaymentSearch(query: string, currency: string) {
+export function createPaymentSearch(query: string, currency: string, reservations?: ReadonlyMap<string, PaymentReservationInfo>) {
   const text = normalize(query.slice(0, PAYMENT_SEARCH_MAX_LENGTH));
   if (!text) return null;
   const terms = text.split(' ');
@@ -32,9 +32,13 @@ export function createPaymentSearch(query: string, currency: string) {
     return terms.every((term) => values.some((value) => value.includes(term)));
   };
 
+  const reservationFields = (id: string) => {
+    const info = reservations?.get(id);
+    return info ? [adminDateLabel(info.created), ...info.pax, `${info.people} ${info.people === 1 ? 'pasajero' : 'pasajeros'}`, salesChannelLabel(info.channel)] : [];
+  };
   return {
     provider(row: ProviderPaymentRow) {
-      const fields = [row.name, row.excursion, row.customer, row.reservationCode, row.date, adminDateLabel(row.date), providerPaymentStatusLabels[row.status],
+      const fields = [...reservationFields(row.reservationId), row.name, row.excursion, row.customer, row.reservationCode, row.date, adminDateLabel(row.date), providerPaymentStatusLabels[row.status],
         row.status === 'waiting' ? 'Servicio sin realizar' : row.status === 'ready' ? 'Por pagar' : null];
       const amounts = [row.pending, row.paid, row.commission, ...(row.netSale == null ? [] : [row.netSale])];
       return matches(fields, amounts) || row.movements.some(({ payment, reversal }) =>
@@ -48,8 +52,8 @@ export function createPaymentSearch(query: string, currency: string) {
         account.status === 'review' ? null : account.receivable - account.payable,
       ];
       return matches(fields, amounts)
-        || account.reservations.some((row) => matches([...fields, row.reservationCode, row.excursion, row.customer, row.date, adminDateLabel(row.date)], [...amounts, row.netSale ?? null]))
-        || account.missingCurrency.some((row) => matches([...fields, row.reservationCode, row.excursion, row.date, adminDateLabel(row.date)], amounts));
+        || account.reservations.some((row) => matches([...fields, ...reservationFields(row.reservationId), row.reservationCode, row.excursion, row.customer, row.date, adminDateLabel(row.date)], [...amounts, row.netSale ?? null]))
+        || account.missingCurrency.some((row) => matches([...fields, ...reservationFields(row.reservationId), row.reservationCode, row.excursion, row.date, adminDateLabel(row.date)], amounts));
     },
     obligation(view: PaymentReportView, row: HotelBalanceObligation) {
       const fields = [row.name, row.excursion, row.customer, row.reservationCode, row.date, adminDateLabel(row.date)];
@@ -88,7 +92,7 @@ export function createPaymentSearch(query: string, currency: string) {
     liquidation(row: LiquidationReservation) {
       const parties = [...row.providers, row.hotel, row.vendor].filter((party) => party !== null);
       return matches([
-        row.date, adminDateLabel(row.date), row.reservationCode, row.customerName,
+        row.date, adminDateLabel(row.date), adminDateLabel(reservations?.get(row.reservationId)?.created), row.reservationCode, row.customerName,
         ...row.pax, row.pax.length ? null : 'Sin informar', `${row.people} ${row.people === 1 ? 'pasajero' : 'pasajeros'}`,
         row.excursion, salesChannelLabel(row.channel), row.commissionReviewReason, row.vendor?.bonusPercent ? 'Plus BAFT' : null,
         !row.providers.length ? 'Sin proveedor' : null, !row.hotel ? 'Sin hotel' : null,

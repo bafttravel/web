@@ -1018,10 +1018,21 @@ test('payment sorting applies across currencies and stays in sync with the mobil
   const rows = table.locator('tbody > tr');
   const sort = (label: string) => table.getByRole('button', { name: `Ordenar por ${label}`, exact: true });
   for (const [tab, column, amount, count] of [
-    ['Proveedores', 'Proveedor', 'Montos', 5], ['Hoteles', 'Hotel', 'Monto', 5], ['Liquidaciones', 'Reserva / pasajeros', 'Venta neta', 8],
+    ['Proveedores', 'Proveedor', 'Montos', 7], ['Hoteles', 'Hotel', 'Monto', 7], ['Liquidaciones', 'Reserva / pasajeros', 'Venta neta', 9],
   ] as const) {
     await page.getByRole('navigation', { name: 'Secciones de pagos' }).getByRole('button', { name: tab }).click();
     await expect(order).toHaveValue('default');
+    await expect(rows.first()).toContainText('DEMO-1002');
+    await expect(table.locator('th[aria-sort="descending"]')).toHaveText('Fecha de reserva');
+    await expect(rows.first().locator('[data-label="Fecha de reserva"]')).toHaveText(/^\d{2}\/\d{2}\/\d{4}$/);
+    await expect(rows.first().locator('[data-label="Reserva / pasajeros"] strong')).toHaveText('Pasajero de prueba 3');
+    await expect(rows.first().locator('[data-label="Reserva / pasajeros"] p')).toHaveText(['DEMO-1002 · 2 pasajeros', 'Acompañante de prueba']);
+    await expect(rows.first().locator('[data-label="Excursión / canal"] strong')).toHaveText('El Chaltén');
+    await expect(rows.first().locator('[data-label="Excursión / canal"] p')).toHaveText('Web');
+    await sort('Fecha de reserva').click();
+    await expect(order).toHaveValue('created:asc');
+    await expect(rows.first()).not.toContainText('DEMO-1002');
+    await sort('Fecha de reserva').click();
     await expect(rows.first()).toContainText('DEMO-1002');
     await expect(table.locator('thead .payment-sort')).toHaveCount(count);
     const metric = page.locator('.admin-payment-balances strong, .liquidation-total-main strong').first();
@@ -1046,6 +1057,8 @@ test('payment sorting applies across currencies and stays in sync with the mobil
     }
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(metric).toHaveCSS('font-size', '18px');
+    await order.selectOption('created:asc');
+    await expect(table.locator('th[aria-sort="ascending"]')).toHaveText('Fecha de reserva');
     await order.selectOption('date:asc');
     await expect(table.locator('th[aria-sort="ascending"]')).toHaveText('Fecha de excursión');
     await page.getByLabel('Moneda de pagos').selectOption('USD');
@@ -1160,7 +1173,7 @@ test('payment date filters use the excursion day in provider rows and hotel bala
   await expect(page.getByRole('table').locator('tbody tr')).toHaveCount(1);
 });
 
-test('payment lists show the most recently created reservation or movement first', async ({ page }) => {
+test('payment lists show the most recently created reservation first', async ({ page }) => {
   await page.goto('/e2e/admin-design?screen=finance');
   const sections = page.getByRole('navigation', { name: 'Secciones de pagos' });
   const rows = page.getByRole('table').locator('tbody tr');
@@ -1393,11 +1406,13 @@ test('liquidation shows the hotel, providers and seller with correct amounts and
   const rows = page.getByRole('table').locator('tbody tr');
   await search.fill('DEMO-1001');
   await expect(rows).toHaveCount(1);
-  await expect(page.getByRole('columnheader')).toHaveText(['Fecha de excursión', 'Reserva / pasajeros', 'Excursión / canal', 'Venta neta', 'Proveedores', 'Hotel', 'Vendedor', 'Resultado BAFT', 'Acciones']);
+  await expect(page.getByRole('columnheader')).toHaveText(['Fecha de reserva', 'Fecha de excursión', 'Reserva / pasajeros', 'Excursión / canal', 'Venta neta', 'Proveedores', 'Hotel', 'Vendedor', 'Resultado BAFT', 'Acciones']);
   await expect(rows.locator('.admin-liquidation-amount strong')).toHaveText([/ARS\s*138\.000$/, /ARS\s*8\.540$/]);
   await expect(rows.locator('[data-label="Resultado BAFT"]')).toContainText('6,19% neto');
   await expect(rows.locator('td[data-label="Venta neta"] strong')).toHaveCSS('font-weight', '700');
   const providerCell = rows.locator('td[data-label="Proveedores"]');
+  await expect(providerCell.locator('strong')).toHaveCSS('font-weight', '700');
+  await expect(rows.locator('[data-label="Vendedor"] .liquidation-status')).toHaveCount(0);
   const due = providerCell.locator('[data-tone="payable"]');
   const gross = providerCell.locator('[data-tone="gain"]');
   await expect(providerCell.locator('.liquidation-status')).toHaveCount(0);
@@ -1424,6 +1439,7 @@ test('liquidation shows the hotel, providers and seller with correct amounts and
   await expect(provider).toContainText('Pago parcial');
   await expect(provider.locator('article').first().locator('.liquidation-amount')).toHaveText([/Por pagar: ARS\s*105\.000/, /Pagado: ARS\s*1\.000/]);
   await expect(vendor).toContainText('5%');
+  await expect(vendor.locator('.liquidation-status')).toBeVisible();
   await expect(vendor.locator('.liquidation-amount')).toHaveText([/Pagado: ARS\s*6\.900/]);
   await expect(vendor.locator('.liquidation-amount')).toHaveAttribute('title', /· \d{2}\/\d{2}\/\d{4}/);
   await page.getByRole('table').screenshot({ path: testInfo.outputPath('desglose.png') });
@@ -1942,7 +1958,7 @@ test('provider payment table offers one selection and confirms amounts grouped b
   await page.goto('/e2e/admin-design?screen=finance');
   const table = page.getByRole('table', { name: 'Pagos a proveedores' });
   await expect(page.getByRole('table')).toHaveCount(1);
-  await expect(table.getByRole('columnheader')).toHaveText(['', 'Proveedor', 'Fecha de excursión', 'Excursión / reserva', 'Montos', 'Estado', 'Acciones']);
+  await expect(table.getByRole('columnheader')).toHaveText(['Fecha de reserva', 'Fecha de excursión', 'Reserva / pasajeros', 'Excursión / canal', 'Proveedor', 'Montos', 'Estado', 'Acciones']);
   const totals = page.getByRole('region', { name: 'Totales de proveedores listados' });
   await expect(totals.getByRole('heading')).toHaveText(['Por pagar ahora', 'Pagado', 'Sin realizar o por revisar']);
   await expect(totals).toContainText('1 sin realizar · 2 por revisar');
@@ -2015,8 +2031,9 @@ test('hotel balances filter by hotel and excursion and the detail uses the same 
   await chooseCatalog(excursionFilter, 'El Chaltén');
   await expect(rows).toHaveCount(1);
   await expect(receivable).not.toHaveText(total);
-  await expect(rows.first().locator('td[data-label="Excursión / reserva"]')).toContainText('El Chaltén');
-  await expect(rows.first().locator('td[data-label="Excursión / reserva"]')).toContainText('3 reservas');
+  await expect(rows.first().locator('td[data-label="Excursión / canal"]')).toContainText('El Chaltén');
+  await expect(rows.first().locator('td[data-label="Reserva / pasajeros"] strong')).toHaveText('3 reservas');
+  await expect(rows.first().locator('td[data-label="Reserva / pasajeros"] p')).toHaveText('6 pasajeros');
   await expect(rows.first().locator('.admin-hotel-account-net strong')).toHaveText(/ARS\s*360\.000$/);
   await rows.first().getByRole('button', { name: 'Ver detalle', exact: true }).click();
   const detail = page.getByRole('dialog', { name: 'Detalle financiero' });
@@ -2038,9 +2055,9 @@ test('hotel balances lead to the matching settlement and offsets stay with the s
   await page.getByRole('button', { name: 'Por hotel', exact: true }).click();
   const table = page.getByRole('table', { name: 'Saldos por hotel' });
   await expect(table.locator('.admin-hotel-account-row')).toHaveCount(3);
-  await expect(table.getByRole('columnheader')).toHaveText(['Hotel', 'Fecha de excursión', 'Excursión / reserva', 'Monto', 'Estado', 'Acciones']);
+  await expect(table.getByRole('columnheader')).toHaveText(['Fecha de reserva', 'Fecha de excursión', 'Reserva / pasajeros', 'Excursión / canal', 'Hotel', 'Monto', 'Estado', 'Acciones']);
   await expect(row.locator('td[data-label="Fecha de excursión"]')).toContainText(/\d{2}\/\d{2}\/\d{4} – \d{2}\/\d{2}\/\d{4}/);
-  await expect(row.locator('td[data-label="Excursión / reserva"]')).toContainText('4 excursiones');
+  await expect(row.locator('td[data-label="Excursión / canal"]')).toContainText('4 excursiones');
   await expect(row.locator('td[data-label="Monto"]')).toContainText('Por cobrar');
   await expect(row.locator('td[data-label="Monto"]')).toContainText('Por pagar');
   for (const label of ['Cobrar', 'Pagar', 'Compensar', 'Ver detalle']) {
