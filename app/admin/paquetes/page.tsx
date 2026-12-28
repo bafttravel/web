@@ -323,7 +323,7 @@ export default function PaquetesPage() {
             renderActionLinks={(item, editHref) => (
               <>
                 <Button asChild variant="ghost" size="icon-sm">
-                  <Link href={`${editHref}?editar=1`} aria-label={`Editar ${item.titulo}`} title="Editar excursión">
+                  <Link href={editHref} aria-label={`Ver ${item.titulo}`} title="Ver excursión">
                     <Eye aria-hidden="true" />
                   </Link>
                 </Button>
