@@ -57,7 +57,7 @@ function CommissionFields({ rows, onChange, hotel }: {
           {moneyMethods.filter((method) => method === row.method || unused.includes(method)).map((method) =>
             <option key={method} value={method}>{moneyMethodLabels[method]}</option>)}
         </select></label>
-        {split && <label>Parte de la base (%)<Input inputMode="decimal" value={row.share} onChange={(event) =>
+        {split && <label>Parte de la venta neta (%)<Input inputMode="decimal" value={row.share} onChange={(event) =>
           changeRow(index, { ...row, share: event.target.value })} /></label>}
         <p>Comisión vigente: <strong>{providerRuleLabel(commissionRuleForMethod(hotel.rules ?? {}, row.method))}</strong></p>
       </div>
@@ -92,7 +92,7 @@ function CorrectionComparison({ preview, money, hotel, commission, moneyMovement
         <li key={method}>{moneyMethodLabels[method]}: <strong>{money(amount)}</strong></li>)}</ul>
     </div>}
     {preview.commission.length > 0 && <ul>{preview.commission.map(({ method, share, amount, rule }) =>
-      <li key={method}>{moneyMethodLabels[method]} · {share / 100} % de la base · {providerRuleLabel(rule)}: <strong>{money(amount)}</strong></li>)}</ul>}
+      <li key={method}>{moneyMethodLabels[method]} · {share / 100} % de la venta neta · {providerRuleLabel(rule)}: <strong>{money(amount)}</strong></li>)}</ul>}
   </section>;
 }
 

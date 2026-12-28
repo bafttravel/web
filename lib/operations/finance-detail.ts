@@ -132,7 +132,7 @@ export function buildFinanceReservationDetail({
     archived,
     settlement: liquidation && finance && !cancelled ? {
       total: liquidation.total, result: liquidation.commission, review: liquidation.commissionReviewReason,
-      base: finance.base, extras: liquidation.extras, providerCost: liquidation.providerCost, grossProfit: finance.grossProfit,
+      base: finance.netSale, extras: liquidation.extras, providerCost: liquidation.providerCost, grossProfit: finance.grossProfit,
       payable: amountsDue.length && !knownDue.length ? null : knownDue.reduce((sum, value) => sum + value, 0),
       partial: knownDue.length !== amountsDue.length,
       estimate: reservation?.status === 'pending',

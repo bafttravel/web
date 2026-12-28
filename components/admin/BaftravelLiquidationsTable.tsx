@@ -132,7 +132,7 @@ function ReservationSettlement({ row, money, start }: { row: PaymentTable['liqui
       <article>
         <div className="liquidation-detail-party"><h4>{hotel.name}</h4><Status status={hotelBalanceStatus(hotel)} party="hotel" /></div>
         <p>{hotel.rates.map(({ method, rule, share }) =>
-          `${moneyMethodLabels[method]} · ${providerRuleLabel(rule)}${share !== null && share !== paymentPartsTotal ? ` (${share / 100}% de la base)` : ''}`
+          `${moneyMethodLabels[method]} · ${providerRuleLabel(rule)}${share !== null && share !== paymentPartsTotal ? ` (${share / 100}% de la venta neta)` : ''}`
         ).join(' / ') || 'Sin tarifa'}</p>
         <div className="liquidation-balances">
           <HotelBalances hotel={hotel} money={money} />

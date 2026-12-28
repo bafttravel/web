@@ -1388,23 +1388,23 @@ test('proveedores, hoteles, liquidaciones y detalle móvil concilian el 20% de l
   await page.getByRole('button', { name: 'Hoteles', exact: true }).click();
   await page.getByRole('button', { name: 'Por reserva', exact: true }).click();
   await search.fill('DEMO-1006');
-  await expect(row.locator('[data-side="payable"] dd')).toHaveText(/ARS\s*11\.200$/);
+  await expect(row.locator('[data-side="payable"] dd')).toHaveText(/ARS\s*17\.600$/);
   await expect(row.locator('[data-side="receivable"] dd')).toHaveText(/ARS\s*0$/);
   await page.getByRole('button', { name: 'Liquidaciones', exact: true }).click();
   await search.fill('DEMO-1006');
   await expect(row.locator('[data-label="Venta neta"]')).toHaveText(/^ARS\s*220\.000$/);
   await expect(row.locator('[data-label="Proveedores"] [data-tone="payable"]')).toContainText(/ARS\s*176\.000/);
-  await expect(row.locator('[data-label="Resultado BAFT"] strong')).toHaveText(/ARS\s*32\.800$/);
-  await expect(row.locator('[data-label="Resultado BAFT"]')).toContainText('14,91% neto');
-  await expect(page.getByRole('article', { name: 'Resultado BAFT' }).locator('strong')).toHaveText(/ARS\s*32\.800$/);
+  await expect(row.locator('[data-label="Resultado BAFT"] strong')).toHaveText(/ARS\s*26\.400$/);
+  await expect(row.locator('[data-label="Resultado BAFT"]')).toContainText('12% neto');
+  await expect(page.getByRole('article', { name: 'Resultado BAFT' }).locator('strong')).toHaveText(/ARS\s*26\.400$/);
   await page.setViewportSize({ width: 390, height: 844 });
   await row.getByRole('button', { name: 'Ver detalle de la reserva DEMO-1006' }).click();
   const summary = page.getByRole('region', { name: 'Resumen económico' });
   await expect(summary.locator('.settlement-totals dd:first-of-type')).toHaveText([
-    /\$\s*220\.000$/, /\$\s*187\.200$/, /\$\s*0$/, /\$\s*32\.800$/,
+    /\$\s*220\.000$/, /\$\s*193\.600$/, /\$\s*0$/, /\$\s*26\.400$/,
   ]);
-  await expect(summary.locator('.settlement-shares dd:first-of-type')).toHaveText(['100%', '80%', '20%', '5,09%', '14,91%']);
-  await expect(summary.locator('.settlement-shares dd:last-child')).toHaveText([/\$\s*220\.000$/, /-\$\s*176\.000$/, /\$\s*44\.000$/, /-\$\s*11\.200$/, /\$\s*32\.800$/]);
+  await expect(summary.locator('.settlement-shares dd:first-of-type')).toHaveText(['100%', '80%', '20%', '8%', '']);
+  await expect(summary.locator('.settlement-shares dd:last-child')).toHaveText([/\$\s*220\.000$/, /-\$\s*176\.000$/, /\$\s*44\.000$/, /-\$\s*17\.600$/, /\$\s*26\.400$/]);
   await expect(summary).toContainText(/Adicionales incluidos.*80\.000/);
   await expect(summary.locator('.settlement-bar span')).toHaveCount(3);
   expect(await summary.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
@@ -1936,7 +1936,7 @@ test('financial detail keeps hotel filters when returning and exposes commission
   await dialog.getByRole('button', { name: 'Ver detalle de la reserva DEMO-1000', exact: true }).click();
   await dialog.getByRole('button', { name: 'Editar comisión', exact: true }).click();
   await dialog.getByLabel('Medios para calcular la comisión').selectOption('split');
-  await expect(dialog.getByLabel('Parte de la base (%)').first()).toHaveValue('50');
+  await expect(dialog.getByLabel('Parte de la venta neta (%)').first()).toHaveValue('50');
   await expect(dialog.getByText(/Comisión vigente:/)).toHaveCount(2);
   await expect(dialog.getByLabel('Condición en transferencia', { exact: true })).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: 'Revisar cambios' })).toBeDisabled();

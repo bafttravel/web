@@ -145,7 +145,8 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const records = payments.filter((p) => p.reservationId === r.id);
   const matched = records.filter((p) => activePayment(p) && !!currency && currencyCode(p.currency) === currency);
   const unknownPayments = records.some((p) => activePayment(p) && !currencyCode(p.currency));
-  const unknownCommissionAdjustments = records.some((p) => activePayment(p) && !currencyCode(p.currency) && ['discount', 'refund', 'adjustment'].includes(String(p.movementType ?? '')));
+  const unknownCommissionAdjustments = records.some((p) => activePayment(p) && !currencyCode(p.currency) &&
+    (['discount', 'refund', 'adjustment'].includes(String(p.movementType ?? '')) || (p.movementType === 'extra' && !p.includedInTotal)));
   const unknownEntries = ledger.some((e) => e.reservationId === r.id && !currencyCode(e.currency));
   const netPaid = Math.max(0, matched.reduce((s, p) => s + signedPayment(p), 0));
   const sale = computeVentaFinance(r, records);
@@ -159,7 +160,7 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
     if (kind === 'extra') extras += amount;
     if (kind === 'discount') discounts -= amount;
   }
-  // Discounts and refunds reduce the excursion first, then the remaining extras.
+  // Preserve the excursion-only base for historical provider audits.
   extras = Math.min(gross, Math.max(0, extras));
   const originalBase = r.baseSubtotalAmount ?? r.amountTotal - included;
   const base = Math.max(0, Math.min(gross - extras, originalBase - discounts - sale.refunded));
@@ -178,17 +179,19 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   let reportedCashCommission: number | null = null;
   let commissionBreakdown: Array<{ method: CommissionPaymentMethod; share: number; rule: CommissionRule | null; amount: number | null }> = [];
   let cashCommissionComplete = !!currency && !r.operations?.sellerHotelId;
+  const hotelAmount = (rule: CommissionRule | null | undefined) =>
+    rule?.type === 'percent' && netSale === null ? null : ruleAmount(rule, netSale ?? 0, r.people, currency);
   if (r.operations?.commissions) {
-    const cash = ruleAmount(commissionRuleForMethod(r.operations.commissions, 'cash'), base, r.people, currency);
-    const deposit = ruleAmount(commissionRuleForMethod(r.operations.commissions, 'transfer'), base, r.people, currency);
-    const card = ruleAmount(commissionRuleForMethod(r.operations.commissions, 'card'), base, r.people, currency);
+    const cash = hotelAmount(commissionRuleForMethod(r.operations.commissions, 'cash'));
+    const deposit = hotelAmount(commissionRuleForMethod(r.operations.commissions, 'transfer'));
+    const card = hotelAmount(commissionRuleForMethod(r.operations.commissions, 'card'));
     cashCommission = cash ?? 0;
     reportedCashCommission = unknownCommissionAdjustments ? null : cash;
     depositCommission = unknownCommissionAdjustments ? null : deposit;
     cardCommission = unknownCommissionAdjustments ? null : card;
     cashCommissionComplete = cash !== null && !unknownCommissionAdjustments;
     const selectedMethod = r.operations.commissionMethod || '';
-    const selectedRule = selectedMethod ? ruleAmount(commissionRuleForMethod(r.operations.commissions, selectedMethod), base, r.people, currency) : null;
+    const selectedRule = selectedMethod ? hotelAmount(commissionRuleForMethod(r.operations.commissions, selectedMethod)) : null;
     commissionComplete = !!currency && !unknownCommissionAdjustments && (!!selectedMethod ? selectedRule !== null : classified > 0 && Math.abs(classified - netPaid) < 1 && cash !== null && deposit !== null && card !== null);
     if (selectedMethod && selectedRule !== null && !unknownCommissionAdjustments) hotelCommission = selectedRule;
     else if (!selectedMethod && !unknownCommissionAdjustments && classified > 0 && Math.abs(classified - netPaid) < 1 && classified > 0) {
@@ -198,7 +201,7 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const parts = r.operations?.sellerHotelId ? r.operations.hotelCommissionParts : undefined;
   if (parts?.length) {
     const weighted = parts.map(({ method, share, rule }) => {
-      const whole = ruleAmount(rule, base, r.people, currency);
+      const whole = hotelAmount(rule);
       const known = whole !== null && Number.isSafeInteger(whole) && !unknownCommissionAdjustments;
       const fraction = known ? (whole % paymentPartsTotal) * share : 0;
       return { method, share, rule, amount: known ? Math.floor(whole / paymentPartsTotal) * share + Math.floor(fraction / paymentPartsTotal) : null,

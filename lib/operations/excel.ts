@@ -208,7 +208,7 @@ export function baftravelLiquidationWorkbook(reservations: BaftravelLiquidationD
     { title: 'Hoteles', rows: reservations.flatMap((row) => row.hotel ? [{
       Reserva: row.reservationCode, Excursión: row.excursion, Hotel: row.hotel.name, Moneda: currency,
       Condiciones: row.hotel.rates.map(({ method, rule, share }) =>
-        `${moneyMethodLabels[method]}: ${providerRuleLabel(rule)}${share !== null && share !== paymentPartsTotal ? ` (${share / 100} % de la base)` : ''}`).join(' · '),
+        `${moneyMethodLabels[method]}: ${providerRuleLabel(rule)}${share !== null && share !== paymentPartsTotal ? ` (${share / 100} % de la venta neta)` : ''}`).join(' · '),
       Comisión: review(row.hotel.amount), Retenido: review(row.hotel.retained), Pagado: review(row.hotel.paid),
       'Compensado al hotel': review(row.hotel.compensatedPayable), 'Por pagar al hotel': review(row.hotel.payable),
       'Cobrado por el hotel': review(row.hotel.collected), 'Entregado a BAFT': review(row.hotel.received),

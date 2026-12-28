@@ -26,6 +26,9 @@ function Summary({ detail }: Pick<Props, 'detail'>) {
   const display = (value: number | null) => money && value !== null && Number.isSafeInteger(value) ? money(value) : 'Por revisar';
   const loss = result !== null && result < 0;
   const margin = percent(result, total);
+  const hotelRule = hotel?.rates[0]?.rule;
+  const hotelPercent = hotelRule?.type === 'percent' && hotel?.rates.every(({ rule }) =>
+    rule?.type === 'percent' && rule.value === hotelRule.value) ? providerRuleLabel(hotelRule) : null;
   const adjusted = !!sale && (sale.adjustments.length > 0 || !!sale.refunded);
   type Line = { key: string; label: string; value: number | null; note?: string; deduction?: boolean; subtotal?: boolean };
   const lines: Line[] = [{ key: 'sale', label: 'Total de la venta', value: adjusted ? sale.baseTotal : total, subtotal: true,
@@ -67,7 +70,7 @@ function Summary({ detail }: Pick<Props, 'detail'>) {
       </div>)}
     </dl>
     <section className="settlement-split" aria-label="Distribución de la venta">
-      <header><h3>Distribución de la venta</h3><span>Porcentajes sobre la venta neta</span></header>
+      <header><h3>Distribución de la venta</h3></header>
       {total !== null && total > 0 && result !== null && !loss &&
         <div className="settlement-bar" aria-hidden="true">
           {lines.map(({ key, value, deduction }) => (deduction || key === 'result') && value !== null && value > 0 &&
@@ -77,11 +80,12 @@ function Summary({ detail }: Pick<Props, 'detail'>) {
         {lines.map(({ key, label, value, note, deduction, subtotal }, index) => <div key={index} data-part={key} data-subtotal={subtotal}
           data-negative={value !== null && (deduction ? value > 0 : value < 0)}>
           <dt><span>{label}{note && <small>{note}</small>}</span></dt>
-          <dd>{(key === 'adjustment' || key === 'refund' || (adjusted && !index)) ? '' : percent(value, total) ?? '—'}</dd>
+          <dd>{(key === 'adjustment' || key === 'refund' || key === 'result' || key === 'loss' || (adjusted && !index)) ? ''
+            : key === 'hotel' && hotelPercent ? hotelPercent : percent(value, total) ?? '—'}</dd>
           <dd>{display(deduction && value ? -value : value)}</dd>
         </div>)}
       </dl>
-      {loss && total !== null && <p className="settlement-loss">Los costos y las comisiones superan la venta neta{!providers.length && settlement.extras > 0 ? ' sin adicionales' : ''} en {display(-result)}.</p>}
+      {loss && total !== null && <p className="settlement-loss">Los costos{!providers.length && settlement.extras > 0 ? ', los adicionales' : ''} y las comisiones superan la venta neta en {display(-result)}.</p>}
       {review && <p className="finance-detail-review">{review}</p>}
     </section>
   </section>;
@@ -139,7 +143,8 @@ export default function ReservationSettlement({ detail, amount, editHotel, start
         {editHotel && <Button type="button" variant="outline" size="sm" onClick={editHotel}><PencilLine aria-hidden="true" />Editar comisión</Button>}
       </header>
       <p>{hotelRate ? `Tarifa: ${hotelRate}` : 'Comisión del hotel'}
-        {hotelPercent && hotelPercent !== hotelRate && ` · ${hotelPercent} de la base de excursión`}
+        {hotel.rates.length === 1 && hotel.rates[0].rule?.type === 'percent'
+          ? ' sobre la venta neta' : hotelPercent && ` · ${hotelPercent} de la venta neta`}
         {hotel.rateOrigin && ` · ${hotel.rateOrigin}`}</p>
       <Fields rows={hotelRows} />
       <dl className="settlement-balances">
@@ -155,7 +160,7 @@ export default function ReservationSettlement({ detail, amount, editHotel, start
         <summary>Cómo se calculó la comisión</summary>
         {hotel.rates.map(({ method, rule, share }) => {
           const part = hotel.commissionParts.find(item => item.method === method);
-          return <p key={method}>{moneyMethodLabels[method]}{share !== null && ` · ${share / 100}% de la base`} · {providerRuleLabel(rule)}
+          return <p key={method}>{moneyMethodLabels[method]}{share !== null && ` · ${share / 100}% de la venta neta`} · {providerRuleLabel(rule)}
             {part && <strong> · {amount(part.amount)}</strong>}</p>;
         })}
       </details>}
