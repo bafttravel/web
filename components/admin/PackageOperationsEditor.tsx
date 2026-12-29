@@ -62,7 +62,7 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
         <span className="admin-operation-icon"><Truck aria-hidden="true" size={20} /></span>
         <div>
           <h3 className="admin-section-title">Proveedores y comisión de BAFT</h3>
-          <p className="admin-operation-description">Ingresá la comisión de BAFT sobre la venta neta. El proveedor recibe el resto. Elegí un solo proveedor por reserva.</p>
+          <p className="admin-operation-description">Elegí un proveedor principal por reserva. La comisión de BAFT se calcula sobre la venta neta de sus servicios. Los adicionales con proveedor propio se liquidan por separado.</p>
         </div>
       </header>
       {!value.providers.length && <p className="admin-operation-module-empty">Todavía no hay proveedores configurados.</p>}
@@ -82,7 +82,7 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
       </div>)}
       {!readOnly && value.providers.some(({ rule, overrides }) => rule.value === 0 || overrides?.some(item => item.rule.value === 0)) && <label className="flex items-center gap-2">
         <input type="checkbox" checked={value.costsComplete} onChange={(event) => onChange({ ...value, costsComplete: event.target.checked })} />
-        Confirmo que en las tarifas con comisión cero el proveedor recibe el 100% de la venta neta
+        Confirmo que en las tarifas con comisión cero el proveedor recibe el 100% de la venta neta de sus servicios
       </label>}
       {!readOnly && <div>
         <Button type="button" variant="outline" onClick={() => updateProviders([...value.providers, { providerId: '', rule: { ...EMPTY_RULE, type: 'per_person' } }])}>

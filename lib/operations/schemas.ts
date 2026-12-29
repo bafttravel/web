@@ -48,6 +48,13 @@ export const packageOperationsSchema = z.object({
     .refine((ids) => new Set(ids).size === ids.length, 'No se puede confirmar el mismo hotel más de una vez').optional(),
   hotels: z.array(z.object({ hotelId: z.string().min(1), cash: commissionRuleSchema.nullable(), deposit: commissionRuleSchema.nullable().optional(), creditCard: commissionRuleSchema.nullable().optional(), bank: commissionRuleSchema.nullable().optional() })).max(MAX_PACKAGE_COMMISSION_HOTELS),
   providers: z.array(providerTermsSchema).max(30),
+  addonProviders: z.array(z.object({
+    addonId: z.string().trim().min(1).max(128),
+    providerId: z.string().min(1).max(128).refine(id => !id.includes('/')),
+    percent: z.number().min(0).max(100).refine(n => Math.round(n * 100) / 100 === n, 'Usá hasta dos decimales'),
+    title: z.string().max(120).optional(),
+    aliases: z.array(z.string().max(120)).optional(),
+  })).max(20).refine(rows => new Set(rows.map(row => row.addonId)).size === rows.length, 'Adicional duplicado').optional(),
   // Keep the stored field name for compatibility. Zero commission pays the provider the entire base.
   costsComplete: z.boolean().default(false),
 }).superRefine((v, ctx) => {

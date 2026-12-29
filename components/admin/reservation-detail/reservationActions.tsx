@@ -81,6 +81,7 @@ export function reservationActions(state: LoadedReservation) {
     pendingAddonRemoval,
     setPendingAddonRemoval,
     setAddonPickedKey,
+    addonPickedKey,
     addonTitle,
     setAddonTitle,
     addonPrice,
@@ -313,7 +314,8 @@ export function reservationActions(state: LoadedReservation) {
         committed = true;
       } else if (addonAddDirty) {
         await patchReservation(token, {
-          addAddonExtra: { title: addonTitle.trim().slice(0, 120), price: moneyToCents(addonPrice) / 100, scope: addonScope },
+          addAddonExtra: { title: addonTitle.trim().slice(0, 120), price: moneyToCents(addonPrice) / 100, scope: addonScope,
+            ...(addonPickedKey && { catalogKey: addonPickedKey }) },
         });
         setShowAddonForm(false);
         setEditingAddonIndex(null);

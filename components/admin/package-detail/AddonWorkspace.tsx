@@ -9,6 +9,7 @@ import { createEmptyAddon, MAX_PACKAGE_ADDONS, type AddonFormItem } from '@/lib/
 import { IMAGE_ACCEPT, IMAGE_MAX_SIZE } from '@/lib/admin/files';
 import AdminFilePicker from '../AdminFilePicker';
 import { AddonImporter } from '../AddonsManager';
+import AddonProviderTerms from '../AddonProviderTerms';
 import type { PackageFormProps } from '../PackageForm';
 import { Box, Photo } from './Elements';
 
@@ -146,6 +147,7 @@ export function AddonWorkspace({
               </div>
             </>
           )}
+          <AddonProviderTerms form={form} item={item} readOnly={!editing || reading} />
           <div className="pk-preview">
             <Photo url={item.image} />
             <div>

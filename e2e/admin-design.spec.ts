@@ -1377,6 +1377,81 @@ test('payment detail opens from every tab and highlights the movement selected i
   await expect(dialog.locator('.settlement-bar')).toHaveCount(0);
 });
 
+test('Adicionales: configura proveedor al crear y valida el porcentaje', async ({ page }) => {
+  await page.goto('/e2e/admin-design?screen=excursion-create#adicionales-section');
+  await page.getByRole('button', { name: 'Agregar adicional', exact: true }).click();
+  await chooseCatalog(page.getByRole('combobox', { name: 'Proveedor del adicional' }), 'Guías de la Patagonia');
+  const percent = page.getByLabel('Porcentaje a pagar al proveedor (%)');
+  await percent.fill('101');
+  await expect(page.getByText(/Ingresá un porcentaje de 0 a 100/)).toBeVisible();
+  await percent.fill('0');
+  await expect(page.getByText(/Ingresá un porcentaje de 0 a 100/)).toHaveCount(0);
+  await chooseCatalog(page.getByRole('combobox', { name: 'Proveedor del adicional' }), 'Sin proveedor propio');
+  await expect(percent).toHaveCount(0);
+});
+
+test('Adicionales: lote de tres proveedores para una misma reserva', async ({ page }) => {
+  await page.goto('/e2e/admin-design?screen=finance&legacy=addon-providers');
+  await page.getByRole('searchbox', { name: 'Buscar en la lista' }).fill('DEMO-1006');
+  const rows = page.getByRole('table').locator('tbody tr');
+  await expect(rows).toHaveCount(3);
+  for (const checkbox of await rows.getByRole('checkbox').all()) await checkbox.check();
+  await page.getByRole('button', { name: 'Pagar selección (3)' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Pago a proveedores', exact: true });
+  await expect(dialog.locator('.settlement-number')).toHaveText(/188\.750ARS$/);
+  await expect(dialog.getByRole('list', { name: 'Subtotales por proveedor' }).getByRole('listitem')).toHaveCount(3);
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+});
+
+test('Adicionales: configura el porcentaje del proveedor en la excursión', async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 900 });
+  await page.goto('/e2e/admin-design?screen=excursion-edit#adicionales-section');
+  await page.getByRole('button', { name: 'Editar paquete', exact: true }).click();
+  await page.getByRole('button', { name: 'Agregar adicional', exact: true }).click();
+  await page.locator('#addon-title').fill('Traslado');
+  await page.getByLabel('Precio por reserva', { exact: false }).fill('1000');
+  await chooseCatalog(page.getByRole('combobox', { name: 'Proveedor del adicional' }), 'Guías de la Patagonia');
+  await page.getByLabel('Porcentaje a pagar al proveedor (%)').fill('80');
+  await expect(page.getByText(/Proveedor: .*800.*Ganancia BAFT: .*200/)).toBeVisible();
+});
+
+test('Adicionales: el filtro de proveedores aísla los costos de cada servicio', async ({ page }) => {
+  await page.goto('/e2e/admin-design?screen=finance&legacy=addon-providers');
+  const filter = page.getByRole('combobox', { name: 'Adicionales', exact: true });
+  await filter.fill('Traslado');
+  await page.getByRole('option', { name: 'Traslado', exact: true }).click();
+  await filter.press('Escape');
+  const rows = page.getByRole('table').locator('tbody tr');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('Guías de la Patagonia');
+  await expect(rows.locator('[data-tone="payable"]')).toContainText(/80\.000/);
+  await rows.getByRole('button', { name: 'Ver detalle de la reserva DEMO-1006' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Detalle financiero' });
+  await expect(dialog.locator('.settlement-shares [data-part="provider"] dd:last-child')).toHaveText([/63\.750/, /45\.000/, /80\.000/]);
+  await expect(dialog.locator('.settlement-shares [data-part="result"]')).toContainText('41.250');
+  await expect(dialog.getByRole('button', { name: 'Pagar al proveedor', exact: true })).toHaveCount(3);
+});
+
+test('Pagos filtra adicionales por nombre en las tres vistas y permite limpiar la selección', async ({ page }) => {
+  await page.goto('/e2e/admin-design?screen=finance&legacy=extras');
+  for (const tab of ['Proveedores', 'Hoteles', 'Liquidaciones']) {
+    if (tab !== 'Proveedores') await page.getByRole('button', { name: tab, exact: true }).click();
+    const filter = page.getByRole('combobox', { name: 'Adicionales', exact: true });
+    await filter.fill('trasl');
+    await page.getByRole('option', { name: 'Traslado', exact: true }).click();
+    await page.getByRole('option', { name: 'Entrada al parque', exact: true }).click();
+    await filter.press('Escape');
+    await expect(filter).toHaveValue('2 seleccionados');
+    const rows = page.getByRole('table').locator('tbody tr');
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText('DEMO-1006');
+    await expect(rows).toContainText('+ Traslado');
+    await expect(rows).toContainText('+ Entrada al parque');
+    await page.getByRole('button', { name: 'Limpiar filtros' }).click();
+    await expect(filter).toHaveValue('Todos');
+  }
+});
+
 test('proveedores, hoteles, liquidaciones y detalle móvil concilian el 20% de la venta neta', async ({ page }) => {
   await page.goto('/e2e/admin-design?screen=finance&legacy=extras');
   const search = page.getByRole('searchbox', { name: 'Buscar en la lista' });
@@ -1403,9 +1478,9 @@ test('proveedores, hoteles, liquidaciones y detalle móvil concilian el 20% de l
   await expect(summary.locator('.settlement-totals dd:first-of-type')).toHaveText([
     /\$\s*220\.000$/, /\$\s*193\.600$/, /\$\s*0$/, /\$\s*26\.400$/,
   ]);
-  await expect(summary.locator('.settlement-shares dd:first-of-type')).toHaveText(['100%', '80%', '20%', '8%', '']);
-  await expect(summary.locator('.settlement-shares dd:last-child')).toHaveText([/\$\s*220\.000$/, /-\$\s*176\.000$/, /\$\s*44\.000$/, /-\$\s*17\.600$/, /\$\s*26\.400$/]);
-  await expect(summary).toContainText(/Adicionales incluidos.*80\.000/);
+  await expect(summary.locator('.settlement-shares dd:first-of-type')).toHaveText(['', '', '', '100%', '80%', '20%', '8%', '']);
+  await expect(summary.locator('.settlement-shares dd:last-child')).toHaveText([/\$\s*140\.000$/, /\$\s*35\.000$/, /\$\s*45\.000$/, /\$\s*220\.000$/, /-\$\s*176\.000$/, /\$\s*44\.000$/, /-\$\s*17\.600$/, /\$\s*26\.400$/]);
+  await expect(summary.locator('[data-part="component"] dt')).toHaveText([/Importe base/, /Traslado/, /Entrada al parque/]);
   await expect(summary.locator('.settlement-bar span')).toHaveCount(3);
   expect(await summary.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });

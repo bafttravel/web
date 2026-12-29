@@ -40,18 +40,31 @@ export async function POST(request: Request) {
       const previousSellerIds = previousOperations.get('sellerHotelIds') as string[] | undefined;
       const sellerHotelIds = submittedOperations.sellerHotelIds ?? (id ? previousSellerIds : []);
       const operations = { ...submittedOperations, ...(sellerHotelIds ? { sellerHotelIds } : {}) };
+      const addons = Array.isArray(publicData.addons) ? publicData.addons : existing.get('addons') ?? [];
+      const previousAddons: Array<{ id: string; title: string }> = existing.get('addons') ?? [];
+      const previousTerms = previousOperations.get('addonProviders') as typeof operations.addonProviders;
+      operations.addonProviders = (operations.addonProviders ?? previousTerms ?? []).flatMap(({ addonId, providerId, percent }) => {
+        const item = addons.find((addon: { id: string }) => addon.id === addonId);
+        if (!item) return [];
+        const previous = previousTerms?.find(term => term.addonId === addonId);
+        const oldTitle = previousAddons.find(addon => addon.id === addonId)?.title;
+        const aliases = [...new Set([...(previous?.aliases ?? []), ...(oldTitle ? [oldTitle] : [])])].filter(title => title !== item.title);
+        return [{ addonId, providerId, percent, title: item.title, aliases }];
+      });
       const previousHotels = previousOperations.get('hotels');
       const pastOverrides = new Set(Array.isArray(previousHotels) ? previousHotels.map((hotel) => hotel?.hotelId) : []);
       const pastSellers = new Set(previousSellerIds);
       const sellers = new Set(sellerHotelIds);
       const overrides = new Set(operations.hotels.map(({ hotelId }) => hotelId));
       const providers = new Set(operations.providers.map(({ providerId }) => providerId));
-      const partyIds = [...new Set([...sellers, ...overrides, ...providers])];
+      const addonProviders = new Set(operations.addonProviders.map(term => term.providerId));
+      const partyIds = [...new Set([...sellers, ...overrides, ...providers, ...addonProviders])];
       const parties = partyIds.length
         ? await tx.getAll(...partyIds.map((partyId) => guard.db.collection('counterparties').doc(partyId)))
         : [];
       for (const party of parties) {
         const data = party.data();
+        if (addonProviders.has(party.id) && (data?.kind !== 'provider' || !data.active)) throw new Error('Revisá los proveedores de los adicionales.');
         if (providers.has(party.id) && data?.kind !== 'provider') throw new Error('Revisá los proveedores seleccionados.');
         if (!sellers.has(party.id) && !overrides.has(party.id)) continue;
         const newSeller = sellers.has(party.id) && !pastSellers.has(party.id);

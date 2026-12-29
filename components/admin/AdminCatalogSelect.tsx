@@ -19,6 +19,7 @@ type Props = {
   options: readonly CatalogOption[];
   value: string;
   onValueChange: (value: string) => void;
+  selectedValues?: readonly string[];
   placeholder?: string;
   valueLabel?: string;
   className?: string;
@@ -29,7 +30,7 @@ type Props = {
 
 export const normalizeCatalogSearch = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim().replace(/\s+/g, ' ');
 
-export default function AdminCatalogSelect({ id, label, options, value, onValueChange, placeholder = 'Escribí para buscar…', valueLabel, className, required, disabled, onInvalid }: Props) {
+export default function AdminCatalogSelect({ id, label, options, value, onValueChange, selectedValues, placeholder = 'Escribí para buscar…', valueLabel, className, required, disabled, onInvalid }: Props) {
   const generatedId = useId();
   const listId = `${generatedId}-catalog`;
   const anchor = useRef<HTMLDivElement>(null);
@@ -40,6 +41,7 @@ export default function AdminCatalogSelect({ id, label, options, value, onValueC
   const [cursor, setCursor] = useState(-1);
   const expanded = open && !disabled;
   const selected = options.find((option) => option.value === value);
+  const isSelected = (option: CatalogOption) => selectedValues ? selectedValues.includes(option.value) : option.value === value;
   const searchable = useMemo(() => options.map((option) => ({
     option, title: normalizeCatalogSearch(option.label),
     text: normalizeCatalogSearch(`${option.label} ${option.detail ?? ''} ${option.keywords ?? ''}`),
@@ -81,7 +83,12 @@ export default function AdminCatalogSelect({ id, label, options, value, onValueC
     return () => window.removeEventListener('keydown', onEscape, true);
   }, [close, expanded]);
   const choose = (option: CatalogOption) => {
-    if (option.value !== value) onValueChange(option.value);
+    if (selectedValues || option.value !== value) onValueChange(option.value);
+    if (selectedValues && option.value) {
+      setQuery('');
+      setCursor(-1);
+      return;
+    }
     close();
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -110,7 +117,7 @@ export default function AdminCatalogSelect({ id, label, options, value, onValueC
           aria-activedescendant={expanded && highlighted >= 0 ? `${listId}-${highlighted}` : undefined}
           autoComplete="off" disabled={disabled} required={required && !value} aria-required={required}
           placeholder={expanded ? 'Escribí para buscar…' : placeholder}
-          value={expanded ? query : selected?.label ?? valueLabel ?? ''}
+          value={expanded ? query : selectedValues ? valueLabel : selected?.label ?? valueLabel ?? ''}
           className="truncate"
           style={{ paddingInline: '2.25rem 2rem' }}
           onFocus={(event) => event.currentTarget.select()}
@@ -126,15 +133,15 @@ export default function AdminCatalogSelect({ id, label, options, value, onValueC
       onCloseAutoFocus={(event) => event.preventDefault()}
       onEscapeKeyDown={(event) => { event.preventDefault(); close(); }}
       onInteractOutside={(event) => { if (anchor.current?.contains(event.target as Node)) event.preventDefault(); }}>
-      <div ref={list} id={listId} role="listbox" aria-label={label}
+      <div ref={list} id={listId} role="listbox" aria-label={label} aria-multiselectable={selectedValues ? true : undefined}
         className="max-h-[min(17rem,calc(var(--radix-popover-content-available-height)-12px))] overflow-y-auto overscroll-contain">
         {filtered.map((option, index) => <div key={option.value} id={`${listId}-${index}`} role="option"
-          aria-selected={option.value === value}
+          aria-selected={isSelected(option)}
           className={cn('flex min-h-10 cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm text-slate-800 hover:bg-slate-100',
-            index === highlighted && 'bg-slate-100', option.value === value && 'font-medium text-slate-950')}
+            index === highlighted && 'bg-slate-100', isSelected(option) && 'font-medium text-slate-950')}
           onMouseDown={(event) => event.preventDefault()} onClick={() => choose(option)}>
           <span className="min-w-0 break-words">{option.label}{option.detail && <small className="block text-xs font-normal text-slate-600">{option.detail}</small>}</span>
-          {option.value === value && <Check aria-hidden="true" className="size-4 shrink-0 text-blue-700" />}
+          {isSelected(option) && <Check aria-hidden="true" className="size-4 shrink-0 text-blue-700" />}
         </div>)}
       </div>
       {!filtered.length && <p role="status" className="px-3 py-2 text-sm text-slate-600">{query.trim() ? 'No hay coincidencias.' : 'No hay opciones disponibles.'}</p>}

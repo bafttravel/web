@@ -3,7 +3,7 @@ import { FieldPath, FieldValue, Filter, Timestamp, type Firestore, type Transact
 import { appendAuditEvent, auditCollection } from '../admin/audit-server.ts';
 import type { AuditActor } from '../admin/audit';
 import { assignedProviderSplit, reservationFinancials, ruleAmount, type BusinessReservation } from './calculations.ts';
-import { commercialPackageId } from './commercial-rates.ts';
+import { addonOrigin, commercialPackageId } from './commercial-rates.ts';
 import { currencyCode } from './currency.ts';
 import { effectiveLedger, reservationLiquidation } from './finance.ts';
 import { readCommercialPage } from './server.ts';
@@ -47,16 +47,20 @@ export async function scheduleHistory(db: Firestore) {
 function matches(job: Job, row: BusinessReservation) {
   switch (job.source) {
     case 'history': return true;
-    case 'excursion': return commercialPackageId(row) === job.sourceId;
+    case 'excursion': return commercialPackageId(row) === job.sourceId ||
+      row.selectedExtras?.some(extra => addonOrigin(extra.source)?.packageId === job.sourceId);
     case 'hotel': return row.operations?.sellerHotelId === job.sourceId || row.operations?.pickupHotelId === job.sourceId;
-    case 'provider': return row.operations?.providers?.some(p => p.providerId === job.sourceId);
+    case 'provider': return row.operations?.providers?.some(p => p.providerId === job.sourceId) ||
+      row.operations?.addonProviders?.some(p => p.providerId === job.sourceId);
   }
 }
 
 function reservationQuery(db: Firestore, job: Job) {
   const all = db.collection('reservas');
-  const keys = job.source === 'excursion' ? ['packageId', 'experienceId']
-    : job.source === 'hotel' ? ['operations.sellerHotelId', 'operations.pickupHotelId'] : [];
+  // Imported extras can refer to an excursion other than the one sold.
+  if (job.source === 'excursion') return all.where(Filter.or(Filter.where('packageId', '==', job.sourceId),
+    Filter.where('experienceId', '==', job.sourceId), Filter.where('addonPackageIds', 'array-contains', job.sourceId))).orderBy(FieldPath.documentId());
+  const keys = job.source === 'hotel' ? ['operations.sellerHotelId', 'operations.pickupHotelId'] : [];
   // Firestore cannot query a nested property of the providers array.
   const query = keys.length ? all.where(Filter.or(...keys.map(key => Filter.where(key, '==', job.sourceId)))) : all;
   return query.orderBy(FieldPath.documentId());
@@ -72,6 +76,8 @@ export function commercialUpdateForSource(job: Pick<Job, 'source' | 'sourceId'>,
   if (job.source === 'provider') {
     const updated = next.providers.find(p => p.providerId === job.sourceId);
     if (updated) operations.providers = previous.providers.map(p => p.providerId === job.sourceId ? updated : p);
+    if (previous.addonProviders) operations.addonProviders = previous.addonProviders.map(term =>
+      term.providerId === job.sourceId ? next.addonProviders?.find(item => item.index === term.index && item.providerId === term.providerId) ?? term : term);
   } else {
     if (previous.pickupHotelId === job.sourceId) operations.pickupHotelName = next.pickupHotelName;
     if (previous.sellerHotelId === job.sourceId) {
@@ -93,7 +99,7 @@ export function commercialImpact(row: BusinessReservation, payments: PaymentReco
   // Reconstruct previous terms only for the audit. Payment validation always uses the live split.
   const waived = row.status === 'cancelled' && !finance.serviceExecuted;
   const basis = ops?.providers[0]?.rateBasis;
-  if (finance.providers.length === 1 && basis !== PROVIDER_RATE_BASIS) {
+  if (!ops?.addonProviders?.length && finance.providers.length === 1 && basis !== PROVIDER_RATE_BASIS) {
     const provider = finance.providers[0];
     const old = assignedProviderSplit(ops, finance.base, row.people, currency);
     const baseOnly = basis === 'baft_commission';
@@ -112,7 +118,9 @@ export function commercialImpact(row: BusinessReservation, payments: PaymentReco
   const review = sale.commissionReviewReason || (sale.providers.some(p => p.status === 'review') || hotel?.status === 'review'
     ? 'Revisar saldos y movimientos' : null);
   return {
-    proveedores: ops?.providers ?? [], hotel: ops?.sellerHotelName ?? '', retiro: ops?.pickupHotelName ?? '',
+    proveedores: ops?.providers ?? [], adicionales: ops?.addonProviders ?? [],
+    saldosProveedores: sale.providers.map(p => ({ id: p.id, costo: p.amount, pagado: p.paid, saldo: p.payable, excedente: p.paymentExcess ?? 0 })),
+    hotel: ops?.sellerHotelName ?? '', retiro: ops?.pickupHotelName ?? '',
     criterioProveedor: !provider ? null : basis === PROVIDER_RATE_BASIS ? 'Comisión sobre la venta neta'
       : basis === 'baft_commission_net_sale' ? 'Venta neta menos comisión sobre la excursión'
       : basis === 'baft_commission' ? 'Base de la excursión menos comisión BAFT' : 'Tarifa histórica del proveedor',

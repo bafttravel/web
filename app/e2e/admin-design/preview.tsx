@@ -76,7 +76,7 @@ function ExcursionHotelsPreview({ hotels }: { hotels: Counterparty[] }) {
   </form>;
 }
 
-export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashboard' | 'hotels' | 'providers' | 'finance' | 'commissions' | 'datepickers' | 'uploads' | 'manual-reservation' | 'reservation-form' | 'voucher' | 'emails' | 'communication' | 'excursion-hotels' | 'excursion-create' | 'excursion-edit'; legacy?: 'referral' | 'currencies' | 'extras' | 'large-batch' }) {
+export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashboard' | 'hotels' | 'providers' | 'finance' | 'commissions' | 'datepickers' | 'uploads' | 'manual-reservation' | 'reservation-form' | 'voucher' | 'emails' | 'communication' | 'excursion-hotels' | 'excursion-create' | 'excursion-edit'; legacy?: 'referral' | 'currencies' | 'extras' | 'addon-providers' | 'large-batch' }) {
   const [selected, setSelected] = useState<string[]>([]);
   const data = useMemo(() => {
     const fixture = fixtureData();
@@ -104,6 +104,23 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
           delete row.referredBy;
         }
       }
+      if (legacy === 'addon-providers') {
+        const row = fixture.reservations[6];
+        row.amountTotal = fixture.payments[6].amount = 23000000;
+        row.baseSubtotalAmount = 8500000;
+        row.extrasTotalAmount = 14500000;
+        row.selectedExtras = [{ label: 'Entrada', scope: 'per_booking', amount: 4500000 },
+          { label: 'Traslado', scope: 'per_booking', amount: 10000000 }];
+        row.operations!.providers[0].rule = { type: 'percent', value: 25, currency: 'ARS' };
+        row.operations!.addonProviders = [
+          { index: 0, addonId: 'entrada', label: 'Entrada', providerId: 'fixture-p3', name: 'Parques', percent: 100 },
+          { index: 1, addonId: 'traslado', label: 'Traslado', providerId: 'fixture-p2', name: 'Guías de la Patagonia', percent: 80 },
+        ];
+        fixture.counterparties.push({ ...fixture.counterparties.at(-1)!, id: 'fixture-p3', name: 'Parques' });
+        row.operations!.sellerHotelId = '';
+        row.operations!.commissions = null;
+        delete row.referredBy;
+      }
       if (legacy === 'extras') {
         const bonus = fixture.reservations[4];
         bonus.amountTotal = bonus.baseSubtotalAmount = fixture.payments[4].amount = 44000000;
@@ -114,6 +131,10 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
         row.amountTotal = fixture.payments[6].amount = 22000000;
         row.baseSubtotalAmount = 14000000;
         row.extrasTotalAmount = 8000000;
+        row.selectedExtras = [
+          { label: 'Traslado', scope: 'per_booking', amount: 3500000 },
+          { label: 'Entrada al parque', scope: 'per_booking', amount: 4500000 },
+        ];
         fixture.payments[6].method = 'card';
         row.operations!.commissionMethod = 'card';
         row.operations!.commissions = { creditCard: { type: 'percent', value: 8, currency: 'ARS' } };

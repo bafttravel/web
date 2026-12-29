@@ -117,6 +117,7 @@ export default function SettlementDialog({ target, preview, onClose, onCloseFocu
   const chosen = rows.filter(row => selected.has(row.id));
   const single = chosen.length === 1 ? chosen[0] : undefined;
   const represented = chosen.length ? chosen : rows.filter(row => !excursion || row.excursion === excursion);
+  const singleExtras = single && data.reservations.find(row => row.id === single.reservationId)?.extraNames;
   const sameExcursion = represented[0]?.excursion && represented.every(row => row.excursion === represented[0].excursion);
   const image = (batch && party?.image) || (sameExcursion ? data.reservations.find(r => r.id === represented[0].reservationId)?.image : undefined);
   const selection = chosen.map(row => ({
@@ -127,7 +128,7 @@ export default function SettlementDialog({ target, preview, onClose, onCloseFocu
   const balance = selection.reduce((sum, row) => sum + row.expectedBalance, 0);
   const total = selection.reduce((sum, row) => sum + row.amount, 0);
   const invalid = selection.some(row => invalidSettlementAmount(row.amount, row.expectedBalance));
-  const repeated = new Set(selection.map(row => row.reservationId)).size !== selection.length;
+  const repeated = new Set(chosen.map(row => row.id)).size !== selection.length;
   const parts = paymentAllocation(allocation, invalid ? 0 : total);
   const valid = selection.length > 0 && selection.length <= maximum && !repeated && !invalid && !!parts;
   const groups = new Map<string, { name: string; amount: number }>();
@@ -251,6 +252,8 @@ export default function SettlementDialog({ target, preview, onClose, onCloseFocu
                 {!batch && (single ? <>
                   <p>Reserva #{single.reservationCode}{single.customer && ` · ${single.customer}`}</p>
                   <p>{[single.excursion, single.people > 0 && `${single.people} ${single.people === 1 ? 'pasajero' : 'pasajeros'}`, departure(single)].filter(Boolean).join(' · ')}</p>
+                  {single.services?.length ? <p>Servicios: {single.services.map(s => s.label).join(' · ')}</p> :
+                    !!singleExtras?.length && <p>Adicionales: {singleExtras.join(' · ')}</p>}
                 </> : <p>Elegí las reservas del movimiento</p>)}
                 {kind === 'hotel_payment' && party?.paymentAlias && <div className="finance-detail-alias">
                   <span>Alias</span><HotelPaymentAlias alias={party.paymentAlias} hotelName={name} />
@@ -305,7 +308,7 @@ export default function SettlementDialog({ target, preview, onClose, onCloseFocu
         <footer className="settlement-footer">
           {error && <div role="alert">{error} <button type="button" disabled={working} className="settlement-link"
             onClick={() => { onClose(); void refresh(); }}>Actualizar saldos</button></div>}
-          {repeated && <p role="alert">Elegí un solo proveedor por reserva en este lote.</p>}
+          {repeated && <p role="alert">Hay un saldo seleccionado más de una vez en este lote.</p>}
           {batch && <div className="batch-mobile-total">Total <strong>{invalid ? '—' : money(total)} {currency}</strong></div>}
           <Button type="button" variant={batch ? 'ghost' : 'outline'} disabled={working} onClick={onClose}>Cancelar</Button>
           <Button type="submit" disabled={working || !valid}>{batch ? <Check size={19} weight="bold" /> : <CheckCircle size={18} />}{busy ? 'Registrando…' : action}</Button>

@@ -22,10 +22,12 @@ export async function paymentWorkbook(buckets: ReturnType<typeof paymentCurrency
   const { view, party, grouped, query, excursion } = filters;
   const book = new ExcelJS.Workbook();
   for (const data of buckets) {
-    const { rows, liquidations, hotelRows, count } = paymentScope(data, filters).visible(state);
+    const scope = paymentScope(data, filters);
+    const { rows, liquidations, hotelRows, count } = scope.visible(state);
     if (allCurrencies && !count) continue;
     const { currency } = data;
-    const common = { currency, period, query, excursion, warning: currencyWarning(data.currencyIssues) };
+    const common = { currency, period, query, excursion, warning: currencyWarning(data.currencyIssues),
+      extraNames: (id: string) => scope.reservationInfo.get(id)?.extraNames ?? [] };
     const name = data.counterparties.find(item => item.id === party)?.name;
     let buffer;
     if (view === 'cuentas-hoteles') {
@@ -80,7 +82,7 @@ const financeTemplates: Record<FinanceExcelTemplate, { file: string; firstDataRo
     headers: ['Fecha de excursión', 'Pasajeros', 'Correo', 'Teléfono', 'Excursión', 'Proveedores', 'Canal', 'Venta neta', 'Costo proveedores', 'Resultado BAFT', 'Reserva',
       'Hotel', 'Comisión hotel', 'Pagado al hotel', 'Por pagar al hotel', 'Por cobrar al hotel',
       'Vendedor', 'Condición vendedor', 'Comisión vendedor', 'Pagado al vendedor', 'Por pagar al vendedor', 'Estado del vendedor', 'Adicionales',
-      'Comisión habitual vendedor', 'Porcentaje plus', 'Plus BAFT'],
+      'Comisión habitual vendedor', 'Porcentaje plus', 'Plus BAFT', 'Nombres de adicionales'],
   },
 };
 
@@ -184,7 +186,7 @@ export async function financeTemplateWorkbook(
 export function baftravelLiquidationWorkbook(reservations: BaftravelLiquidationData['reservations'], { period, currency }: { period: string; currency: string }) {
   const review = (amount: number | null) => amount === null ? 'Por revisar' : amount;
   const major = (amount: number | null) => amount === null ? 'Por revisar' : amount / 100;
-  const rows = reservations.map(({ date, reservationCode, customerName, people, email, phone, excursion, providers, channel, total, extras, providerCost, commission, commissionReviewReason, hotel, vendor }) => [
+  const rows = reservations.map(({ date, reservationCode, customerName, people, email, phone, excursion, providers, channel, total, extras, extraNames, providerCost, commission, commissionReviewReason, hotel, vendor }) => [
     date === 'sin-fecha' ? 'A coordinar' : adminDateLabel(date), `${customerName || 'Sin informar'} x ${people}`, email, phone, excursion,
     providers.map(({ name }) => name).join(' · ') || 'Sin proveedor', salesChannelLabel(channel), major(total), major(providerCost),
     commissionReviewReason ?? major(commission), reservationCode,
@@ -195,11 +197,13 @@ export function baftravelLiquidationWorkbook(reservations: BaftravelLiquidationD
     vendor && (vendor.currency === currency ? major(vendor.payable) : 'Consultar moneda en Vendedores'),
     vendor && (vendor.status === 'waiting' ? 'Pendiente de devengar' : liquidationPaymentLabels[vendor.status]),
     major(extras), vendor && major(vendor.baseCommission), vendor && `${vendor.bonusPercent}%`, vendor && major(vendor.bonusAmount),
+    extraNames?.join(' · ') ?? '',
   ]);
   const details = [
     { title: 'Proveedores', rows: reservations.flatMap((row) => row.providers.map((provider) => ({
       Reserva: row.reservationCode, Excursión: row.excursion, Proveedor: provider.name, Moneda: currency,
-      'Regla de comisión BAFT': providerRuleLabel(provider.rule), 'Comisión de BAFT': review(provider.commission), Costo: review(provider.amount),
+      'Regla de comisión BAFT': provider.rule ? providerRuleLabel(provider.rule) : provider.services?.length ? 'Por adicional' : 'Por revisar', 'Comisión de BAFT': review(provider.commission), Costo: review(provider.amount),
+      Servicios: provider.services?.map(s => `${s.label}${s.percent === null ? '' : ` · ${s.percent}% al proveedor`}`).join(' / ') ?? '',
       Pagado: review(provider.paid), 'Por pagar': review(provider.payable),
       Estado: provider.status === 'waiting' ? 'Servicio sin realizar' : liquidationPaymentLabels[provider.status],
       'Fecha de último pago': provider.paymentDate ?? '',
@@ -231,7 +235,8 @@ export function baftravelLiquidationWorkbook(reservations: BaftravelLiquidationD
   return financeTemplateWorkbook('liquidaciones', rows, { period, currency, details });
 }
 
-export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, state, query, warning, hotel, excursion, period }: {
+export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, state, query, warning, hotel, excursion, period, extraNames = () => [] }: {
+  extraNames?: (id: string) => string[];
   currency: string; state: string; query: string; warning: string; hotel?: string; excursion?: string; period?: string;
 }) {
   const totals = hotelAccountTotals(accounts);
@@ -247,6 +252,7 @@ export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, stat
       Alias: account.paymentAlias ?? '',
       'Venta neta': account.netSale ?? 'Por revisar',
       'Datos de venta': account.saleIncomplete ? (account.netSale === null ? 'Por revisar' : 'Importe parcial') : '',
+      Adicionales: [...new Set([...account.reservations, ...account.missingCurrency].flatMap(row => extraNames(row.reservationId)))].join(' · '),
     })) },
     { title: 'Detalle por reserva', rows: accounts.flatMap((account) => {
       const reservations = account.reservations.map((row) => ({
@@ -255,12 +261,14 @@ export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, stat
         'BAFT debe al hotel': row.provisional ? 'Por revisar' : row.payable,
         'Pago excedente por revisar': row.paymentExcess || '', 'Entrega excedente por revisar': row.receiptExcess || '',
         'Venta neta': row.netSale ?? 'Por revisar',
+        Adicionales: extraNames(row.reservationId).join(' · '),
       }));
       return reservations.concat(account.missingCurrency.map((row) => ({
         Hotel: account.name, Reserva: row.reservationCode, 'Fecha de excursión': row.date, Excursión: row.excursion,
         'Hotel debe a BAFT': 'Sin moneda válida', 'BAFT debe al hotel': 'Sin moneda válida',
         'Pago excedente por revisar': '', 'Entrega excedente por revisar': '',
         'Venta neta': 'Sin moneda válida',
+        Adicionales: extraNames(row.reservationId).join(' · '),
       })));
     }) },
   ], {
@@ -276,7 +284,8 @@ export function hotelAccountsWorkbook(accounts: HotelAccount[], { currency, stat
   }, { omitWholeCents: true });
 }
 
-export function providerPaymentsWorkbook(rows: readonly ProviderPaymentRow[], { currency, provider, excursion, state, query, warning, period, grouped }: {
+export function providerPaymentsWorkbook(rows: readonly ProviderPaymentRow[], { currency, provider, excursion, state, query, warning, period, grouped, extraNames = () => [] }: {
+  extraNames?: (id: string) => string[];
   currency: string; provider: string; excursion: string; state: string; query: string; warning: string; period?: string; grouped?: boolean;
 }) {
   const totals = providerPaymentTotals(rows);
@@ -286,12 +295,15 @@ export function providerPaymentsWorkbook(rows: readonly ProviderPaymentRow[], { 
     'Saldo pendiente': row.pending, 'Monto pagado': row.paid, Estado: providerPaymentStatusLabels[row.status],
     'Costo vigente': row.cost ?? null, 'Pago excedente por revisar': row.paymentExcess || '', 'Venta neta': row.netSale ?? 'Sin datos',
     'Ganancia bruta BAFT': row.commission ?? (row.status === 'historical' ? 'Sin datos' : 'Por revisar'),
+    Adicionales: extraNames(row.reservationId).join(' · '),
+    Servicios: row.services?.map(s => `${s.label}${s.percent === null ? '' : ` · ${s.percent}% al proveedor`}`).join(' / ') ?? '',
   })) }];
   if (grouped) sections.unshift({ title: 'Resumen por proveedor', rows: groupProviderPayments(rows).map(group => ({
     Proveedor: group.name, Reservas: group.items.length, 'Venta neta': group.netSale ?? 'Sin datos',
     'Monto pagado': group.paid, 'Saldo pendiente conocido': group.pending, 'Por pagar ahora': group.payable,
     'Sin realizar': group.waiting, 'Por revisar': group.review,
     'Ganancia bruta BAFT': group.commission ?? 'Sin datos', 'Importes parciales': group.partial ? 'Sí' : '',
+    Adicionales: [...new Set(group.items.flatMap(row => extraNames(row.reservationId)))].join(' · '),
   })) });
   return excelWorkbook(sections, {
     Moneda: currency, Proveedor: provider, Excursión: excursion, Estado: state, Búsqueda: query,

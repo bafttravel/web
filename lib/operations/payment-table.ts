@@ -43,6 +43,7 @@ export type PaymentReservationFields = {
   created?: number; date?: string; to?: string; dateNote: string;
   reservation: string; pax: string[]; people?: number; count: number;
   excursion?: string; channelLabel: string; excursionNote?: string;
+  extraNames?: string[];
 };
 
 function reservationFields(row: ReservationRow, scope: Scope): PaymentReservationFields {
@@ -53,7 +54,7 @@ function reservationFields(row: ReservationRow, scope: Scope): PaymentReservatio
     dateNote: date ? '' : row.date === 'sin-fecha' ? 'A coordinar' : 'Sin fecha',
     reservation: row.reservationCode, pax: info?.pax ?? [], people: info?.people,
     excursion: row.excursion.trim() || undefined, channelLabel: salesChannelLabel(info?.channel ?? ''),
-    count: 1,
+    count: 1, extraNames: info?.extraNames,
   };
 }
 
@@ -76,7 +77,7 @@ function summarize(rows: PaymentReservationFields[]): PaymentReservationFields {
     excursion: excursions.size > 1 ? `${excursions.size} excursiones` : [...excursions][0],
     excursionNote: missingExcursions && excursions.size ? `${missingExcursions} sin excursión` : undefined,
     channelLabel: channels.size > 1 ? `${channels.size} canales` : [...channels][0],
-    count: rows.length,
+    count: rows.length, extraNames: [...new Set(rows.flatMap(row => row.extraNames ?? []))],
   };
 }
 

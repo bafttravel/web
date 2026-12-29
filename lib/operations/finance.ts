@@ -1,4 +1,5 @@
 import { commissionRuleForMethod, dateKey, providerCostIssueLabels, providerSplit, recordedPaymentCollector, reservationFinancials, signedPayment, type BusinessReservation } from './calculations.ts';
+import type { ProviderService } from './addon-costs';
 import type { ReportData, ReportRow } from './reports';
 import type { CommissionPaymentMethod, CommissionRule, LedgerEntry, PaymentRecord } from './types';
 import { currencyCode, currencyIssues } from './currency.ts';
@@ -31,7 +32,7 @@ export function validateReservationProviderRate(
   resolvingAlternatives = false,
 ) {
   const currency = currencyCode(reservation.currency);
-  const { netSale, moneyComplete } = reservationFinancials(reservation, payments, ledger);
+  const { mainNet: netSale, moneyComplete, allocation } = reservationFinancials(reservation, payments, ledger);
   const { amount: cost, issue } = providerSplit(rule, netSale, reservation.people, currency);
   if (issue === 'excessive') throw new Error(providerCostIssueLabels.excessive);
   if (cost === null) throw new Error('La comisión debe ser válida y coincidir con la moneda de la reserva.');
@@ -42,7 +43,8 @@ export function validateReservationProviderRate(
     throw new Error('Hay pagos vigentes a este proveedor en otra moneda o sin moneda válida.');
   }
   // Resolving an ambiguous assignment must keep existing payments visible, including excesses.
-  if (!resolvingAlternatives && cost < providerPaymentsTotal(active, reservation.id, providerId, currency)) {
+  const additional = allocation?.lines.reduce((s, line) => s + (line.term.providerId === providerId ? line.service.cost ?? 0 : 0), 0) ?? 0;
+  if (!resolvingAlternatives && cost + additional < providerPaymentsTotal(active, reservation.id, providerId, currency)) {
     throw new Error('El nuevo costo del proveedor no puede ser menor a lo ya pagado.');
   }
   return { netSale, cost, currency };
@@ -55,6 +57,7 @@ export function providerPaymentLimit(
   if (currencyCode(reservation.currency) !== currency) throw new Error('La moneda debe coincidir con la reserva');
   if (!finance.moneyComplete) throw new Error('Revisá la moneda de los cobros y movimientos antes de pagar al proveedor');
   if (!finance.serviceExecuted) throw new Error('El pago al proveedor se habilita cuando el servicio figura como realizado');
+  if (finance.providerCostIssue === 'reconciliation') throw new Error(providerCostIssueLabels.reconciliation);
   const cost = finance.providers.find((provider) => provider.providerId === providerId)?.amount;
   if (cost == null) throw new Error(finance.providerCostIssue ? providerCostIssueLabels[finance.providerCostIssue] : 'Verificá el costo del proveedor');
   return Math.max(0, cost - providerPaymentsTotal(activeLedger, reservation.id, providerId, currency));
@@ -79,6 +82,7 @@ type FinanceObligation = {
   type: 'hotel' | 'provider'; date: string; excursion: string; customer: string; people: number;
   payable: number; receivable: number; provisional: boolean; receiptStatus?: HotelReceiptStatus;
   netSale?: number | null;
+  services?: ProviderService[];
   providerCost?: number | null; providerCommission?: number | null; providerPaid?: number; providerServiceExecuted?: boolean; providerMoneyComplete?: boolean;
   paymentExcess?: number; receiptExcess?: number;
 };
@@ -106,10 +110,11 @@ export function buildFinancialDashboard(data: ReportData, currency: string) {
     });
     if (r.status !== 'cancelled' || f.serviceExecuted) f.providers.forEach((p) => {
       const paid = providerPaymentsTotal(active, r.id, p.providerId, currency);
-      const complete = f.moneyComplete;
+      const complete = f.moneyComplete && f.providerCostIssue !== 'reconciliation';
       rows.push({ id: `${r.id}:${p.providerId}`, reservationId: r.id, reservationCode: r.reservationCode || 'Sin código', counterpartyId: p.providerId, name: p.name, type: 'provider', date: r.date, excursion: r.packageTitle ?? r.experienceTitle ?? '', customer: r.customerName ?? '', people: r.people,
         payable: Math.max(0, (p.amount ?? 0) - paid), receivable: 0, provisional: !complete || p.amount === null || !f.serviceExecuted,
         providerCost: p.amount, providerCommission: p.commission, providerPaid: paid, providerServiceExecuted: f.serviceExecuted, providerMoneyComplete: complete,
+        ...(p.services.length && { services: p.services, netSale: p.services.reduce((sum, service) => sum + service.net, 0) }),
         paymentExcess: complete && p.amount !== null ? Math.max(0, paid - p.amount) : undefined,
       });
     });
@@ -168,7 +173,7 @@ type LiquidationPayment = {
   status: keyof typeof liquidationPaymentLabels;
   paymentDate: string | null;
 };
-type LiquidationProvider = LiquidationPayment & { id: string; name: string; rule: CommissionRule | null; amount: number | null; commission: number | null; paymentExcess?: number };
+type LiquidationProvider = LiquidationPayment & { id: string; name: string; rule: CommissionRule | null; amount: number | null; commission: number | null; paymentExcess?: number; services?: ProviderService[] };
 type LiquidationHotel = LiquidationPayment & {
   name: string; amount: number | null; retained: number | null; collected: number | null; received: number | null;
   receivable: number | null; compensatedPayable: number | null; compensatedReceivable: number | null; receiptDate: string | null;
@@ -193,6 +198,7 @@ export type BaftravelLiquidationData = {
     pax: string[];
     people: number;
     excursion: string;
+    extraNames?: string[];
     channel: string;
     total: number | null;
     extras: number;
@@ -383,10 +389,11 @@ export function reservationLiquidation(
     const paid = !currency || movements.some((entry) => currencyCode(entry.currency) !== currency)
       ? null : providerPaymentsTotal(movements, reservation.id, provider.providerId, currency);
     const { amount, commission } = provider;
-    const payable = paid === null || amount === null || !finance.moneyComplete ? null : Math.max(0, amount - paid);
+    const payable = paid === null || amount === null || !finance.moneyComplete || finance.providerCostIssue === 'reconciliation' ? null : Math.max(0, amount - paid);
     const paymentExcess = payable === null || paid === null || amount === null ? undefined : Math.max(0, paid - amount);
     return {
       id: provider.providerId, name: provider.name || providerNames.get(provider.providerId) || 'Proveedor sin nombre', rule: provider.rule, commission, amount, paid, payable,
+      ...(provider.services.length && { services: provider.services }),
       paymentDate: lastLedgerDate(movements),
       status: (!providerNames.has(provider.providerId) && (payable ?? 0) > 0) || paymentExcess ? 'review' : paymentStatus(payable, paid ?? 0, finance.serviceExecuted),
       paymentExcess,
@@ -434,7 +441,7 @@ export function buildBaftravelLiquidation(data: ReportData, currency: string): B
         customerName: reservation.customerName ?? '',
         email: reservation.customerEmail ?? '',
         phone: reservation.customerPhone ?? '',
-        ...paymentReservationInfo(reservation),
+        ...paymentReservationInfo(reservation, finance.extras),
         excursion: reservation.packageTitle ?? reservation.experienceTitle ?? 'Sin excursión',
         ...reservationLiquidation(reservation, finance, active, currency, hotelNames, providerNames),
       };

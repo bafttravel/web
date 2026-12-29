@@ -27,6 +27,7 @@ import { paymentClientData, paymentCurrencyData, paymentScope, paymentStates } f
 import { paymentTable } from '../lib/operations/payment-table.ts';
 import { paymentWorkbook } from '../lib/operations/excel.ts';
 import { providerRuleForCurrency } from '../lib/operations/provider-terms.ts';
+import { distributeSale } from '../lib/operations/addon-costs.ts';
 
 const r = (): BusinessReservation => ({ id: 'r1', packageId: 'p1', packageTitle: 'Glaciares', date: '2026-11-05', createdAt: '2026-11-01', people: 2, amountTotal: 100000, baseSubtotalAmount: 100000, currency: 'ars', status: 'reserved', customerName: 'Ana Pérez', customerEmail: 'ana@example.test', customerCountry: 'Argentina', customerBirthDate: '1990-11-06', passengerDetails: [{ firstName: 'Juan', lastName: 'Pérez', nationality: 'Chile', birthDate: '2010-01-01' }], operations: { ...EMPTY_RESERVATION_OPERATIONS, sellerHotelId: 'h1', commissionMethod: 'cash', sellerHotelName: 'Hotel 1', pickupHotelName: '', version: 1, commissions: { cash: { type: 'percent', value: 10, currency: 'ARS' }, bank: { type: 'percent', value: 20, currency: 'ARS' } }, providers: [{ providerId: 's1', name: 'Guía', rule: { type: 'per_person', value: 100, currency: 'ARS' } }], costsComplete: true } });
 const p = (amount: number, method = 'cash', extra: Partial<PaymentRecord> = {}): PaymentRecord => ({ id: crypto.randomUUID(), reservationId: 'r1', amount, currency: 'ars', method, status: 'paid', createdAt: '2026-11-02', ...extra });
@@ -451,7 +452,7 @@ test('hotel accounts keep equal opposite debts open and export the same balances
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(await hotelAccountsWorkbook([crossed, review], { currency: 'ARS', state: 'Pendientes', query: '', warning: '' }));
   assert.deepEqual(workbook.worksheets.map((sheet) => sheet.name), ['Filtros y criterios', '1 Resumen por hotel', '2 Detalle por reserva']);
-  assert.deepEqual(workbook.worksheets[1].getRow(2).values, [, 'Hotel 1', 200, 200, 0, 'Ambos tienen saldo pendiente', 'hotel.uno', 2000, '']);
+  assert.deepEqual(workbook.worksheets[1].getRow(2).values, [, 'Hotel 1', 200, 200, 0, 'Ambos tienen saldo pendiente', 'hotel.uno', 2000, '', '']);
   assert.equal(workbook.worksheets[2].getCell('I2').value, 1000);
   assert.equal(workbook.worksheets[1].getCell('D3').value, 'Por revisar');
   assert.equal(workbook.worksheets[2].getCell('E4').value, 'Sin moneda válida');
@@ -482,7 +483,7 @@ test('agrupar por proveedor suma la venta neta de liquidaciones y distingue lo p
   await workbook.xlsx.load(await providerPaymentsWorkbook(rows, {
     currency: 'ARS', provider: 'Todos', excursion: 'Todas', state: 'Todos', query: '', warning: '', grouped: true,
   }));
-  assert.deepEqual(workbook.worksheets[1].getRow(2).values, [, 'Guía', 2, 1930, 100, 1430, 630, 1, 0, 400, '']);
+  assert.deepEqual(workbook.worksheets[1].getRow(2).values, [, 'Guía', 2, 1930, 100, 1430, 630, 1, 0, 400, '', '']);
   assert.equal(workbook.worksheets[2].getCell('J2').value, 930);
   assert.equal(workbook.worksheets[2].getCell('K2').value, 200);
 });
@@ -511,6 +512,140 @@ test('la ganancia bruta usa la venta neta con extras y descuentos y no cambia al
   const search = createPaymentSearch('216,00', 'ARS')!;
   assert.ok(search.provider(settled));
   assert.ok(search.liquidation(liquidation));
+});
+
+test('Pagos filtra por adicionales antes de agrupar y exporta los mismos nombres y reservas', async () => {
+  const fixture = data();
+  fixture.counterparties = [...commercialCatalog().parties.values()];
+  fixture.reservations = ['Traslado', 'Navegación', '', null].map((label, index) => ({
+    ...r(), id: `r${index}`, reservationCode: `EXTRA-${index}`,
+    baseSubtotalAmount: label === null ? 100000 : 90000,
+    selectedExtras: label ? [{ label, scope: 'per_booking', amount: 10000 }] : [],
+  }));
+  fixture.payments = [];
+  const bucket = paymentCurrencyData(fixture, 'ARS');
+  for (const view of ['proveedores', 'cuentas-hoteles', 'liquidaciones'] as const) {
+    const filters = { view, party: '', vendor: '', query: '', excursion: '', from: '', to: '', grouped: false };
+    const visible = (extras: string[], query = '') => paymentScope(paymentClientData(bucket), { ...filters, extras, query }).visible('all');
+    assert.equal(visible(['with']).count, 3);
+    assert.equal(visible(['without']).count, 1);
+    assert.equal(visible(['name:Traslado', 'name:Navegación']).count, 2);
+    assert.equal(visible(['name:Traslado'], 'navegacion').count, 0);
+    assert.equal(visible([], 'navegacion').count, 1);
+    const grouped = { ...filters, grouped: true, extras: ['name:Navegación'] };
+    const scope = paymentScope(paymentClientData(bucket), grouped);
+    const result = scope.visible('all');
+    assert.equal(result.count, 1);
+    assert.deepEqual((result.groups?.[0]?.items ?? result.hotelRows[0]?.reservations ?? result.liquidations)
+      .map(row => row.reservationId), ['r1']);
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(await paymentWorkbook([bucket], grouped, 'all', 'Todas', false));
+    const text = JSON.stringify(book.worksheets.map(sheet => sheet.getSheetValues()));
+    assert.match(text, /Navegación/);
+    assert.match(text, /EXTRA-1/);
+    assert.doesNotMatch(text, /EXTRA-[023]/);
+  }
+});
+
+function addonSale() {
+  const row = r();
+  Object.assign(row, { amountTotal: 23000000, baseSubtotalAmount: 8500000, extrasTotalAmount: 14500000,
+    selectedExtras: [
+      { label: 'Entrada', source: 'manualExtra', amount: 4500000, scope: 'per_booking' },
+      { label: 'Traslado', source: 'packageAddon:bus', amount: 5000000, scope: 'per_person' },
+    ] });
+  row.operations!.serviceExecuted = true;
+  row.operations!.sellerHotelId = '';
+  const catalog = commercialCatalog();
+  const parties = new Map(catalog.parties);
+  for (const id of ['park', 'bus']) parties.set(id, { ...parties.get('s1')!, id, name: id });
+  catalog.parties = parties;
+  catalog.excursion!.providers[0].rule = { type: 'percent', value: 25, currency: 'ARS' };
+  catalog.excursion!.addonProviders = [
+    { addonId: 'ticket', title: 'Parque', aliases: ['Entrada'], providerId: 'park', percent: 100 },
+    { addonId: 'bus', title: 'Traslado nuevo', providerId: 'bus', percent: 80 },
+  ];
+  return { row, catalog };
+}
+
+test('adicionales: descuento proporcional, costos independientes, hotel sobre la venta completa y excedentes históricos', async () => {
+  const { row, catalog } = addonSale();
+  const initial = liveCommercialRates(row, [], catalog);
+  const full = reservationFinancials(initial, []);
+  assert.deepEqual(full.providers.map(p => p.amount), [6375000, 4500000, 8000000]);
+  assert.equal(full.result, 4125000);
+  const payments = [p(2300000, 'cash', { movementType: 'discount' })];
+  const ledger = [e('provider_payment', 7000000), e('provider_payment', 1000000, { counterpartyId: 'bus' })];
+  const priced = liveCommercialRates(initial, ledger, catalog);
+  const finance = reservationFinancials(priced, payments, ledger);
+  assert.equal(finance.result, 3712500);
+  assert.deepEqual(finance.providers.map(p => p.amount), [5737500, 4050000, 7200000]);
+  assert.equal(providerPaymentLimit(priced, finance, ledger, 's1', 'ARS'), 0);
+  assert.equal(providerPaymentLimit(priced, finance, ledger, 'park', 'ARS'), 4050000);
+  assert.equal(providerPaymentLimit(priced, finance, ledger, 'bus', 'ARS'), 6200000);
+  const detail = buildFinanceReservationDetail({ reservation: priced, payments, ledger });
+  assert.equal(detail.providers[0].paymentExcess, 1262500);
+  assert.equal(detail.settlement?.payable, 10250000);
+  const bucket = paymentCurrencyData({ ...data(), reservations: [priced], payments, ledger, counterparties: [...catalog.parties.values()] }, 'ARS');
+  const filter = { view: 'proveedores' as const, party: '', vendor: '', query: '', excursion: '', from: '', to: '', grouped: false, extras: ['name:Traslado'] };
+  const visible = paymentScope(bucket, filter).visible('all');
+  assert.deepEqual(visible.rows.map(p => [p.counterpartyId, p.pending, p.netSale]), [['bus', 6200000, 9000000]]);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(await paymentWorkbook([bucket], filter, 'all', 'Todas', false));
+  assert.match(JSON.stringify(book.worksheets.map(sheet => sheet.getSheetValues())), /Traslado · 80% al proveedor/);
+  row.operations!.sellerHotelId = 'h1';
+  const withHotel = liveCommercialRates(row, ledger, catalog);
+  assert.equal(reservationFinancials(withHotel, payments, ledger).hotelPayable, 2484000);
+  catalog.excursion!.addonProviders![1].percent = 0;
+  const changed = liveCommercialRates(priced, ledger, catalog);
+  assert.equal(reservationFinancials(changed, payments, ledger).providers[2].amount, 0);
+  assert.equal(buildFinanceReservationDetail({ reservation: changed, payments, ledger }).providers[2].paymentExcess, 1000000);
+});
+
+test('adicionales: un mismo proveedor conserva sus tarifas y descuenta el pago una sola vez', () => {
+  const { row, catalog } = addonSale();
+  catalog.excursion!.addonProviders![1].providerId = 's1';
+  const ledger = [e('provider_payment', 6000000)];
+  const priced = liveCommercialRates(row, ledger, catalog);
+  const detail = buildFinanceReservationDetail({ reservation: priced, payments: [], ledger });
+  assert.equal(detail.providers.length, 2);
+  assert.equal(detail.providers[0].cost, 14375000);
+  assert.equal(detail.providers[0].payable, 8375000);
+  assert.equal(detail.providers[0].services?.length, 2);
+  assert.equal(detail.settlement?.result, 4125000);
+  row.selectedExtras![1].source = 'catalog:other:bus';
+  catalog.excursions = new Map([['other', { ...catalog.excursion!, addonProviders: [{ addonId: 'bus', providerId: 'bus', percent: 40 }] }]]);
+  assert.equal(reservationFinancials(liveCommercialRates(row, [], catalog), []).providers[2].amount, 4000000);
+});
+
+test('adicionales: valida porcentajes, redondea centavos y conserva el cálculo sin proveedor propio', () => {
+  const { row, catalog } = addonSale();
+  const terms = catalog.excursion!.addonProviders!;
+  for (const percent of [-1, 100.01, 15.999]) {
+    assert.equal(packageOperationsSchema.safeParse({ ...catalog.excursion, addonProviders: [{ ...terms[0], percent }] }).success, false);
+  }
+  assert.equal(packageOperationsSchema.safeParse(catalog.excursion).success, true);
+  assert.deepEqual(distributeSale(101, [1, 1, 1]), [34, 34, 33]);
+  assert.deepEqual(distributeSale(0, [0, 0]), [0, 0]);
+  assert.equal(distributeSale(10, [-1, 2]), null);
+  catalog.excursion!.addonProviders = [];
+  const legacy = reservationFinancials(liveCommercialRates(row, [], catalog), []);
+  assert.equal(legacy.providerCost, 17250000);
+  assert.equal(legacy.result, 5750000);
+});
+
+test('adicionales mixtos: cada filtro muestra el proveedor correspondiente y el reintegro se reparte una vez', () => {
+  const { row, catalog } = addonSale();
+  catalog.excursion!.addonProviders = catalog.excursion!.addonProviders!.slice(1);
+  const priced = liveCommercialRates(row, [], catalog);
+  const payments = [p(2300000, 'cash', { movementType: 'refund', status: 'refunded' })];
+  const bucket = paymentCurrencyData({ ...data(), reservations: [priced], payments, counterparties: [...catalog.parties.values()] }, 'ARS');
+  const byName = (name: string) => paymentScope(bucket, {
+    view: 'proveedores', party: '', vendor: '', query: '', excursion: '', from: '', to: '', grouped: false, extras: [`name:${name}`],
+  }).visible('all').rows.map(r => [r.counterpartyId, r.netSale, r.pending]);
+  assert.deepEqual(byName('Entrada'), [['s1', 11700000, 8775000]]);
+  assert.deepEqual(byName('Traslado'), [['bus', 9000000, 7200000]]);
+  assert.equal(bucket.baftravelLiquidation.reservations[0].commission, 4725000);
 });
 
 test('000294: hotel y proveedor usan la venta neta con adicionales y descuento', () => {
@@ -712,7 +847,7 @@ test('provider payment rows, totals, and Excel share the open balance, excluding
   const batch = { requestId: crypto.randomUUID(), currency: 'ARS', method: 'transfer', occurredAt: '2026-11-03T15:00:00Z' };
   const first = { reservationId: ready.id, counterpartyId: 's1', amount: 74950 };
   assert.equal(providerPaymentBatchSchema.safeParse({ ...batch, items: [first, { ...first, counterpartyId: 's2', reservationId: 'other' }] }).success, true);
-  assert.equal(providerPaymentBatchSchema.safeParse({ ...batch, items: [first, { ...first, counterpartyId: 's2' }] }).success, false);
+  assert.equal(providerPaymentBatchSchema.safeParse({ ...batch, items: [first, { ...first, counterpartyId: 's2' }] }).success, true);
   assert.equal(providerPaymentBatchSchema.safeParse({ ...batch, items: [first, first] }).success, false);
   assert.equal(providerPaymentBatchSchema.safeParse({ ...batch, items: [first] }).success, false);
 

@@ -93,7 +93,8 @@ export async function PATCH(request: Request) {
       const active = effectiveLedger(entries);
       const serviceExecuted = reservationServiceExecuted({ status: current.status, createdByAdmin: current.createdByAdmin,
         serviceExecutedAt: current.serviceExecutedAt, operations: previous, statusHistory: current.statusHistory });
-      const providerPayments = active.filter((entry) => entry.kind === 'provider_payment');
+      const providerPayments = active.filter((entry) => entry.kind === 'provider_payment' &&
+        !previous?.addonProviders?.some(term => term.providerId === entry.counterpartyId));
       if (resolvingAlternatives && providerPayments.some((entry) => entry.counterpartyId !== providerId)) {
         throw new Error('Hay pagos vigentes a otro proveedor. Revisalos en Pagos antes de confirmar la asignación.');
       }
@@ -128,7 +129,7 @@ export async function PATCH(request: Request) {
         if (useCurrentRate && !sameProviderRule(selected.rule, rule)) {
           throw new Error('La tarifa de la excursión cambió. Volvé a cargar los proveedores antes de aplicarla.');
         }
-        const { netSale, cost, currency } = validateReservationProviderRate(stored, records, entries, providerId, rule, resolvingAlternatives);
+        const { netSale, cost, currency } = validateReservationProviderRate(priced, records, entries, providerId, rule, resolvingAlternatives);
         const oldRate = previousProviders.length === 1 ? previousProviders[0].rule : undefined;
         const previousCost = assignedProviderSplit(previous, netSale, stored.people, currency).amount;
         if (!rule.value && !next?.costsComplete) throw new Error('Confirmá la comisión cero en la excursión.');

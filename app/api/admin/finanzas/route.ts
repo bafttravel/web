@@ -47,7 +47,7 @@ export async function GET(request: Request) {
       const query = (url.searchParams.get('q') || '').slice(0, PAYMENT_SEARCH_MAX_LENGTH);
       if (view === 'cuentas-hoteles' || view === 'liquidaciones' || (view === 'proveedores' && !url.searchParams.has('mode'))) {
         const grouped = url.searchParams.get('agrupar') === (view === 'proveedores' ? 'proveedor' : 'hotel');
-        const buffer = await paymentWorkbook(buckets(), { view, party, grouped, excursion, from, to, query,
+        const buffer = await paymentWorkbook(buckets(), { view, party, grouped, excursion, from, to, query, extras: url.searchParams.getAll('adicional'),
           vendor: url.searchParams.get('vendor') || '' }, state, period, all);
         const title = { proveedores: 'Pagos-a-proveedores', 'cuentas-hoteles': 'Cuentas-de-hoteles', liquidaciones: 'Liquidaciones-BAFT' };
         return financeDownload(buffer, `BAFT-${title[view]}-${currency.data ?? 'Todas'}-${Date.now()}.xlsx`);

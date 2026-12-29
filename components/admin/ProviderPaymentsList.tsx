@@ -78,7 +78,12 @@ export default function ProviderPaymentsList({ rows, groups, sort, busy, emptyMe
         <input type="checkbox" aria-label={`Seleccionar ${row.reservationCode} · ${row.name}`} checked={checked}
           disabled={!canPay || busy || (!!currency && currency !== code) || (!checked && selection.length >= MAX_PROVIDER_BATCH_SIZE)} onChange={() => toggle([row], !checked)} />
       } />
-      <td role="cell" data-label="Proveedor"><strong>{row.name}</strong></td>
+      <td role="cell" data-label="Proveedor"><strong>{row.name}</strong>
+        {row.services?.map((service, index) => <p key={index} className="admin-cell-secondary">
+          {service.addon && 'Adicional · '}{service.label}{service.percent !== null && ` · ${service.percent.toLocaleString('es-AR')}%`}
+          {!!service.includedExtras?.length && ` · Incluye ${service.includedExtras.join(', ')}`}
+        </p>)}
+      </td>
       <td role="cell" data-label="Montos"><ProviderAmounts netSale={row.netSale} money={money} commission={row.commission} pending={row.pending} /></td>
       <td role="cell" data-label="Estado"><div className="provider-statuses">
         <ProviderStatus status={row.status} />

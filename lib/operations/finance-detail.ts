@@ -3,6 +3,7 @@ import { paymentEntryLabels } from '../admin/payments.ts';
 import { referralStatus } from '../admin/referrals.ts';
 import { reservationBusinessStatus, reservationStatusLabels } from '../reservas/business-status.ts';
 import { normalizeFinanceMovementType } from '../sales/finance.ts';
+import { reservationBreakdown } from '../sales/reservation-breakdown.ts';
 import { commissionPaymentMethod, isCashPayment, providerCostIssueLabels, recordedPaymentCollector, reservationFinancials, type BusinessReservation } from './calculations.ts';
 import { currencyCode } from './currency.ts';
 import { effectiveLedger, reservationLiquidation, sortFinanceRecordsByCreation } from './finance.ts';
@@ -89,19 +90,21 @@ export function buildFinanceReservationDetail({
   const passengerNeedsReview = !currency || payments.some((payment) =>
     !payment.correctedBy && String(payment.status ?? '').toLowerCase() !== 'voided' && !currencyCode(payment.currency),
   );
+  const breakdown = reservation?.selectedExtras?.length && sale && !passengerNeedsReview
+    ? reservationBreakdown(reservation, sale) : null;
   const status = reservation?.status === 'cancelled' ? reservationStatusLabels.cancelled
     : reservation && sale && !passengerNeedsReview ? reservationStatusLabels[reservationBusinessStatus(reservation, sale)]
     : archived && reservation?.status && Object.hasOwn(reservationStatusLabels, reservation.status)
       ? reservationStatusLabels[reservation.status as keyof typeof reservationStatusLabels]
     : null;
   const active = effectiveLedger(ledger);
-  const knownProviderNames = new Map((ops?.providers ?? []).map((provider) => [provider.providerId, provider.name]));
+  const knownProviderNames = new Map((finance?.providers ?? ops?.providers ?? []).map((provider) => [provider.providerId, provider.name]));
   const liquidation = reservation && finance && sale
     ? reservationLiquidation(reservation, finance, active, currency, partyNames, partyNames) : null;
   const cancelled = reservation?.status === 'cancelled';
   const cancelledWithoutService = cancelled && !finance?.serviceExecuted;
   const providers = (liquidation?.providers ?? []).map(provider => ({
-    id: provider.id, name: provider.name, rule: provider.rule, status: provider.status,
+    id: provider.id, name: provider.name, rule: provider.rule, status: provider.status, services: provider.services,
     cost: cancelledWithoutService ? 0 : provider.amount,
     commission: cancelledWithoutService ? 0 : provider.commission,
     rateOrigin: rateOrigins?.providers.get(provider.id),
@@ -133,11 +136,16 @@ export function buildFinanceReservationDetail({
     settlement: liquidation && finance && !cancelled ? {
       total: liquidation.total, result: liquidation.commission, review: liquidation.commissionReviewReason,
       base: finance.netSale, extras: liquidation.extras, providerCost: liquidation.providerCost, grossProfit: finance.grossProfit,
+      passThrough: finance.passThrough,
       payable: amountsDue.length && !knownDue.length ? null : knownDue.reduce((sum, value) => sum + value, 0),
       partial: knownDue.length !== amountsDue.length,
       estimate: reservation?.status === 'pending',
     } : null,
     sale: sale ? {
+      // Price movements appear separately below the original sale.
+      components: breakdown && !breakdown.incomplete
+        ? breakdown.priceLines.slice(0, 1 + (reservation?.selectedExtras?.length ?? 0)).map(({ label, amount }, i) =>
+          ({ label, amount, net: finance?.allocation?.net[i] })) : [],
       baseTotal: passengerNeedsReview ? null : sale.baseTotal,
       adjustments: passengerNeedsReview ? [] : sale.priceMovements.map(({ kind, amount }) => ({ label: passengerMovementLabels[kind], amount })),
       billedTotal: passengerNeedsReview ? null : sale.billedTotal,

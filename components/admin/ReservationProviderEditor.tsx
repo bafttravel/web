@@ -26,10 +26,10 @@ export default function ReservationProviderEditor({ reservation, payments, value
   const supportedCurrency = currencySchema.safeParse(currency);
   const money = supportedCurrency.success ? paymentMoneyFormatter(currency) : null;
   const costLabel = (amount: number | null) => money && amount !== null && Number.isSafeInteger(amount) ? money(amount) : 'Por completar';
-  const { netSale } = reservationFinancials({
+  const { mainNet: netSale, allocation } = reservationFinancials({
     id: reservation.id, date: reservation.date, people: reservation.people, status: reservation.status, currency,
     amountTotal: reservation.amountTotal, baseSubtotalAmount: reservation.baseSubtotalAmount, extrasTotalAmount: reservation.extrasTotalAmount,
-    selectedExtras: reservation.selectedExtras,
+    selectedExtras: reservation.selectedExtras, operations: reservation.operations,
   }, payments.map(({ id, method, status, currency, amount, movementType, includedInTotal, correctedBy }) => ({
     id, method, status, currency, amount, movementType, includedInTotal, correctedBy: correctedBy ?? undefined, reservationId: reservation.id,
   })));
@@ -64,7 +64,10 @@ export default function ReservationProviderEditor({ reservation, payments, value
       const proposed = providerSplit(pending?.rule, netSale, reservation.people, currency);
       return <fieldset key={provider.providerId} className="space-y-3 rounded-xl border border-slate-200 p-4">
         <legend className="px-1 text-sm font-semibold">Tarifa · {provider.name || 'Proveedor sin nombre'}</legend>
-        <p className="text-sm">Venta neta: <strong>{costLabel(netSale)}</strong></p>
+        <p className="text-sm">{allocation ? 'Base del proveedor principal' : 'Venta neta'}: <strong>{costLabel(netSale)}</strong></p>
+        {allocation?.lines.map(({ term, service }) => <p key={term.index} className="text-sm">
+          {service.label} · {term.name} ({term.percent}%): {costLabel(service.cost)}
+        </p>)}
         {!multiple && assigned.length > 0 && <p className="text-sm">Comisión de BAFT: <strong>{costLabel(previous.commission)}</strong> · Costo del proveedor: <strong>{costLabel(previous.amount)}</strong></p>}
         {!pending && previous.issue && <p className="text-sm text-amber-900">{providerCostIssueLabels[previous.issue]}</p>}
         <p className="text-sm text-slate-600">Comisión vigente: {provider.rule ? providerRuleLabel(provider.rule) : `Por revisar · falta la tarifa en ${currency}`}</p>

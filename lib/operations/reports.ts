@@ -39,7 +39,8 @@ export function filterReservations(data: ReportData, f: ReportFilters, includeAl
     if (f.packageId && (r.packageId ?? r.experienceId) !== f.packageId) return false;
     if (f.vendorId && (r.referredBy?.vendorId ?? directReservationSeller.id) !== f.vendorId) return false;
     if (f.hotelId && r.operations?.sellerHotelId !== f.hotelId) return false;
-    if (f.providerId && !r.operations?.providers.some((p) => p.providerId === f.providerId)) return false;
+    if (f.providerId && !r.operations?.providers.some((p) => p.providerId === f.providerId) &&
+      !r.operations?.addonProviders?.some(p => p.providerId === f.providerId)) return false;
     if (f.channel && r.operations?.channel !== f.channel) return false;
     if (f.method && !paymentReservations.has(r.id)) return false;
     return travelers(r).some((p) => (!f.nationality || p.nationality === f.nationality) && (!f.age || p.band === f.age));
@@ -115,7 +116,8 @@ export function buildReport(data: ReportData, filters: ReportFilters) {
       Venta: f.gross,
       Adicionales: r.status === 'cancelled' ? 0 : f.extras,
       Cobrado: f.netPaid,
-      'Comisión bruta de BAFT': r.status === 'cancelled' ? 0 : f.providers[0]?.commission ?? null,
+      'Comisión bruta de BAFT': r.status === 'cancelled' ? 0 : f.providers.length ? f.grossProfit : null,
+      'Proveedores de adicionales': f.allocation?.lines.map(({ term }) => `${term.label}: ${term.name} (${term.percent}%)`).join(' · ') ?? '',
       'Costo proveedores': f.providerCostIssue ? providerCostIssueLabels[f.providerCostIssue] : f.providerCost,
       'Gastos asignados': f.allocatedExpenses,
       'Comisión efectivo hotel': f.hotelCashCommission,

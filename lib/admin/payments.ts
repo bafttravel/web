@@ -36,8 +36,19 @@ export function paymentReservationLabel(reservation: { reservationCode?: string;
   return `${reservation.reservationCode || 'Sin código'} — ${reservation.customerName ?? ''} — ${reservation.packageTitle ?? reservation.experienceTitle ?? ''}`;
 }
 
-export function paymentReservationInfo(reservation: BusinessReservation) {
+export function paymentExtraNames(reservation: BusinessReservation, extras = 0) {
+  const names = (reservation.selectedExtras ?? []).map(extra =>
+    (typeof extra.label === 'string' && extra.label.trim().replace(/\s+/g, ' ')) || 'Adicional sin nombre');
+  if (!names.length && (extras > 0 || (reservation.extrasTotalAmount ??
+    reservation.amountTotal - (reservation.baseSubtotalAmount ?? reservation.amountTotal)) > 0)) {
+    names.push('Adicional sin nombre');
+  }
+  return [...new Set(names)];
+}
+
+export function paymentReservationInfo(reservation: BusinessReservation, extras = 0) {
   return {
+    extraNames: paymentExtraNames(reservation, extras),
     people: reservation.people,
     pax: [
       reservation.customerName?.trim() ?? '',

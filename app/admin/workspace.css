@@ -1023,9 +1023,12 @@ body[data-admin-ui='true'] [role='dialog'].settlement-batch .settlement-footer [
   .admin-payment-filter-body { grid-template-columns: repeat(20, minmax(0, 1fr)); }
   .admin-payment-filters > :nth-child(-n+4) { grid-column: span 5; }
   .admin-payment-filters > :nth-child(n+5), .admin-payment-search { grid-column: span 4; }
+  .admin-payment-filter-panel[data-view] .admin-payment-filters > :nth-child(-n+5) { grid-column: span 4; }
 }
 @container (min-width: 760px) and (max-width: 999px) {
   .admin-payment-search { grid-column: 1 / -1; }
+  .admin-payment-filter-panel[data-view] .admin-payment-filters > :nth-child(9) { grid-column: span 6; }
+  .admin-payment-filter-panel[data-view] .admin-payment-search { grid-column: span 6; }
 }
 .admin-payment-filter-panel .admin-search-input { width: 100%; }
 .admin-payment-filters > * > span:first-child:has(svg) { display: flex; align-items: center; gap: 6px; }
@@ -1047,6 +1050,7 @@ body[data-admin-ui='true'] [role='dialog'].settlement-batch .settlement-footer [
   .admin-content .admin-payment-filter-panel :is(.admin-datepicker-trigger, select) { padding-inline: 7px; gap: 5px; font-size: 13px; }
   .payment-grouping button { padding-inline: 2px; font-size: 12px; }
   .admin-payment-filters > .payment-grouping, .payment-grouping + label { grid-column: 1 / -1; }
+  .admin-payment-filter-panel[data-view] .admin-payment-filters > :is(:nth-child(3), :nth-child(5)) { grid-column: 1 / -1; }
   .admin-payment-filters > .admin-payment-filter-currency, .admin-payment-filters > .payment-order, .admin-payment-search,
   .admin-payment-filter-panel[data-view='liquidaciones'] .admin-payment-filters > label:nth-child(3),
   .admin-payment-filter-panel[data-view='liquidaciones'] .admin-payment-filters > label:nth-child(4) { grid-column: 1 / -1; }

@@ -4,6 +4,7 @@ import { reservationServiceExecuted } from '../reservas/business-status.ts';
 import { reservationExtraLineAmount } from '../reservas/extra-pricing.ts';
 import { computeVentaFinance } from '../sales/finance.ts';
 import { paymentPartsTotal } from './payment-allocation.ts';
+import { addonAllocation, providerAccounts } from './addon-costs.ts';
 
 export const providerCostIssueLabels = {
   missing: 'Sin costo de proveedor cargado',
@@ -230,9 +231,14 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
     cardCommission = 0;
     commissionBreakdown = commissionBreakdown.map((part) => ({ ...part, amount: 0 }));
   }
-  const { amount, commission, issue: providerCostIssue } = assignedProviderSplit(r.operations, netSale, r.people, currency);
-  const providers = (r.operations?.providers ?? []).map((p) => ({ ...p, amount, commission }));
-  const providerCost = cancelled && !serviceExecuted ? 0 : amount ?? 0;
+  const allocation = addonAllocation(r, netSale, sale.priceMovements.reduce((s, p) => p.kind === 'extra' ? s + p.amount : s, 0));
+  const invalidAllocation = !!r.operations?.addonProviders?.length && (!allocation || allocation.lines.some(line => line.service.cost === null));
+  const mainNet = invalidAllocation ? null : allocation?.mainNet ?? netSale;
+  const main = assignedProviderSplit(r.operations, mainNet, r.people, currency);
+  const providers = providerAccounts(r, main, allocation);
+  const providerCostIssue = invalidAllocation ? 'invalid' : allocation && main.issue === 'missing' ? null : main.issue;
+  const providerCost = cancelled && !serviceExecuted ? 0 : providers.reduce((sum, p) => sum + (p.amount ?? 0), 0);
+  const passThrough = r.operations?.providers?.length ? 0 : allocation?.unassigned ?? extras;
   const collectedByHotel = Math.max(0, matched.filter((p) => recordedPaymentCollector(r.operations?.sellerHotelId, p) === 'hotel').reduce((s, p) => s + signedPayment(p), 0));
   const entries = ledger.filter((e) => e.reservationId === r.id && !!currency && currencyCode(e.currency) === currency);
   const activeEntries = entries.filter((e) => e.kind !== 'reversal' && !entries.some((x) => x.reversalOf === e.id));
@@ -257,7 +263,7 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const moneyComplete = !!currency && !unknownPayments && !unknownEntries;
   // Direct sales without a provider still exclude pass-through extras.
   const grossProfit = netSale !== null && Number.isSafeInteger(extras) && moneyComplete && !cancelled &&
-    (!providerCostIssue || providerCostIssue === 'missing') ? netSale - (providers.length ? providerCost : extras) : null;
+    (!providerCostIssue || providerCostIssue === 'missing') ? netSale - providerCost - passThrough : null;
   const referral = r.referredBy;
   // Old paid commissions have no snapshot: their entire historical amount is the base.
   const settled = referral?.payoutStatus === 'paid';
@@ -277,7 +283,7 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const result = grossProfit !== null && commissionComplete && vendorComplete && referral?.payoutStatus !== 'cancelled'
     ? grossProfit - hotelCommission - vendorCommission : null;
   return {
-    sale, netSale, extras, result, gross: cancelled ? 0 : gross, base, netPaid, refunds: sale.refunded,
+    sale, netSale, extras, result, gross: cancelled ? 0 : gross, base, netPaid, refunds: sale.refunded, allocation, mainNet, passThrough,
     hotelCommission, vendorCommission, baseCommission, bonusAmount, bonusPercent, bonusBase, grossProfit, providerCost, providers, allocatedExpenses,
     margin: result !== null && !providerCostIssue &&
       (!r.operations?.sellerHotelId || netPaid >= gross && classified === netPaid) ? result - allocatedExpenses : null,

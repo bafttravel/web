@@ -100,6 +100,7 @@ const paymentMovementSchema = z.object({
  * un adicional creado para otra excursión.
  */
 const manualExtraSchema = z.object({
+  catalogKey: z.string().regex(/^(pkg|catalog):[\w-]{1,128}:[^/]{1,128}$/).optional(),
   title: z.string().min(1).max(120),
   price: z.number().min(0).max(999999999),
   scope: z.enum(['per_booking', 'per_person']).optional(),
@@ -601,6 +602,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
       manualExtras: Array.isArray((payload as any).manualExtras)
         ? (payload as any).manualExtras.map((extra: any) => ({
             label: String(extra?.title ?? '').trim(),
+            ...(!isVendor && extra.catalogKey && { catalogKey: extra.catalogKey }),
             amount: Math.max(0, Number(extra?.price ?? 0) || 0),
             perPerson: String(extra?.scope ?? 'per_booking') === 'per_person',
           }))
@@ -780,6 +782,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
           depositPercentMinors: repriced.depositPercentMinors,
           baseSubtotalAmount: repriced.baseSubtotalAmount,
           extrasTotalAmount: repriced.extrasTotalAmount,
+          addonPackageIds: [...new Set(selectedExtras.flatMap(extra => extra.source?.startsWith('catalog:') ? [extra.source.split(':')[1]] : []))],
           selectedExtras: selectedExtras.length ? selectedExtras.map((extra) => ({ ...extra,
             unitAmount: extra.amount, amount: reservationExtraLineAmount(extra, people),
           })) : null,
@@ -1440,13 +1443,15 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
           label: title,
           amount: extraInCents,
           unitAmount: Math.round(price * 100),
-          source: 'manualExtra',
+          source: ctx.role === 'admin' && payload.addAddonExtra?.catalogKey || 'manualExtra',
           scope: perPerson ? 'per_person' : 'per_booking',
         }];
         const history = Array.isArray(current.statusHistory) ? current.statusHistory : [];
         const currency = String(current.currency || 'ars').toLowerCase();
         tx.update(reservationRef, {
           selectedExtras: nextExtras,
+          ...(ctx.role === 'admin' && payload.addAddonExtra?.catalogKey?.startsWith('catalog:') &&
+            { addonPackageIds: AdminFieldValue.arrayUnion(payload.addAddonExtra.catalogKey.split(':')[1]) }),
           amountTotal: Math.max(0, Number(current.amountTotal ?? 0) || 0) + extraInCents,
           extrasTotalAmount: nextExtras.reduce((sum, item) => sum + reservationExtraLineAmount(item, peopleCount), 0),
           financeVersion: (Number(current.financeVersion) || 0) + 1,

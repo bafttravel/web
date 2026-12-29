@@ -61,8 +61,8 @@ export const providerPaymentBatchSchema = outgoingPayment.extend({
   items: z.array(z.object({ counterpartyId: id, ...settlementItem.shape, expectedBalance: amount.optional() })
     .refine(validSettlementItem)).min(1).max(MAX_PROVIDER_BATCH_SIZE),
 }).refine(({ items }) => items.length > 1 || items[0]?.expectedBalance !== undefined)
-  .refine(({ items }) => new Set(items.map(({ reservationId }) => reservationId)).size === items.length, {
-  path: ['items'], message: 'Solo se puede pagar a un proveedor por reserva en un lote',
+  .refine(({ items }) => new Set(items.map(({ reservationId, counterpartyId }) => JSON.stringify([reservationId, counterpartyId]))).size === items.length, {
+  path: ['items'], message: 'No se puede repetir el mismo proveedor de una reserva en el lote',
 });
 
 export const hotelPaymentBatchSchema = z.object({

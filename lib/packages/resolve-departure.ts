@@ -187,7 +187,7 @@ export function resolveReservationExtraSelections(params: {
    * paquete). Precio en unidades (pesos/dólares/reales, como los addons).
    * Permite sumar a cualquier reserva un adicional creado para otra excursión.
    */
-  manualExtras?: Array<{ label: string; amount: number; perPerson?: boolean }> | null;
+  manualExtras?: Array<{ label: string; amount: number; perPerson?: boolean; catalogKey?: string }> | null;
   seatLayoutTemplate?: Pick<SeatLayoutTemplate, 'amenities'> | null;
 }): ReservationExtraSelection[] {
   const requested = new Set(
@@ -209,7 +209,7 @@ export function resolveReservationExtraSelections(params: {
         code: 'manualExtra',
         label,
         amount: toAmountCents(amount),
-        source: 'manualExtra',
+        source: extra.catalogKey || 'manualExtra',
         scope: extra.perPerson === false ? 'per_booking' : 'per_person',
       });
     }

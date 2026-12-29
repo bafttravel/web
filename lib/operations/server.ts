@@ -4,7 +4,7 @@ import { adminDb } from '../firebaseAdmin.ts';
 import type { BusinessReservation } from './calculations';
 import { PROVIDER_RATE_BASIS, type Counterparty, type LedgerEntry, type PaymentRecord, type ReservationOperations, type ReservationOperationsInput, type PackageOperations, type ReservationCatalog } from './types.ts';
 import { isHotelSellerAllowed, resolveHotelCommissions } from './hotel-commissions.ts';
-import { commercialPackageId, liveCommercialRates } from './commercial-rates.ts';
+import { addonOrigin, commercialPackageId, liveCommercialRates } from './commercial-rates.ts';
 import { providerRuleForCurrency } from './provider-terms.ts';
 
 /** Read every page; never silently cap financial totals at the first 200 records. */
@@ -46,19 +46,20 @@ export async function readOperationsData(db: Firestore) {
   }
   const pricedReservations = (reservations as unknown as BusinessReservation[]).map((reservation) => {
     const id = commercialPackageId(reservation);
-    return liveCommercialRates(reservation, movementsByReservation.get(reservation.id) ?? [], { parties, vendorBonuses, excursion: id ? configurations.get(id) : undefined });
+    return liveCommercialRates(reservation, movementsByReservation.get(reservation.id) ?? [], { parties, vendorBonuses, excursions: configurations, excursion: id ? configurations.get(id) : undefined });
   });
   return { reservations: pricedReservations, counterparties: [...parties.values()], packages, ledger: movements, payments };
 }
 const validDocumentId = (value: unknown): value is string => typeof value === 'string' && !!value && !value.includes('/') && value !== '.' && value !== '..';
 
 export async function readCommercialCatalogs(db: Firestore, tx: Transaction, reservations: BusinessReservation[], extraPartyIds: string[] = []) {
-  const excursionIds = [...new Set(reservations.map(commercialPackageId).filter(validDocumentId))];
+  const excursionIds = [...new Set(reservations.flatMap(row => [commercialPackageId(row),
+    ...(row.selectedExtras ?? []).map(extra => addonOrigin(extra.source)?.packageId)]).filter(validDocumentId))];
   const configs = excursionIds.length ? await tx.getAll(...excursionIds.map((id) => db.collection('packageOperations').doc(id))) : [];
   const excursions = new Map(configs.filter((doc) => doc.exists).map((doc) => [doc.id, doc.data() as PackageOperations]));
   const partyIds = [...extraPartyIds, ...reservations.flatMap(({ operations }) =>
     [operations?.sellerHotelId, operations?.pickupHotelId, ...(operations?.providers ?? []).map((provider) => provider.providerId)]),
-    ...[...excursions.values()].flatMap(config => (config.providers ?? []).map(provider => provider.providerId))];
+    ...[...excursions.values()].flatMap(config => [...config.providers ?? [], ...config.addonProviders ?? []].map(provider => provider.providerId))];
   const vendorIds = [...new Set(reservations.map(row => row.referredBy?.vendorId).filter(validDocumentId))];
   const [parties, vendors] = await Promise.all([
     readCounterparties(db, partyIds.filter(validDocumentId), tx),
@@ -67,7 +68,7 @@ export async function readCommercialCatalogs(db: Firestore, tx: Transaction, res
   const vendorBonuses = new Map(vendors.filter(doc => doc.exists).map(doc => [doc.id, Number(doc.data()?.bonusPercent ?? 0)]));
   return (reservation: BusinessReservation) => {
     const id = commercialPackageId(reservation);
-    return { parties, vendorBonuses, excursion: id ? excursions.get(id) : undefined };
+    return { parties, vendorBonuses, excursions, excursion: id ? excursions.get(id) : undefined };
   };
 }
 
@@ -115,7 +116,8 @@ export async function loadReservationCatalog(db: Firestore, packageId: string, c
   const config = await db.collection('packageOperations').doc(packageId).get();
   const operations = config.data() as PackageOperations | undefined;
   const rules = operations?.providers ?? [];
-  const parties = await readCounterparties(db, rules.map((row) => row.providerId));
+  const addonTerms = operations?.addonProviders ?? [];
+  const parties = await readCounterparties(db, [...rules, ...addonTerms].map(row => row.providerId));
   const providers = activeProviderRules(rules, parties).map(terms => {
     const rule = providerRuleForCurrency(terms, currency);
     return {
@@ -124,7 +126,9 @@ export async function loadReservationCatalog(db: Firestore, packageId: string, c
     };
   })
     .sort((a, b) => a.name.localeCompare(b.name, 'es'));
-  return { providers, sellerHotelIds: operations?.sellerHotelIds ?? null };
+  return { providers, sellerHotelIds: operations?.sellerHotelIds ?? null,
+    ...(addonTerms.length > 0 && { addonProviders: addonTerms.map(({ addonId, providerId, percent }) =>
+      ({ addonId, percent, name: parties.get(providerId)?.name ?? 'Proveedor por revisar' })) }) };
 }
 
 export async function snapshotOperations(

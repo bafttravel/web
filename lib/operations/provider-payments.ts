@@ -21,6 +21,7 @@ export type ProviderPaymentRow = {
   name: string; date: string; excursion: string; customer: string;
   pending: number | null; paid: number; commission: number | null; status: ProviderPaymentStatus; movements: ProviderMovement[];
   cost?: number | null; paymentExcess?: number; netSale?: number | null;
+  services?: HotelBalanceObligation['services'];
 };
 
 export function buildProviderPaymentRows(
@@ -55,7 +56,8 @@ export function buildProviderPaymentRows(
       id: row.id, reservationId: row.reservationId, reservationCode: row.reservationCode, counterpartyId: row.counterpartyId,
       name: providers.get(row.counterpartyId) || row.name || 'Proveedor sin nombre', date: row.date, excursion: row.excursion,
       customer: row.customer, pending: needsReview ? null : row.payable, paid: row.providerPaid ?? 0, status, movements,
-      cost: row.providerCost, commission: row.providerCommission ?? null, paymentExcess: row.paymentExcess, netSale: reservationsById.get(row.reservationId)?.netSale,
+      cost: row.providerCost, commission: row.providerCommission ?? null, paymentExcess: row.paymentExcess,
+      services: row.services, netSale: row.netSale ?? reservationsById.get(row.reservationId)?.netSale,
     });
   }
   // Preserve access to payments for providers or reservations no longer in the live obligations.

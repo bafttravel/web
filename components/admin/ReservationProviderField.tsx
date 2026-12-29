@@ -29,6 +29,7 @@ export function useReservationCatalog(packageId: string, getToken?: () => Promis
   const current = result?.key === key ? result : undefined;
   return {
     providers: current?.catalog?.providers ?? [],
+    addonProviders: current?.catalog?.addonProviders,
     sellerHotelIds: current?.catalog?.sellerHotelIds ?? null,
     status: !packageId ? 'ready' : !current ? 'loading' : current.catalog ? 'ready' : 'error',
     retry,

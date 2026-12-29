@@ -24,7 +24,9 @@ export default function PaymentReservationCells({ fields, selection, grouped = f
       {!grouped && pax.length > 1 && <p className="admin-cell-secondary">{pax.slice(1).join(', ')}</p>}
     </div></td>
     <td role="cell" className="payment-info" data-label={paymentColumnLabel('excursion')}><div>
-      <strong>{excursion || 'Sin excursión'}</strong><p className="admin-cell-secondary">{channelLabel}</p>
+      <strong>{excursion || 'Sin excursión'}</strong>
+      {fields.extraNames?.map(name => <p key={name} className="admin-cell-secondary">+ {name}</p>)}
+      <p className="admin-cell-secondary">{channelLabel}</p>
       {fields.excursionNote && <p className="admin-cell-secondary">{fields.excursionNote}</p>}
     </div></td>
   </>;

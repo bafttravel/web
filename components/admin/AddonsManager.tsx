@@ -24,6 +24,7 @@ import { getPackageAddonOptions } from '@/lib/packages/resolve-departure';
 
 type Props = {
   items: AddonFormItem[];
+  renderTerms?: (item: AddonFormItem) => React.ReactNode;
   onItemsChange: (items: AddonFormItem[]) => void;
   disabled?: boolean;
   currentId?: string;
@@ -33,7 +34,7 @@ function formatPricePreview(price: number) {
   return `$${(Math.max(0, Number(price) || 0)).toLocaleString('es-AR')}`;
 }
 
-export default function AddonsManager({ items, onItemsChange, disabled, currentId }: Props) {
+export default function AddonsManager({ items, onItemsChange, disabled, currentId, renderTerms }: Props) {
   const [expandedId, setExpandedId] = useState<string | null>(items[0]?.id ?? null);
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const [showImport, setShowImport] = useState(false);
@@ -243,6 +244,7 @@ export default function AddonsManager({ items, onItemsChange, disabled, currentI
                     </p>
                   </div>
 
+                  {renderTerms?.(item)}
                   <div>
                     <Label className="text-sm">Imagen de tarjeta</Label>
                     <div className="mt-1.5 flex flex-wrap items-center gap-3">

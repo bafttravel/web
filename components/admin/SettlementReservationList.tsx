@@ -29,12 +29,14 @@ export default function SettlementReservationList({ rows, kind, excursion, selec
   const symbol = settlementSymbol(currency);
   const terms = normalizeCatalogSearch(query).replaceAll('#', '').split(' ').filter(Boolean);
   const entries = useMemo(() => {
-    const passengers = new Map(reservations.map(row => [row.reservationId, row.pax.join(' ')]));
+    const byId = new Map(reservations.map(row => [row.reservationId, row]));
     return rows.map(row => {
       const date = row.date && row.date !== 'sin-fecha' ? adminDateLabel(row.date) : 'A coordinar';
       const detail = [`#${row.reservationCode}`, row.customer, row.people > 0 && `${row.people} pax`, date].filter(Boolean).join(' · ');
-      const search = normalizeCatalogSearch(`${detail} ${row.name} ${row.excursion} ${passengers.get(row.reservationId) ?? ''}`);
-      return { row, detail, balance: paymentLimit(kind, row), search };
+      const info = byId.get(row.reservationId);
+      const extras = row.services?.map(service => service.label).join(' · ') ?? info?.extraNames?.join(' · ');
+      const search = normalizeCatalogSearch(`${detail} ${row.name} ${row.excursion} ${info?.pax.join(' ') ?? ''} ${extras ?? ''}`);
+      return { row, detail, extras, balance: paymentLimit(kind, row), search };
     });
   }, [rows, kind, reservations]);
   const visible = entries.filter(({ row, search }) => selectedOnly ? selected.has(row.id)
@@ -43,15 +45,12 @@ export default function SettlementReservationList({ rows, kind, excursion, selec
   const hidden = selected.size - marked;
   const allMarked = marked > 0 && marked === visible.length;
   const atLimit = selected.size >= maximum;
-  const used = new Set(rows.filter(row => selected.has(row.id)).map(row => row.reservationId));
 
   function check(items: typeof entries, checked: boolean) {
     const next = new Map(selected);
-    const taken = new Set(used);
     for (const { row, balance } of items) {
       if (!checked) next.delete(row.id);
-      else if (next.size < maximum && !taken.has(row.reservationId)) {
-        taken.add(row.reservationId);
+      else if (next.size < maximum && !next.has(row.id)) {
         next.set(row.id, settlementValue(balance));
       }
     }
@@ -97,17 +96,16 @@ export default function SettlementReservationList({ rows, kind, excursion, selec
         const saved = selected.get(row.id);
         const amount = parseHotelSettlementAmount(saved ?? '');
         const invalid = saved !== undefined && invalidSettlementAmount(amount, balance);
-        const duplicate = saved === undefined && used.has(row.reservationId);
         const hint = `settlement-amount-${row.id}`;
         return <li key={row.id} data-selected={saved !== undefined}>
           <label className="batch-check">
             <input type="checkbox" aria-label={`Seleccionar ${row.reservationCode}`} checked={saved !== undefined}
-              disabled={saved === undefined && (atLimit || duplicate)} onChange={event => check([entry], event.target.checked)} />
+              disabled={saved === undefined && atLimit} onChange={event => check([entry], event.target.checked)} />
             <span>
               <strong>{row.excursion || 'Sin excursión'}</strong>
+              {entry.extras && <span className="batch-detail">{row.services?.length ? 'Servicios' : 'Adicionales'}: {entry.extras}</span>}
               <span className="batch-detail">{detail}</span>
               {multipleProviders && <span className="batch-detail">{row.name}</span>}
-              {duplicate && <span className="admin-balance-review">Ya seleccionada con otro proveedor.</span>}
             </span>
           </label>
           <div className="batch-value">

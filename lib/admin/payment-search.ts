@@ -34,7 +34,7 @@ export function createPaymentSearch(query: string, currency: string, reservation
 
   const reservationFields = (id: string) => {
     const info = reservations?.get(id);
-    return info ? [adminDateLabel(info.created), ...info.pax, `${info.people} ${info.people === 1 ? 'pasajero' : 'pasajeros'}`, salesChannelLabel(info.channel)] : [];
+    return info ? [adminDateLabel(info.created), ...info.pax, ...info.extraNames, `${info.people} ${info.people === 1 ? 'pasajero' : 'pasajeros'}`, salesChannelLabel(info.channel)] : [];
   };
   return {
     provider(row: ProviderPaymentRow) {
@@ -94,7 +94,7 @@ export function createPaymentSearch(query: string, currency: string, reservation
       return matches([
         row.date, adminDateLabel(row.date), adminDateLabel(reservations?.get(row.reservationId)?.created), row.reservationCode, row.customerName,
         ...row.pax, row.pax.length ? null : 'Sin informar', `${row.people} ${row.people === 1 ? 'pasajero' : 'pasajeros'}`,
-        row.excursion, salesChannelLabel(row.channel), row.commissionReviewReason, row.vendor?.bonusPercent ? 'Plus BAFT' : null,
+        row.excursion, ...(row.extraNames ?? []), salesChannelLabel(row.channel), row.commissionReviewReason, row.vendor?.bonusPercent ? 'Plus BAFT' : null,
         !row.providers.length ? 'Sin proveedor' : null, !row.hotel ? 'Sin hotel' : null,
         ...parties.flatMap(({ name, status, paymentDate }) => [name, liquidationPaymentLabels[status], paymentDate && adminDateLabel(paymentDate)]),
       ], [row.total, row.extras || null, row.providerCost, row.commission, row.hotel?.receivable ?? null,

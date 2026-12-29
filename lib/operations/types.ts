@@ -41,6 +41,7 @@ export type PackageOperations = {
   sellerHotelIds?: string[];
   hotels: Array<{ hotelId: string; cash: CommissionRule | null; deposit?: CommissionRule | null; creditCard?: CommissionRule | null; bank?: CommissionRule | null }>;
   providers: PackageOperationsFormValue['providers'];
+  addonProviders?: PackageOperationsFormValue['addonProviders'];
   costsComplete: boolean;
 };
 export type ReservationOperationsInput = {
@@ -65,6 +66,10 @@ export type ReservationOperations = Omit<ReservationOperationsInput, 'providerId
   commissions: HotelCommissions | null;
   hotelCommissionParts?: HotelCommissionPart[];
   hotelCommissionPartsSource?: 'catalog' | 'manual';
+  addonProviders?: Array<{
+    index: number; addonId: string; providerId: string; name: string; percent: number; label: string;
+    unavailable?: boolean;
+  }>;
   providers: Array<{
     providerId: string; name: string; rule: CommissionRule | null; zeroCostConfirmed?: boolean; rateSource?: 'catalog' | 'manual';
     needsReconciliation?: boolean;
@@ -75,7 +80,8 @@ export type ReservationOperations = Omit<ReservationOperationsInput, 'providerId
   version: 1;
 };
 export type ReservationProviderOption = { id: string; name: string; rule?: CommissionRule; zeroCommissionUnconfirmed?: boolean };
-export type ReservationCatalog = { providers: ReservationProviderOption[]; sellerHotelIds: string[] | null };
+export type ReservationCatalog = { providers: ReservationProviderOption[]; sellerHotelIds: string[] | null;
+  addonProviders?: Array<{ addonId: string; name: string; percent: number }> };
 export type PaymentRecord = {
   id: string;
   reservationId: string;

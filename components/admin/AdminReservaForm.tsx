@@ -423,8 +423,14 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
   const amountTotal = useMemo(() => computedPricing?.subtotalAmount ?? 0, [computedPricing]);
   const selectedProvider = providerCatalog.providers.length === 1 ? providerCatalog.providers[0]
     : providerCatalog.providers.find(({ id }) => id === operations.providerId);
-  const providerPreview = selectedProvider && computedPricing && peopleTotal > 0 && initialStatus !== 'cancelled'
-    ? providerSplit(selectedProvider.rule, amountTotal, peopleTotal, currency) : null;
+  const addonCosts = manualExtras.flatMap(item => {
+    const term = providerCatalog.addonProviders?.find(t => item.key === `pkg:${selectedPackageId}:${t.addonId}`);
+    const amount = Math.round(item.price * 100) * (item.scope === 'per_booking' ? 1 : peopleTotal);
+    return term ? [{ ...term, amount, label: item.title, cost: Math.round(amount * term.percent / 100) }] : [];
+  });
+  const imported = manualExtras.some(item => item.key.startsWith('catalog:') || item.key.startsWith('duplicate-extra-'));
+  const providerPreview = !imported && selectedProvider && computedPricing && peopleTotal > 0 && initialStatus !== 'cancelled'
+    ? providerSplit(selectedProvider.rule, amountTotal - addonCosts.reduce((sum, item) => sum + item.amount, 0), peopleTotal, currency) : null;
   const choosingPaidStatus = !hideVendorSelect && (initialStatus === 'reserved' || initialStatus === 'completed');
   const canRegisterCourtesy = choosingPaidStatus && initialStatus === 'completed' && amountTotal === 0 &&
     computedPricing?.pricingMode === 'percent' && computedPricing.baseUnitAmount > 0;
@@ -645,6 +651,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
           ...(manualExtras.length
             ? {
                 manualExtras: manualExtras.map((item) => ({
+                  ...(/^(pkg|catalog):/.test(item.key) && { catalogKey: item.key }),
                   title: item.title,
                   price: Math.max(0, Number(item.price) || 0),
                   scope: item.scope ?? 'per_person',
@@ -1426,7 +1433,11 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                  <div className="px-4 py-2.5"><p className="admin-eyebrow">Retiro</p><p>{selectedPickupHotel?.name || operations.pickupAddress || 'Punto a confirmar'}</p><p className="admin-caption">{operations.pickupTime || 'Horario a confirmar'}</p></div>
                  <div className="px-4 py-2.5">
                    <p className="admin-eyebrow">Proveedor</p>
-                   <p>{selectedProvider?.name || (providerCatalog.providers.length ? 'Por seleccionar' : 'Sin asignar')}</p>
+                    <p>{selectedProvider?.name || (providerCatalog.providers.length ? 'Por seleccionar' : 'Sin asignar')}</p>
+                    {imported && <p className="admin-caption">Los costos de servicios importados se calculan al guardar la reserva.</p>}
+                    {addonCosts.map(item => <p className="admin-caption" key={item.addonId}>
+                      {item.label} · {item.name} ({item.percent}%): {formatAmountCents(item.cost, currency)}
+                    </p>)}
                    {providerPreview && (selectedProvider?.zeroCommissionUnconfirmed || providerPreview.issue
                      ? <p className="admin-caption text-amber-900">{!selectedProvider?.rule ? `Por revisar: falta la tarifa en ${currency}.` : providerCostIssueLabels[providerPreview.issue ?? 'unconfirmed']}</p>
                      : <>

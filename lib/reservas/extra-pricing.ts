@@ -1,4 +1,4 @@
-type ExtraPrice = { amount?: unknown; scope?: unknown; id?: unknown; unitAmount?: unknown };
+type ExtraPrice = { amount?: unknown; scope?: unknown; id?: unknown; unitAmount?: unknown; label?: string; source?: string | null };
 
 export function reservationExtraUnitAmount(extra: ExtraPrice, people: number) {
   if (extra.scope !== 'per_person') return Number(extra.amount);

@@ -30,16 +30,29 @@ function Summary({ detail }: Pick<Props, 'detail'>) {
   const hotelPercent = hotelRule?.type === 'percent' && hotel?.rates.every(({ rule }) =>
     rule?.type === 'percent' && rule.value === hotelRule.value) ? providerRuleLabel(hotelRule) : null;
   const adjusted = !!sale && (sale.adjustments.length > 0 || !!sale.refunded);
-  type Line = { key: string; label: string; value: number | null; note?: string; deduction?: boolean; subtotal?: boolean };
-  const lines: Line[] = [{ key: 'sale', label: 'Total de la venta', value: adjusted ? sale.baseTotal : total, subtotal: true,
-    note: providers.length && settlement.extras > 0 ? `Adicionales incluidos en la venta neta: ${display(settlement.extras)}` : undefined }];
+  type Line = { key: string; label: string; value: number | null; note?: string; deduction?: boolean; subtotal?: boolean; rate?: string };
+  const lines: Line[] = (sale?.components ?? []).map(({ label, amount, net }) => ({
+    key: 'component', label, value: amount,
+    note: net != null && net !== amount ? `Neto proporcional: ${display(net)}` : undefined,
+  }));
+  lines.push({ key: adjusted ? 'original' : 'sale', label: 'Total de la venta', value: adjusted ? sale.baseTotal : total, subtotal: true,
+    note: providers.length && settlement.extras > 0 && !lines.length ? `Adicionales incluidos en la venta neta: ${display(settlement.extras)}` : undefined });
   if (adjusted) {
     sale.adjustments.forEach(({ label, amount }) => lines.push({ key: 'adjustment', label, value: amount }));
     if (sale.refunded) lines.push({ key: 'refund', label: 'Reintegros', value: -sale.refunded });
     lines.push({ key: 'sale', label: 'Venta neta', value: total, subtotal: true });
   }
-  if (providers.length) lines.push({ key: 'provider', label: 'Costo del proveedor', note: providers.map(p => p.name).join(' · '), value: providerCost, deduction: true });
-  else if (settlement.extras > 0) lines.push({ key: 'extras', label: 'Adicionales', value: settlement.extras, deduction: true });
+  const split = providers.some(p => p.services?.length);
+  if (split) {
+    for (const provider of providers) for (const service of provider.services ?? []) {
+      const included = service.includedExtras?.length ? ` · Incluye ${service.includedExtras.join(', ')}` : '';
+      lines.push({ key: 'provider', label: service.label, note: `${provider.name} · sobre ${display(service.net)}${included}`,
+        rate: service.percent === null ? 'Fijo' : `${service.percent.toLocaleString('es-AR', { maximumFractionDigits: 4 })}%`,
+        value: service.cost, deduction: true });
+    }
+    lines.push({ key: 'costs', label: 'Total costos de proveedores', value: providerCost, subtotal: true });
+  } else if (providers.length) lines.push({ key: 'provider', label: 'Costo del proveedor', note: providers.map(p => p.name).join(' · '), value: providerCost, deduction: true });
+  if (settlement.passThrough > 0) lines.push({ key: 'extras', label: 'Adicionales sin proveedor', value: settlement.passThrough, deduction: true });
   lines.push({ key: 'gross', label: 'Ganancia bruta BAFT', value: settlement.grossProfit, subtotal: true });
   if (hotel) lines.push({ key: 'hotel', label: 'Comisión del hotel', note: hotel.name, value: hotel.commission, deduction: true });
   if (referral) {
@@ -77,12 +90,12 @@ function Summary({ detail }: Pick<Props, 'detail'>) {
             <span key={key} data-part={key} style={{ width: `${100 * value / total}%` }} />)}
         </div>}
       <dl className="settlement-shares">
-        {lines.map(({ key, label, value, note, deduction, subtotal }, index) => <div key={index} data-part={key} data-subtotal={subtotal}
+        {lines.map(({ key, label, value, note, deduction, subtotal, rate }, index) => <div key={index} data-part={key} data-subtotal={subtotal}
           data-negative={value !== null && (deduction ? value > 0 : value < 0)}>
           <dt><span>{label}{note && <small>{note}</small>}</span></dt>
-          <dd>{(key === 'adjustment' || key === 'refund' || key === 'result' || key === 'loss' || (adjusted && !index)) ? ''
-            : key === 'hotel' && hotelPercent ? hotelPercent : percent(value, total) ?? '—'}</dd>
-          <dd>{display(deduction && value ? -value : value)}</dd>
+          <dd>{['component', 'original', 'adjustment', 'refund', 'result', 'loss'].includes(key) ? ''
+            : key === 'hotel' && hotelPercent ? hotelPercent : rate ?? percent(value, total) ?? '—'}</dd>
+          <dd>{display((deduction || key === 'costs') && value ? -value : value)}</dd>
         </div>)}
       </dl>
       {loss && total !== null && <p className="settlement-loss">Los costos{!providers.length && settlement.extras > 0 ? ', los adicionales' : ''} y las comisiones superan la venta neta en {display(-result)}.</p>}
@@ -125,7 +138,10 @@ export default function ReservationSettlement({ detail, amount, editHotel, start
     {providers.length > 0 && <section aria-label="Proveedores" className="settlement-providers">
       {providers.map(provider => <article key={provider.id} className="settlement-party" data-part="provider">
         <header><h4><Handshake size={18} aria-hidden="true" />Proveedor · {provider.name}</h4></header>
-        <p>Comisión acordada para BAFT: {providerRuleLabel(provider.rule)}{provider.rateOrigin && ` · ${provider.rateOrigin}`}</p>
+        {provider.services?.length ? provider.services.map((service, i) => <p key={i}>
+          {service.label} · {service.percent === null ? `Comisión BAFT: ${providerRuleLabel(provider.rule)}` :
+            `${service.percent.toLocaleString('es-AR')}% de ${amount(service.net)}`} · Costo: {amount(service.cost)}
+        </p>) : <p>Comisión acordada para BAFT: {providerRuleLabel(provider.rule)}{provider.rateOrigin && ` · ${provider.rateOrigin}`}</p>}
         <Fields rows={[
           ['Comisión de BAFT', amount(provider.commission)], ['Costo del proveedor', amount(provider.cost)], ['Pagado', amount(provider.paid)],
         ]} />
