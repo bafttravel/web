@@ -127,8 +127,8 @@ export async function loadReservationCatalog(db: Firestore, packageId: string, c
   })
     .sort((a, b) => a.name.localeCompare(b.name, 'es'));
   return { providers, sellerHotelIds: operations?.sellerHotelIds ?? null,
-    ...(addonTerms.length > 0 && { addonProviders: addonTerms.map(({ addonId, providerId, percent }) =>
-      ({ addonId, percent, name: parties.get(providerId)?.name ?? 'Proveedor por revisar' })) }) };
+    ...(addonTerms.length > 0 && { addonProviders: addonTerms.map(term =>
+      ({ ...term, name: parties.get(term.providerId)?.name ?? 'Proveedor por revisar' })) }) };
 }
 
 export async function snapshotOperations(

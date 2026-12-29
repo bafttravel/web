@@ -71,7 +71,7 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
         <span className="admin-operation-icon"><Truck aria-hidden="true" size={20} /></span>
         <div>
           <h3 className="admin-section-title">Proveedores y comisión de BAFT</h3>
-          <p className="admin-operation-description">Elegí un proveedor principal por reserva. La comisión de BAFT se calcula sobre la venta neta de sus servicios. Los adicionales con proveedor propio se liquidan por separado.</p>
+          <p className="admin-operation-description">Elegí un proveedor por reserva. Su tarifa habitual incluye los adicionales, salvo los que tengan un porcentaje personalizado para ese proveedor.</p>
         </div>
       </header>
       {!value.providers.length && <p className="admin-operation-module-empty">Todavía no hay proveedores configurados.</p>}
@@ -87,7 +87,7 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
           <Button type="button" variant="outline" disabled={linked.has(row.providerId)} onClick={() => updateProviders(value.providers.filter((_, i) => i !== index))}>Quitar</Button>
         </div>
         {linked.has(row.providerId) && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-950">
-          <strong>En uso: {linked.get(row.providerId)?.join(', ')}.</strong> Para cambiar o quitar este proveedor, reasigná esos servicios en{' '}
+          <strong>En uso: {linked.get(row.providerId)?.join(', ')}.</strong> Para cambiar o quitar este proveedor, elegí «Tarifa habitual» para esos servicios en{' '}
           <a className="font-medium underline" href="#adicionales-section">Adicionales</a>.
         </p>}
         <ProviderTermsEditor terms={row} confirmed={value.costsComplete}

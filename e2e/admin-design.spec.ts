@@ -604,6 +604,28 @@ test('manual creation opens and closes its single addon catalog with the right i
   await expect(open).toHaveAttribute('aria-expanded', 'false');
 });
 
+test('Adicionales: cambiar proveedor en la reserva recalcula el mismo traslado y permite tarifa habitual', async ({ page }) => {
+  await page.route('**/api/admin/**', route => route.fulfill({ json: { vendors: [], counterparties: [] } }));
+  const providers = ['Guías', 'Navegaciones', 'Patagonia'].map(name => ({
+    id: name, name, rule: { type: 'percent', value: 20, currency: 'ARS' },
+  }));
+  await page.route('**/api/admin/reservation-operations?*', route => route.fulfill({ json: {
+    sellerHotelIds: null, providers, addonProviders: providers.slice(0, 2).map(({ id, name }, index) =>
+      ({ addonId: 'transfer', providerId: id, name, percent: index ? 70 : 90 })),
+  } }));
+  await page.goto('/e2e/admin-design?screen=reservation-form');
+  await page.getByRole('checkbox', { name: /Traslado a la excursión/ }).check();
+  const provider = page.getByRole('combobox', { name: 'Proveedor de la excursión', exact: true });
+  const summary = page.getByRole('complementary', { name: 'Resumen de la reserva' });
+  await chooseCatalog(provider, 'Guías');
+  await expect(summary).toContainText('Costo del proveedor: $388.000');
+  await chooseCatalog(provider, 'Navegaciones');
+  await expect(summary).toContainText('Costo del proveedor: $372.000');
+  await chooseCatalog(provider, 'Patagonia');
+  await expect(summary).toContainText('Costo del proveedor: $380.000');
+  await expect(summary).toContainText('BAFT retiene: $95.000');
+});
+
 test('manual reservation only offers hotels and providers of the selected excursion', async ({ page }) => {
   await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [] } }));
   await page.route('**/api/admin/reservation-operations?*', (route) => {
@@ -1384,19 +1406,17 @@ test('Adicionales: configura proveedor al crear y valida el porcentaje', async (
   await page.getByRole('link', { name: 'Ir a Operación y costos' }).click();
   await page.getByRole('button', { name: 'Agregar proveedor', exact: true }).click();
   await chooseCatalog(page.getByRole('combobox', { name: 'Proveedor', exact: true }), 'Guías de la Patagonia');
-  const provider = page.getByRole('combobox', { name: 'Proveedor del adicional' });
-  await provider.click();
-  const list = page.getByRole('listbox');
-  await expect(list.getByRole('option')).toHaveCount(2);
-  await expect(list.getByRole('option', { name: /Navegaciones/ })).toHaveCount(0);
-  await chooseCatalog(provider, 'Guías de la Patagonia');
+  const provider = page.getByLabel('Tarifa de Guías de la Patagonia');
+  await expect(provider).toHaveValue('usual');
+  await expect(page.getByLabel('Tarifa de Navegaciones del Sur')).toHaveCount(0);
+  await provider.selectOption('custom');
   const percent = page.getByLabel('Porcentaje a pagar al proveedor (%)');
   await percent.fill('101');
   await expect(page.getByText(/Ingresá un porcentaje de 0 a 100/)).toBeVisible();
   await percent.fill('0');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await expect(page.getByText(/Ingresá un porcentaje de 0 a 100/)).toHaveCount(0);
-  await chooseCatalog(page.getByRole('combobox', { name: 'Proveedor del adicional' }), 'Sin proveedor propio');
+  await provider.selectOption('usual');
   await expect(percent).toHaveCount(0);
   await expect(page.locator('.admin-operation-provider').getByRole('button', { name: 'Quitar', exact: true })).toBeEnabled();
 });
@@ -1420,21 +1440,27 @@ test('Adicionales: asigna distintos proveedores y porcentajes en una misma excur
   await toggle.click();
   const transfer = page.getByRole('region', { name: /1\. Traslado/ });
   const entry = page.getByRole('region', { name: /2\. Entrada/ });
-  await chooseCatalog(transfer.getByRole('combobox'), 'Guías de la Patagonia');
-  await transfer.getByRole('spinbutton').fill('80');
-  await chooseCatalog(entry.getByRole('combobox'), 'Navegaciones del Sur');
+  const guides = transfer.getByRole('group', { name: 'Guías de la Patagonia' });
+  const boats = transfer.getByRole('group', { name: 'Navegaciones del Sur' });
+  await guides.getByRole('combobox').selectOption('custom');
+  await guides.getByRole('spinbutton').fill('80');
+  await boats.getByRole('combobox').selectOption('custom');
+  await boats.getByRole('spinbutton').fill('70');
+  await entry.getByLabel('Tarifa de Navegaciones del Sur').selectOption('custom');
   await expect(toggle).toContainText('2 de 2');
   await tabs.getByRole('link', { name: 'Operación y costos' }).click();
   await expect(page.locator('.admin-operation-provider')).toHaveCount(2);
   await expect(page.locator('.admin-operation-provider').first()).toContainText('En uso: Traslado');
-  await expect(page.locator('.admin-operation-provider').last()).toContainText('En uso: Entrada');
+  await expect(page.locator('.admin-operation-provider').last()).toContainText('En uso: Traslado, Entrada');
   await page.setViewportSize({ width: 390, height: 844 });
   await tabs.getByRole('link', { name: 'Adicionales' }).click();
   await toggle.click();
-  await expect(transfer.getByRole('spinbutton')).toHaveValue('80');
+  await expect(guides.getByRole('spinbutton')).toHaveValue('80');
+  await expect(boats.getByRole('spinbutton')).toHaveValue('70');
   await expect(entry.getByRole('spinbutton')).toHaveValue('100');
-  await chooseCatalog(entry.getByRole('combobox'), 'Sin proveedor propio');
-  await expect(transfer.getByRole('spinbutton')).toHaveValue('80');
+  await entry.getByLabel('Tarifa de Navegaciones del Sur').selectOption('usual');
+  await boats.getByRole('combobox').selectOption('usual');
+  await expect(guides.getByRole('spinbutton')).toHaveValue('80');
   await expect(toggle).toContainText('1 de 2');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
@@ -1463,7 +1489,7 @@ test('Adicionales: configura el porcentaje del proveedor en la excursión', asyn
   await page.getByRole('button', { name: 'Agregar adicional', exact: true }).click();
   await page.locator('#addon-title').fill('Traslado');
   await page.getByLabel('Precio por reserva', { exact: false }).fill('1000');
-  await chooseCatalog(page.getByRole('combobox', { name: 'Proveedor del adicional' }), 'Guías de la Patagonia');
+  await page.getByLabel('Tarifa de Guías de la Patagonia').selectOption('custom');
   await page.getByLabel('Porcentaje a pagar al proveedor (%)').fill('80');
   const panel = page.getByRole('region', { name: 'Configuración del proveedor' });
   await expect(panel).toContainText(/Proveedor · 80%.*800.*Ganancia BAFT · 20%.*200/);

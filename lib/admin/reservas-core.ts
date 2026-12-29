@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { reservationOperationsSchema } from '@/lib/operations/schemas';
 import { snapshotOperations } from '@/lib/operations/server';
+import { addonOrigin, selectedAddonRates } from '@/lib/operations/addon-rates';
 import { EMPTY_RESERVATION_OPERATIONS, type PackageOperations } from '@/lib/operations/types';
 import { adminDb } from '@/lib/firebaseAdmin';
 import { FieldValue as AdminFieldValue, Timestamp as AdminTimestamp } from 'firebase-admin/firestore';
@@ -691,9 +692,23 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
           throw new Error('La solicitud corresponde a una reserva archivada.');
         }
         const packageOperationsDoc = await tx.get(firestore.collection('packageOperations').doc(paquete.id));
-        const operations = await snapshotOperations(operationInput, packageOperationsDoc.data() as PackageOperations | undefined, {
+        const config = packageOperationsDoc.data() as PackageOperations | undefined;
+        const operations = await snapshotOperations(operationInput, config, {
           db: firestore, tx, selectProvider: !isVendor, currency,
         });
+        if (operations.providers.length === 1 && selectedExtras.length) {
+          const sources = new Set(selectedExtras.flatMap(extra => {
+            const id = addonOrigin(extra.source)?.packageId;
+            return id && id !== paquete.id ? [id] : [];
+          }));
+          const imported = new Map<string, PackageOperations>();
+          if (sources.size) {
+            const docs = await tx.getAll(...Array.from(sources, id => firestore.collection('packageOperations').doc(id)));
+            for (const doc of docs) if (doc.exists) imported.set(doc.id, doc.data() as PackageOperations);
+          }
+          const rates = selectedAddonRates(selectedExtras, paquete.id, operations.providers[0], config?.addonProviders, imported);
+          if (rates.length) operations.addonProviders = rates;
+        }
         const templateSnap = seatsNeeded ? await tx.get(firestore.collection('seatLayouts').doc(seatLayoutId)) : null;
         const seatResSnap = seatsNeeded ? await tx.get(seatResRef) : null;
 

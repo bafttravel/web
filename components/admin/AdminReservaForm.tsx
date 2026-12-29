@@ -424,7 +424,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
   const selectedProvider = providerCatalog.providers.length === 1 ? providerCatalog.providers[0]
     : providerCatalog.providers.find(({ id }) => id === operations.providerId);
   const addonCosts = manualExtras.flatMap(item => {
-    const term = providerCatalog.addonProviders?.find(t => item.key === `pkg:${selectedPackageId}:${t.addonId}`);
+    const term = providerCatalog.addonProviders?.find(t => t.providerId === selectedProvider?.id && item.key === `pkg:${selectedPackageId}:${t.addonId}`);
     const amount = Math.round(item.price * 100) * (item.scope === 'per_booking' ? 1 : peopleTotal);
     return term ? [{ ...term, amount, label: item.title, cost: Math.round(amount * term.percent / 100) }] : [];
   });
@@ -1441,8 +1441,8 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                    {providerPreview && (selectedProvider?.zeroCommissionUnconfirmed || providerPreview.issue
                      ? <p className="admin-caption text-amber-900">{!selectedProvider?.rule ? `Por revisar: falta la tarifa en ${currency}.` : providerCostIssueLabels[providerPreview.issue ?? 'unconfirmed']}</p>
                      : <>
-                       <p className="admin-caption">BAFT retiene: {formatAmountCents(providerPreview.commission, currency)}</p>
-                       <p className="admin-caption">Costo del proveedor: {formatAmountCents(providerPreview.amount, currency)}</p>
+                       <p className="admin-caption">BAFT retiene: {formatAmountCents(providerPreview.commission + addonCosts.reduce((s, a) => s + a.amount - a.cost, 0), currency)}</p>
+                       <p className="admin-caption">Costo del proveedor: {formatAmountCents(providerPreview.amount + addonCosts.reduce((s, a) => s + a.cost, 0), currency)}</p>
                      </>)}
                  </div>
               </>}

@@ -9,32 +9,8 @@ import { EMPTY_RESERVATION_OPERATIONS, PROVIDER_RATE_BASIS, type Counterparty, t
 export type CommercialCatalog = { excursion?: PackageOperations; parties: ReadonlyMap<string, Counterparty>; vendorBonuses?: ReadonlyMap<string, number>;
   excursions?: ReadonlyMap<string, PackageOperations> };
 
-export function addonOrigin(source?: string | null) {
-  const match = /^(?:pkg|catalog):([\w-]{1,128}):(.+)$/.exec(source ?? '');
-  return match ? { packageId: match[1], addonId: match[2] } : null;
-}
-
-const normalizeTitle = (title?: string) => title?.trim().replace(/\s+/g, ' ').toLocaleLowerCase('es');
-
-function currentAddons(row: BusinessReservation, catalog: CommercialCatalog): NonNullable<ReservationOperations['addonProviders']> {
-  return (row.selectedExtras ?? []).flatMap((extra, index) => {
-    const origin = addonOrigin(extra.source);
-    const config = origin && origin.packageId !== commercialPackageId(row) ? catalog.excursions?.get(origin.packageId) : catalog.excursion;
-    const terms = config?.addonProviders ?? [];
-    const id = origin?.addonId ?? (extra.source?.startsWith('packageAddon:') ? extra.source.slice(13) : undefined);
-    // Older manual reservations stored only the title. Never match a different explicit ID by title.
-    const title = normalizeTitle(extra.label);
-    const matches = terms.filter(term => id ? term.addonId === id :
-      (!extra.source || extra.source === 'manualExtra') && title &&
-        [term.title, ...term.aliases ?? []].some(label => normalizeTitle(label) === title));
-    if (matches.length !== 1) return [];
-    const { providerId, addonId, percent } = matches[0];
-    const party = catalog.parties.get(providerId);
-    return [{ index, addonId, providerId, percent, name: party?.name || 'Proveedor sin nombre',
-      label: extra.label || matches[0].title || 'Adicional',
-      ...(party?.kind !== 'provider' || !party.active ? { unavailable: true } : {}) }];
-  });
-}
+import { selectedAddonRates } from './addon-rates.ts';
+export { addonOrigin } from './addon-rates.ts';
 
 export function commercialPackageId(reservation: BusinessReservation) {
   return reservation.packageId || reservation.experienceId;
@@ -59,11 +35,10 @@ function currentHotelRates(hotelId: string, catalog: CommercialCatalog) {
   return Object.keys(rates).length ? rates : null;
 }
 
-function currentProviders(reservation: BusinessReservation, ledger: LedgerEntry[], { excursion, parties }: CommercialCatalog, addonIds: Set<string>): ReservationOperations['providers'] {
+function currentProviders(reservation: BusinessReservation, ledger: LedgerEntry[], { excursion, parties }: CommercialCatalog): ReservationOperations['providers'] {
   const previous = reservation.operations?.providers ?? [];
   const configured = new Map(excursion?.providers?.map(terms => [terms.providerId, terms]));
-  const payments = effectiveLedger(ledger).filter((entry) => entry.reservationId === reservation.id && entry.kind === 'provider_payment' &&
-    (!addonIds.has(entry.counterpartyId) || currencyCode(entry.currency) !== currencyCode(reservation.currency)));
+  const payments = effectiveLedger(ledger).filter((entry) => entry.reservationId === reservation.id && entry.kind === 'provider_payment');
   const paidIds = new Set(payments.map((entry) => entry.counterpartyId));
   const selected = previous.length === 1 && configured.has(previous[0].providerId) ? previous[0].providerId : null;
   // Alternatives are not cumulative costs. Keep an explicit selection while it is available.
@@ -89,8 +64,11 @@ export function liveCommercialRates<T extends BusinessReservation>(reservation: 
     const bonus = catalog.vendorBonuses.get(reservation.referredBy.vendorId);
     reservation = { ...reservation, vendorBonusPercent: bonus ?? 0, vendorUnavailable: bonus === undefined };
   }
-  const addonProviders = currentAddons(reservation, catalog);
-  const providers = currentProviders(reservation, ledger, catalog, new Set(addonProviders.map(item => item.providerId)));
+  const providers = currentProviders(reservation, ledger, catalog);
+  const selected = providers.length === 1 && !providers[0].needsReconciliation ? providers[0] : undefined;
+  const party = selected && catalog.parties.get(selected.providerId);
+  const addonProviders = selected ? selectedAddonRates(reservation.selectedExtras, commercialPackageId(reservation),
+    { ...selected, unavailable: party?.kind !== 'provider' || !party.active }, catalog.excursion?.addonProviders, catalog.excursions) : [];
   if (!reservation.operations && !providers.length && !addonProviders.length) return reservation;
   const previous: ReservationOperations = reservation.operations ?? {
     ...EMPTY_RESERVATION_OPERATIONS, channel: reservation.createdByAdmin ? 'front' : 'web',

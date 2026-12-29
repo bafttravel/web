@@ -81,7 +81,7 @@ export type ReservationOperations = Omit<ReservationOperationsInput, 'providerId
 };
 export type ReservationProviderOption = { id: string; name: string; rule?: CommissionRule; zeroCommissionUnconfirmed?: boolean };
 export type ReservationCatalog = { providers: ReservationProviderOption[]; sellerHotelIds: string[] | null;
-  addonProviders?: Array<{ addonId: string; name: string; percent: number }> };
+  addonProviders?: Array<{ addonId: string; providerId: string; name: string; percent: number; title?: string; aliases?: string[] }> };
 export type PaymentRecord = {
   id: string;
   reservationId: string;

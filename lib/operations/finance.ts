@@ -47,7 +47,7 @@ export function validateReservationProviderRate(
   if (!resolvingAlternatives && cost + additional < providerPaymentsTotal(active, reservation.id, providerId, currency)) {
     throw new Error('El nuevo costo del proveedor no puede ser menor a lo ya pagado.');
   }
-  return { netSale, cost, currency };
+  return { netSale, cost: cost + additional, currency };
 }
 
 export function providerPaymentLimit(

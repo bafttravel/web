@@ -568,15 +568,56 @@ function addonSale() {
   return { row, catalog };
 }
 
-test('adicionales: descuento proporcional, costos independientes, hotel sobre la venta completa y excedentes históricos', async () => {
+// Historical snapshots can contain independent balances from before provider-specific pricing.
+function historicalAddonSale({ row, catalog }: ReturnType<typeof addonSale>) {
+  const priced = liveCommercialRates(row, [], catalog);
+  priced.operations!.addonProviders = catalog.excursion!.addonProviders!.map(term => {
+    const index = term.addonId === 'ticket' ? 0 : 1;
+    return { ...term, index, name: term.providerId, label: row.selectedExtras![index].label! };
+  });
+  return priced;
+}
+
+test('adicionales: solo se aplica la tarifa del proveedor seleccionado y se hereda la habitual por defecto', () => {
   const { row, catalog } = addonSale();
-  const initial = liveCommercialRates(row, [], catalog);
+  const config = catalog.excursion!;
+  config.providers.push({ providerId: 'bus', rule: { type: 'percent', value: 30, currency: 'ARS' } },
+    { providerId: 'park', rule: { type: 'per_booking', value: 10000, currency: 'ARS' } });
+  const [ticket, transfer] = config.addonProviders!;
+  config.addonProviders = [{ ...ticket, providerId: 's1' }, { ...transfer, providerId: 's1' },
+    { ...transfer, percent: 70 }, { ...ticket, providerId: 'bus', percent: 0 }];
+  assert.equal(packageOperationsSchema.safeParse(config).success, true);
+  assert.equal(packageOperationsSchema.safeParse({ ...config, addonProviders: [...config.addonProviders, transfer] }).success, false);
+  const select = (providerId: string) => liveCommercialRates({ ...row, operations: { ...row.operations!,
+    providers: [{ ...row.operations!.providers[0], providerId }] } }, [], catalog);
+  const first = select('s1');
+  const payments = [p(2300000, 'cash', { movementType: 'discount' })];
+  assert.deepEqual(reservationFinancials(first, payments).providers.map(p => p.amount), [16987500]);
+  const second = select('bus');
+  assert.deepEqual(second.operations.addonProviders?.map(t => t.percent), [0, 70]);
+  assert.equal(reservationFinancials(second, []).providerCost, 12950000);
+  const fixed = select('park');
+  assert.equal(fixed.operations.addonProviders, undefined);
+  assert.equal(reservationFinancials(fixed, []).providerCost, 22000000);
+  const ledger = [e('provider_payment', 6000000)];
+  config.addonProviders[1].percent = 60;
+  const changed = liveCommercialRates(first, ledger, catalog);
+  const finance = reservationFinancials(changed, [], ledger);
+  assert.equal(providerPaymentLimit(changed, finance, ledger, 's1', 'ARS'), 10875000);
+  const conflict = liveCommercialRates(first, [e('provider_payment', 1000, { counterpartyId: 'bus' })], catalog);
+  assert.equal(reservationFinancials(conflict, []).providerCostIssue, 'reconciliation');
+  assert.equal(conflict.operations.addonProviders, undefined);
+});
+
+test('adicionales históricos: descuento proporcional, costos independientes, hotel sobre la venta completa y excedentes', async () => {
+  const { row, catalog } = addonSale();
+  const initial = historicalAddonSale({ row, catalog });
   const full = reservationFinancials(initial, []);
   assert.deepEqual(full.providers.map(p => p.amount), [6375000, 4500000, 8000000]);
   assert.equal(full.result, 4125000);
   const payments = [p(2300000, 'cash', { movementType: 'discount' })];
   const ledger = [e('provider_payment', 7000000), e('provider_payment', 1000000, { counterpartyId: 'bus' })];
-  const priced = liveCommercialRates(initial, ledger, catalog);
+  const priced = initial;
   const finance = reservationFinancials(priced, payments, ledger);
   assert.equal(finance.result, 3712500);
   assert.deepEqual(finance.providers.map(p => p.amount), [5737500, 4050000, 7200000]);
@@ -594,10 +635,10 @@ test('adicionales: descuento proporcional, costos independientes, hotel sobre la
   await book.xlsx.load(await paymentWorkbook([bucket], filter, 'all', 'Todas', false));
   assert.match(JSON.stringify(book.worksheets.map(sheet => sheet.getSheetValues())), /Traslado · 80% al proveedor/);
   row.operations!.sellerHotelId = 'h1';
-  const withHotel = liveCommercialRates(row, ledger, catalog);
+  const withHotel = historicalAddonSale({ row, catalog });
   assert.equal(reservationFinancials(withHotel, payments, ledger).hotelPayable, 2484000);
   catalog.excursion!.addonProviders![1].percent = 0;
-  const changed = liveCommercialRates(priced, ledger, catalog);
+  const changed = historicalAddonSale({ row, catalog });
   assert.equal(reservationFinancials(changed, payments, ledger).providers[2].amount, 0);
   assert.equal(buildFinanceReservationDetail({ reservation: changed, payments, ledger }).providers[2].paymentExcess, 1000000);
 });
@@ -606,7 +647,7 @@ test('adicionales: un mismo proveedor conserva sus tarifas y descuenta el pago u
   const { row, catalog } = addonSale();
   catalog.excursion!.addonProviders![1].providerId = 's1';
   const ledger = [e('provider_payment', 6000000)];
-  const priced = liveCommercialRates(row, ledger, catalog);
+  const priced = historicalAddonSale({ row, catalog });
   const detail = buildFinanceReservationDetail({ reservation: priced, payments: [], ledger });
   assert.equal(detail.providers.length, 2);
   assert.equal(detail.providers[0].cost, 14375000);
@@ -614,8 +655,8 @@ test('adicionales: un mismo proveedor conserva sus tarifas y descuenta el pago u
   assert.equal(detail.providers[0].services?.length, 2);
   assert.equal(detail.settlement?.result, 4125000);
   row.selectedExtras![1].source = 'catalog:other:bus';
-  catalog.excursions = new Map([['other', { ...catalog.excursion!, addonProviders: [{ addonId: 'bus', providerId: 'bus', percent: 40 }] }]]);
-  assert.equal(reservationFinancials(liveCommercialRates(row, [], catalog), []).providers[2].amount, 4000000);
+  catalog.excursions = new Map([['other', { ...catalog.excursion!, addonProviders: [{ addonId: 'bus', providerId: 's1', percent: 40 }] }]]);
+  assert.equal(reservationFinancials(liveCommercialRates(row, [], catalog), []).providers[0].amount, 13750000);
 });
 
 test('adicionales: valida porcentajes, redondea centavos y conserva el cálculo sin proveedor propio', () => {
@@ -637,7 +678,7 @@ test('adicionales: valida porcentajes, redondea centavos y conserva el cálculo 
 test('adicionales mixtos: cada filtro muestra el proveedor correspondiente y el reintegro se reparte una vez', () => {
   const { row, catalog } = addonSale();
   catalog.excursion!.addonProviders = catalog.excursion!.addonProviders!.slice(1);
-  const priced = liveCommercialRates(row, [], catalog);
+  const priced = historicalAddonSale({ row, catalog });
   const payments = [p(2300000, 'cash', { movementType: 'refund', status: 'refunded' })];
   const bucket = paymentCurrencyData({ ...data(), reservations: [priced], payments, counterparties: [...catalog.parties.values()] }, 'ARS');
   const byName = (name: string) => paymentScope(bucket, {

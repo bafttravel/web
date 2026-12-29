@@ -54,7 +54,8 @@ export const packageOperationsSchema = z.object({
     percent: z.number().min(0).max(100).refine(n => Math.round(n * 100) / 100 === n, 'Usá hasta dos decimales'),
     title: z.string().max(120).optional(),
     aliases: z.array(z.string().max(120)).optional(),
-  })).max(20).refine(rows => new Set(rows.map(row => row.addonId)).size === rows.length, 'Adicional duplicado').optional(),
+  })).max(20 * 30).refine(rows => new Set(rows.map(row => JSON.stringify([row.addonId, row.providerId]))).size === rows.length,
+    'Cada proveedor admite una sola tarifa por adicional').optional(),
   // Keep the stored field name for compatibility. Zero commission pays the provider the entire base.
   costsComplete: z.boolean().default(false),
 }).superRefine((v, ctx) => {

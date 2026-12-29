@@ -2,7 +2,9 @@
 
 import type { Reservation } from '@/components/landing-reserva/types';
 import type { ReservaPaymentEvent } from '@/lib/reservas';
-import { assignedProviderSplit, providerCostIssueLabels, providerSplit, reservationFinancials } from '@/lib/operations/calculations';
+import { providerCostIssueLabels, reservationFinancials } from '@/lib/operations/calculations';
+import { addonOrigin, selectedAddonRates } from '@/lib/operations/addon-rates';
+import { EMPTY_RESERVATION_OPERATIONS } from '@/lib/operations/types';
 import { currencyCode } from '@/lib/operations/currency';
 import { paymentMoneyFormatter } from '@/lib/admin/payments';
 import { providerRatesRevision, providerRuleLabel, type ReservationOperationDraft } from '@/lib/operations/reservation-provider';
@@ -26,19 +28,33 @@ export default function ReservationProviderEditor({ reservation, payments, value
   const supportedCurrency = currencySchema.safeParse(currency);
   const money = supportedCurrency.success ? paymentMoneyFormatter(currency) : null;
   const costLabel = (amount: number | null) => money && amount !== null && Number.isSafeInteger(amount) ? money(amount) : 'Por completar';
-  const { mainNet: netSale, allocation } = reservationFinancials({
+  const sale = {
     id: reservation.id, date: reservation.date, people: reservation.people, status: reservation.status, currency,
     amountTotal: reservation.amountTotal, baseSubtotalAmount: reservation.baseSubtotalAmount, extrasTotalAmount: reservation.extrasTotalAmount,
     selectedExtras: reservation.selectedExtras, operations: reservation.operations,
-  }, payments.map(({ id, method, status, currency, amount, movementType, includedInTotal, correctedBy }) => ({
+  };
+  const records = payments.map(({ id, method, status, currency, amount, movementType, includedInTotal, correctedBy }) => ({
     id, method, status, currency, amount, movementType, includedInTotal, correctedBy: correctedBy ?? undefined, reservationId: reservation.id,
-  })));
+  }));
+  const current = reservationFinancials(sale, records);
 
   const choices = multiple ? { ...catalog, providers: catalog.providers.filter(({ id }) => assigned.some((p) => p.providerId === id)) } : catalog;
   const replacement = choices.providers.find((provider) => provider.id === value.providerId);
   const list = replacement ? [{ providerId: replacement.id, name: replacement.name, rule: replacement.rule }] : multiple ? [] : assigned;
   const edit = value.providerRate;
-  const previous = assignedProviderSplit(reservation.operations, netSale, reservation.people, currency);
+  const packageId = reservation.packageId || reservation.experienceId;
+  const imported = replacement && sale.selectedExtras?.some(extra => {
+    const origin = addonOrigin(extra.source);
+    return origin && origin.packageId !== packageId;
+  });
+  const proposed = replacement ? reservationFinancials({ ...sale, operations: {
+    ...EMPTY_RESERVATION_OPERATIONS, version: 1, sellerHotelName: '', pickupHotelName: '', commissions: null,
+    ...reservation.operations, costsComplete: !replacement.zeroCommissionUnconfirmed,
+    providers: [{ providerId: replacement.id, name: replacement.name, rule: replacement.rule ?? null }],
+    addonProviders: selectedAddonRates(sale.selectedExtras, packageId, { providerId: replacement.id, name: replacement.name }, catalog.addonProviders),
+  } }, records) : current;
+  const { mainNet: netSale, allocation } = proposed;
+  const previous = current.providers[0];
 
   return <div className="space-y-3">
     <ReservationProviderField catalog={choices} value={value.providerId} existing={assigned} disabled={selectionLocked || !supportedCurrency.success}
@@ -61,18 +77,18 @@ export default function ReservationProviderEditor({ reservation, payments, value
     {!cancelled && !supportedCurrency.success && <p className="text-sm text-slate-600">La reserva necesita una moneda válida para actualizar la tarifa.</p>}
     {list.map((provider) => {
       const pending = edit?.providerId === provider.providerId ? edit : undefined;
-      const proposed = providerSplit(pending?.rule, netSale, reservation.people, currency);
       return <fieldset key={provider.providerId} className="space-y-3 rounded-xl border border-slate-200 p-4">
         <legend className="px-1 text-sm font-semibold">Tarifa · {provider.name || 'Proveedor sin nombre'}</legend>
-        <p className="text-sm">{allocation ? 'Base del proveedor principal' : 'Venta neta'}: <strong>{costLabel(netSale)}</strong></p>
+        {imported ? <p className="text-sm">Los costos con adicionales importados se recalculan al guardar.</p> : <>
+        <p className="text-sm">{allocation ? 'Base con tarifa habitual' : 'Venta neta'}: <strong>{costLabel(netSale)}</strong></p>
         {allocation?.lines.map(({ term, service }) => <p key={term.index} className="text-sm">
           {service.label} · {term.name} ({term.percent}%): {costLabel(service.cost)}
         </p>)}
-        {!multiple && assigned.length > 0 && <p className="text-sm">Comisión de BAFT: <strong>{costLabel(previous.commission)}</strong> · Costo del proveedor: <strong>{costLabel(previous.amount)}</strong></p>}
-        {!pending && previous.issue && <p className="text-sm text-amber-900">{providerCostIssueLabels[previous.issue]}</p>}
+        {!multiple && previous && <p className="text-sm">Comisión de BAFT: <strong>{costLabel(previous.commission)}</strong> · Costo del proveedor: <strong>{costLabel(previous.amount)}</strong></p>}
+        {pending && <p className="text-sm">BAFT retiene: <strong>{costLabel(proposed.providers[0].commission)}</strong> · Nuevo costo: <strong>{costLabel(proposed.providers[0].amount)}</strong></p>}
+        {proposed.providerCostIssue && <p className="text-sm text-amber-900">{providerCostIssueLabels[proposed.providerCostIssue]}</p>}
+        </>}
         <p className="text-sm text-slate-600">Comisión vigente: {provider.rule ? providerRuleLabel(provider.rule) : `Por revisar · falta la tarifa en ${currency}`}</p>
-        {pending && <p className="text-sm">BAFT retiene: <strong>{costLabel(proposed.commission)}</strong> · Nuevo costo: <strong>{costLabel(proposed.amount)}</strong></p>}
-        {pending && proposed.issue === 'excessive' && <p className="text-sm text-amber-900">{providerCostIssueLabels.excessive}</p>}
         {replacement?.zeroCommissionUnconfirmed && <p className="text-sm text-amber-900">Confirmá la comisión cero en la excursión antes de guardar.</p>}
       </fieldset>;
     })}
