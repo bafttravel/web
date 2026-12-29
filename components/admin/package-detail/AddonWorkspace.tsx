@@ -9,7 +9,7 @@ import { createEmptyAddon, MAX_PACKAGE_ADDONS, type AddonFormItem } from '@/lib/
 import { IMAGE_ACCEPT, IMAGE_MAX_SIZE } from '@/lib/admin/files';
 import AdminFilePicker from '../AdminFilePicker';
 import { AddonImporter } from '../AddonsManager';
-import AddonProviderTerms from '../AddonProviderTerms';
+import AddonProviderTerms, { AddonProviderList } from '../AddonProviderTerms';
 import type { PackageFormProps } from '../PackageForm';
 import { Box, Photo } from './Elements';
 
@@ -267,6 +267,7 @@ export function AddonWorkspace({
               }}
             />
           )}
+          {editing && <AddonProviderList form={form} disabled={reading} />}
           <table className="pk-addons">
             <thead>
               <tr>

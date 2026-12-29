@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ArrowRight, Info, Truck } from 'lucide-react';
+import { ArrowRight, ChevronDown, Info, Truck } from 'lucide-react';
 import type { PackageFormProps } from './PackageForm';
 import type { AddonFormItem } from '@/lib/packages/package-addons';
 import { EMPTY_PACKAGE_OPERATIONS, type Counterparty } from '@/lib/operations/types';
@@ -9,15 +9,13 @@ import { operationsFetch } from '@/lib/operations/client';
 import AdminCatalogSelect from './AdminCatalogSelect';
 import { useCatalogRefresh } from './useCatalogRefresh';
 
-export default function AddonProviderTerms({ form, item, readOnly = false }: {
-  form: PackageFormProps; item: AddonFormItem; readOnly?: boolean;
-}) {
+function useDirectory(form: PackageFormProps, enabled = true) {
   const [loaded, setLoaded] = useState<Counterparty[]>();
   const directory = form.directory ?? loaded;
   const [failed, setFailed] = useState(false);
-  const { attempt, retry } = useCatalogRefresh(!form.directory);
+  const { attempt, retry } = useCatalogRefresh(enabled && !form.directory);
   useEffect(() => {
-    if (form.directory) return;
+    if (!enabled || form.directory) return;
     const controller = new AbortController();
     operationsFetch<{ counterparties: Counterparty[] }>('/api/admin/counterparties', { signal: controller.signal })
       .then(result => {
@@ -25,7 +23,41 @@ export default function AddonProviderTerms({ form, item, readOnly = false }: {
       })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [form.directory, attempt]);
+  }, [form.directory, attempt, enabled]);
+  return { directory, failed, retry };
+}
+
+export function AddonProviderList({ form, disabled }: { form: PackageFormProps; disabled?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const { directory, failed, retry } = useDirectory(form, open && form.addons.length > 1);
+  const terms = form.watch('operations')?.addonProviders ?? [];
+  if (form.addons.length < 2) return null;
+  const assigned = form.addons.filter(item => terms.some(term => term.addonId === item.id)).length;
+  return <div className="my-3 min-w-0 rounded-xl border border-indigo-200 bg-indigo-50/50">
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+      className="flex w-full items-center gap-2 p-3 text-left text-sm text-indigo-950">
+      <Truck size={18} aria-hidden="true" />
+      <span className="flex-1"><strong>Configurar proveedores por adicional</strong>
+        <span className="block text-xs">{assigned} de {form.addons.length} con proveedor propio</span>
+      </span>
+      <ChevronDown size={16} aria-hidden="true" className={open ? 'rotate-180' : ''} />
+    </button>
+    {open && <div className="space-y-2 px-3 pb-3 text-sm">
+      <p>Elegí un proveedor y un porcentaje por servicio. Podés repetir proveedor o elegir uno distinto en cada fila.</p>
+      <a className="text-indigo-700 underline" href="#editor-operations">Ir a Operación y costos</a>
+      {failed ? <p role="alert">No se pudo cargar el directorio. <button type="button" onClick={retry}>Reintentar</button></p>
+        : !directory ? <p role="status">Cargando proveedores…</p>
+        : form.addons.map((item, index) => <AddonProviderTerms key={item.id} form={{ ...form, directory }}
+          item={item} readOnly={disabled} rowTitle={`${index + 1}. ${item.title.trim() || 'Adicional sin título'}`} />)}
+      <p className="text-xs">Los cambios se aplican al guardar la excursión, incluidas las reservas anteriores.</p>
+    </div>}
+  </div>;
+}
+
+export default function AddonProviderTerms({ form, item, readOnly = false, rowTitle }: {
+  form: PackageFormProps; item: AddonFormItem; readOnly?: boolean; rowTitle?: string;
+}) {
+  const { directory, failed, retry } = useDirectory(form);
   const operations = form.watch('operations') ?? EMPTY_PACKAGE_OPERATIONS;
   const terms = operations.addonProviders ?? [];
   const term = terms.find(row => row.addonId === item.id);
@@ -49,21 +81,21 @@ export default function AddonProviderTerms({ form, item, readOnly = false }: {
   const manage = <a href="#editor-operations" className="inline-flex items-center gap-1 font-medium text-indigo-700 underline underline-offset-2">
     Ir a Operación y costos <ArrowRight size={14} aria-hidden="true" />
   </a>;
-  return <section aria-label="Configuración del proveedor" className="min-w-0 space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-900">
-    <div className="flex items-center gap-2 font-semibold"><Truck size={18} aria-hidden="true" />Proveedor del adicional</div>
+  return <section aria-label={rowTitle || 'Configuración del proveedor'} className="min-w-0 space-y-3 rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-900">
+    <div className="flex items-center gap-2 font-semibold break-words">{rowTitle || <><Truck size={18} aria-hidden="true" />Proveedor del adicional</>}</div>
     {failed ? <p role="alert">No se pudo cargar el directorio. <button type="button" className="underline" onClick={retry}>Reintentar</button></p>
       : !directory ? <p role="status">Cargando proveedores…</p>
       : readOnly ? <strong>{term ? savedName ?? 'Proveedor no disponible' : 'Sin proveedor propio'}</strong>
       : empty ? <div className="space-y-2 text-slate-600">
         <p>{linked.size ? 'No hay proveedores activos vinculados.' : 'Todavía no hay proveedores vinculados a esta excursión.'} Agregá uno para asignarle este servicio.</p>
-        {manage}
+        {!rowTitle && manage}
       </div> : <>
         <AdminCatalogSelect label="Proveedor del adicional" value={term?.providerId ?? ''}
           valueLabel={savedName ?? 'Proveedor no disponible'}
           options={[{ value: '', label: 'Sin proveedor propio', detail: 'Se incluye en la base de la excursión' },
             ...providers.map(row => ({ value: row.id, label: row.name, detail: row.taxId }))]}
           onValueChange={id => save(id, term?.percent ?? 100)} />
-        <p className="text-xs text-slate-600">Solo proveedores activos de esta excursión. {manage}</p>
+        {!rowTitle && <p className="text-xs text-slate-600">Solo proveedores activos de esta excursión. {manage}</p>}
       </>}
     {term && directory && !selected && <p role="alert" className="rounded-lg bg-amber-50 p-3 text-amber-950">
       {savedName ?? 'El proveedor guardado'} ya no está disponible para esta excursión. Revisá la vinculación o elegí otra opción antes de guardar.
@@ -78,7 +110,8 @@ export default function AddonProviderTerms({ form, item, readOnly = false }: {
           <span aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500">%</span>
         </span>
       </label>}
-      {valid ? <div className="space-y-2 rounded-lg bg-slate-50 p-3 tabular-nums">
+      {valid && rowTitle ? <p className="text-xs tabular-nums">Pago: <strong>{money(cost)}</strong> · Ganancia BAFT: <strong>{money(price - cost)}</strong></p>
+      : valid ? <div className="space-y-2 rounded-lg bg-slate-50 p-3 tabular-nums">
         <div className="flex flex-wrap justify-between gap-1"><span>Precio de venta</span><strong>{money(price)}</strong></div>
         <div aria-hidden="true" className="h-2 overflow-hidden rounded-full bg-emerald-600">
           <div className="h-full bg-indigo-600" style={{ width: `${term.percent}%` }} />
@@ -86,7 +119,7 @@ export default function AddonProviderTerms({ form, item, readOnly = false }: {
         <div className="flex flex-wrap justify-between gap-1 text-indigo-800"><span>Proveedor · {percent(points)}</span><strong>{money(cost)}</strong></div>
         <div className="flex flex-wrap justify-between gap-1 text-emerald-800"><span>Ganancia BAFT · {percent(10000 - points)}</span><strong>{money(price - cost)}</strong></div>
       </div> : <p role="alert" className="text-red-700">Ingresá un porcentaje de 0 a 100 con hasta dos decimales.</p>}
-      {!readOnly && <div className="flex items-start gap-2 text-xs leading-relaxed text-slate-600">
+      {!readOnly && !rowTitle && <div className="flex items-start gap-2 text-xs leading-relaxed text-slate-600">
         <Info size={15} aria-hidden="true" className="mt-0.5 shrink-0" />
         <p>El porcentaje se aplica también a reservas anteriores. Los descuentos se reparten proporcionalmente.</p>
       </div>}

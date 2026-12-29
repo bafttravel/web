@@ -1401,6 +1401,44 @@ test('Adicionales: configura proveedor al crear y valida el porcentaje', async (
   await expect(page.locator('.admin-operation-provider').getByRole('button', { name: 'Quitar', exact: true })).toBeEnabled();
 });
 
+test('Adicionales: asigna distintos proveedores y porcentajes en una misma excursión', async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 900 });
+  await page.goto('/e2e/admin-design?screen=excursion-edit#editor-operations');
+  await page.getByRole('button', { name: 'Editar paquete' }).click();
+  const tabs = page.locator('.pk-tabs');
+  for (const name of ['Guías de la Patagonia', 'Navegaciones del Sur']) {
+    await page.getByRole('button', { name: 'Agregar proveedor', exact: true }).click();
+    await chooseCatalog(page.getByRole('combobox', { name: 'Proveedor', exact: true }).last(), name);
+  }
+  await tabs.getByRole('link', { name: 'Adicionales' }).click();
+  for (const name of ['Traslado', 'Entrada']) {
+    await page.getByRole('button', { name: 'Agregar adicional', exact: true }).click();
+    await page.locator('#addon-title').fill(name);
+    await page.getByLabel('Precio por reserva', { exact: false }).fill('1000');
+  }
+  const toggle = page.getByRole('button', { name: /Configurar proveedores por adicional/ });
+  await toggle.click();
+  const transfer = page.getByRole('region', { name: /1\. Traslado/ });
+  const entry = page.getByRole('region', { name: /2\. Entrada/ });
+  await chooseCatalog(transfer.getByRole('combobox'), 'Guías de la Patagonia');
+  await transfer.getByRole('spinbutton').fill('80');
+  await chooseCatalog(entry.getByRole('combobox'), 'Navegaciones del Sur');
+  await expect(toggle).toContainText('2 de 2');
+  await tabs.getByRole('link', { name: 'Operación y costos' }).click();
+  await expect(page.locator('.admin-operation-provider')).toHaveCount(2);
+  await expect(page.locator('.admin-operation-provider').first()).toContainText('En uso: Traslado');
+  await expect(page.locator('.admin-operation-provider').last()).toContainText('En uso: Entrada');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await tabs.getByRole('link', { name: 'Adicionales' }).click();
+  await toggle.click();
+  await expect(transfer.getByRole('spinbutton')).toHaveValue('80');
+  await expect(entry.getByRole('spinbutton')).toHaveValue('100');
+  await chooseCatalog(entry.getByRole('combobox'), 'Sin proveedor propio');
+  await expect(transfer.getByRole('spinbutton')).toHaveValue('80');
+  await expect(toggle).toContainText('1 de 2');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 test('Adicionales: lote de tres proveedores para una misma reserva', async ({ page }) => {
   await page.goto('/e2e/admin-design?screen=finance&legacy=addon-providers');
   await page.getByRole('searchbox', { name: 'Buscar en la lista' }).fill('DEMO-1006');

@@ -6,7 +6,7 @@ import AdminDatePicker from './AdminDatePicker';
 import { useMemo, useState } from 'react';
 import PackageEditorHeader, { PackageEditorNavigation } from './PackageEditorHeader';
 import PackageOperationsEditor from './PackageOperationsEditor';
-import AddonProviderTerms from './AddonProviderTerms';
+import AddonProviderTerms, { AddonProviderList } from './AddonProviderTerms';
 import { EMPTY_PACKAGE_OPERATIONS } from '@/lib/operations/types';
 import type { Control, FieldErrors, UseFormRegister, UseFormSetValue, UseFormWatch } from 'react-hook-form';
 import { Controller, useFormState } from 'react-hook-form';
@@ -1177,6 +1177,7 @@ export default function PackageForm(props: PackageFormProps) {
             </p>
           </CardHeader>
           <CardContent>
+            <AddonProviderList form={props} disabled={isBusy} />
             <AddonsManager items={addons} onItemsChange={onAddonsChange} disabled={isBusy}
               renderTerms={item => <AddonProviderTerms item={item} form={props} />} />
           </CardContent>
