@@ -13,7 +13,11 @@ import AdminTimePicker from './AdminTimePicker';
 import { MAX_SERVICE_COMPLETION_DELAY_HOURS } from '@/lib/reservas/service-completion';
 import { useCatalogRefresh } from './useCatalogRefresh';
 
-export default function PackageOperationsEditor({ value, onChange, readOnly, directory }: { directory?:Counterparty[]; readOnly?:boolean; value: PackageOperationsFormValue; onChange: (value: PackageOperationsFormValue) => void }) {
+export default function PackageOperationsEditor({ value, onChange, readOnly, directory, addons = [] }: {
+  directory?: Counterparty[]; readOnly?: boolean; value: PackageOperationsFormValue;
+  addons?: { id: string; title: string }[];
+  onChange: (value: PackageOperationsFormValue) => void;
+}) {
   const [parties, setParties] = useState<Counterparty[] | null>(directory??null);
   const [error, setError] = useState('');
   const { attempt, retry } = useCatalogRefresh();
@@ -30,6 +34,11 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
     return () => controller.abort();
   }, [attempt,directory]);
   const updateProviders = (providers: PackageOperationsFormValue['providers']) => onChange({ ...value, providers, costsComplete: false });
+  const linked = new Map<string, string[]>();
+  for (const { addonId, providerId } of value.addonProviders ?? []) {
+    const item = addons.find(addon => addon.id === addonId);
+    if (item) linked.set(providerId, [...linked.get(providerId) ?? [], item.title.trim() || 'Adicional sin título']);
+  }
   return <section className="admin-excursion-operations" aria-label="Operación y costos">
     <header className="admin-excursion-operations-heading">
       <div>
@@ -71,12 +80,16 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
         <div className="pk-fact pk-wide"><small>Comisión de BAFT</small><ProviderCoverage terms={row} /></div>
       </div> : <div key={row.providerId || index} className="admin-operation-provider">
         <div className="admin-operation-provider-heading">
-          <AdminCatalogSelect label="Proveedor" className="flex-1" value={row.providerId}
+          <AdminCatalogSelect label="Proveedor" className="flex-1" value={row.providerId} disabled={linked.has(row.providerId)}
             onValueChange={(providerId) => updateProviders(value.providers.map((r, i) => i === index ? { ...r, providerId } : r))}
             options={(parties ?? []).filter((p) => p.kind === 'provider' && (p.active || p.id === row.providerId) && !value.providers.some((r, i) => i !== index && r.providerId === p.id))
               .map((p) => ({ value: p.id, label: p.active ? p.name : `${p.name} (inactivo)`, detail: p.taxId }))} />
-          <Button type="button" variant="outline" onClick={() => updateProviders(value.providers.filter((_, i) => i !== index))}>Quitar</Button>
+          <Button type="button" variant="outline" disabled={linked.has(row.providerId)} onClick={() => updateProviders(value.providers.filter((_, i) => i !== index))}>Quitar</Button>
         </div>
+        {linked.has(row.providerId) && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-950">
+          <strong>En uso: {linked.get(row.providerId)?.join(', ')}.</strong> Para cambiar o quitar este proveedor, reasigná esos servicios en{' '}
+          <a className="font-medium underline" href="#adicionales-section">Adicionales</a>.
+        </p>}
         <ProviderTermsEditor terms={row} confirmed={value.costsComplete}
           onChange={(terms) => updateProviders(value.providers.map((r, i) => i === index ? terms : r))} />
       </div>)}

@@ -57,8 +57,12 @@ export async function POST(request: Request) {
       const sellers = new Set(sellerHotelIds);
       const overrides = new Set(operations.hotels.map(({ hotelId }) => hotelId));
       const providers = new Set(operations.providers.map(({ providerId }) => providerId));
+      const unlinked = operations.addonProviders.filter(term => !providers.has(term.providerId));
+      if (unlinked.length) {
+        throw new Error(`Vinculá el proveedor en Operación y costos o reasigná estos adicionales: ${unlinked.map(term => term.title).join(', ')}.`);
+      }
       const addonProviders = new Set(operations.addonProviders.map(term => term.providerId));
-      const partyIds = [...new Set([...sellers, ...overrides, ...providers, ...addonProviders])];
+      const partyIds = [...new Set([...sellers, ...overrides, ...providers])];
       const parties = partyIds.length
         ? await tx.getAll(...partyIds.map((partyId) => guard.db.collection('counterparties').doc(partyId)))
         : [];

@@ -824,6 +824,7 @@ export default function PackageForm(props: PackageFormProps) {
         <div id="editor-operations">
           <PackageOperationsEditor
             directory={props.directory}
+            addons={addons}
             value={watch('operations') ?? EMPTY_PACKAGE_OPERATIONS}
             onChange={(value) => setValue('operations', value, { shouldDirty: true, shouldValidate: true })}
           />

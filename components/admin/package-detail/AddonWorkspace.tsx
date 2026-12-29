@@ -328,7 +328,7 @@ export function AddonWorkspace({
           )}
           <p className="pk-note">
             <Info />
-            Se cobra una sola vez por reserva, no por persona. Los adicionales no generan comisión hotelera.
+            Se cobra una sola vez por reserva. El importe neto se incluye en la comisión del hotel.
           </p>
         </Box>
         {!editing && (

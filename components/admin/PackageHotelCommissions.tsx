@@ -285,7 +285,7 @@ export default function PackageHotelCommissions({ hotels, value, sellerHotelIds,
         <div>
           <p className="admin-operation-kicker">Condiciones comerciales</p>
           <h3 className="admin-section-title">Comisiones de hoteles</h3>
-          <p className="admin-operation-description">Configurá la comisión de cada hotel por medio de pago. Los adicionales no generan comisión.</p>
+          <p className="admin-operation-description">Configurá la comisión por hotel y medio de pago. Se calcula sobre la venta neta, incluidos los adicionales.</p>
         </div>
       </div>
       <dl className="admin-hotel-totals" aria-label="Resumen del directorio">
