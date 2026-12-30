@@ -2,15 +2,15 @@ import { createPaymentSearch } from '../admin/payment-search.ts';
 import { adminCreationTime } from '../admin/dates.ts';
 import { paymentReservationInfo, paymentReservationLabel, type PaymentReservationInfo, type PaymentView } from '../admin/payments.ts';
 import { currencyCode } from './currency.ts';
-import { buildBaftravelLiquidation, buildFinancialDashboard, liquidationFilters, matchesLiquidationFilters, sortFinanceRecordsByCreation, type LiquidationReservation } from './finance.ts';
+import { buildBaftravelLiquidation, buildFinancialDashboard, liquidationFilters, matchesLiquidationFilters, paymentCalculations, sortFinanceRecordsByCreation, type LiquidationReservation } from './finance.ts';
 import { buildHotelAccounts, hotelAccountFilters, hotelAccountMatchesFilter, hotelReservationsWithoutCurrency, parseHotelAccountFilter } from './hotel-accounts.ts';
 import { buildProviderPaymentRows, groupProviderPayments, providerPaymentRowVisible, providerPaymentStatusLabels } from './provider-payments.ts';
 import type { ReportData } from './reports';
 import type { LedgerEntry } from './types';
 
-export function paymentCurrencyData(data: ReportData, currency: string, includeMissing = true) {
-  const { obligations, balances, totals, currencyIssues, netSales } = buildFinancialDashboard(data, currency);
-  const baftravelLiquidation = buildBaftravelLiquidation(data, currency);
+export function paymentCurrencyData(data: ReportData, currency: string, includeMissing = true, calculations = paymentCalculations(data)) {
+  const { obligations, balances, totals, currencyIssues, netSales } = buildFinancialDashboard(data, currency, calculations, false);
+  const baftravelLiquidation = buildBaftravelLiquidation(data, currency, calculations);
   const extras = new Map(baftravelLiquidation.reservations.map(row => [row.reservationId, row.extras]));
   const images = new Map(data.packages.map(pkg => [pkg.id,
     [pkg.imagenTarjeta, pkg.imagenPrincipal, pkg.imagenPortadaMobile, pkg.imagenPortada]
@@ -46,13 +46,21 @@ export type PaymentFilters = {
   view: PaymentView; grouped: boolean; party: string; vendor: string; excursion: string; from: string; to: string; query: string;
 };
 
+export function paymentIndex(data: Omit<FinanceData, 'baftravelLiquidation'>, includeProviders: boolean) {
+  const reservationInfo = new Map<string, PaymentReservationInfo>(data.reservations.map(row => [row.id, row]));
+  for (const row of data.hotelCurrencyReview) reservationInfo.set(row.reservationId, row);
+  const providers = includeProviders
+    ? buildProviderPaymentRows(data.obligations, data.ledger, data.reservations, data.counterparties, data.currency) : [];
+  return { reservationInfo, providers };
+}
+
 // A scope always belongs to one currency, including its groups, search index and settlement targets.
 export function paymentScope<T extends LiquidationReservation>(
   data: Omit<FinanceData, 'baftravelLiquidation'> & { baftravelLiquidation: { reservations: T[] } },
   { view, grouped, party, vendor, excursion, from, to, query, extras = [] }: PaymentFilters,
+  index = paymentIndex(data, view === 'proveedores'),
 ) {
-  const reservationInfo = new Map<string, PaymentReservationInfo>(data.reservations.map(row => [row.id, row]));
-  for (const row of data.hotelCurrencyReview) reservationInfo.set(row.reservationId, row);
+  const { reservationInfo, providers } = index;
   const selected = new Set(extras);
   const matchesExtras = ({ reservationId, services }: { reservationId: string; services?: FinanceData['obligations'][number]['services'] }) => {
     if (!selected.size) return true;
@@ -64,8 +72,6 @@ export function paymentScope<T extends LiquidationReservation>(
     return names.length ? selected.has('with') || names.some(name => selected.has(`name:${name}`)) : selected.has('without');
   };
   const search = createPaymentSearch(query, data.currency, reservationInfo);
-  const providers = view === 'proveedores'
-    ? buildProviderPaymentRows(data.obligations, data.ledger, data.reservations, data.counterparties, data.currency) : [];
   const candidates = providers.filter(row => matchesExtras(row) && providerPaymentRowVisible(row, { providerId: party, excursion, from, to }) && (!search || search.provider(row)));
   const obligations = selected.size ? data.obligations.filter(matchesExtras) : data.obligations;
   const review = selected.size ? data.hotelCurrencyReview.filter(matchesExtras) : data.hotelCurrencyReview;

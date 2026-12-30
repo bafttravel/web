@@ -1,11 +1,11 @@
 import { Timestamp, collection, getDocs, onSnapshot, orderBy, query, where, type QuerySnapshot, type DocumentData } from 'firebase/firestore';
 import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { db } from '@/lib/firebase';
+import { loadPackageMetadata } from './admin-list';
 import type { Categoria } from '@/types';
 import {
   humanizeExcursionType,
   normalizeExcursionTypeValue,
-  normalizePackageTypes,
   type ExcursionTypeOption,
 } from '@/lib/packages/package-types';
 
@@ -16,20 +16,18 @@ export async function fetchActiveCategorias(): Promise<Categoria[]> {
 }
 
 export async function countFeaturedPackages(excludeId?: string): Promise<number> {
-  const paquetesQuery = query(collection(db, 'paquetes'), where('destacado', '==', true));
-  const paquetesSnapshot = await getDocs(paquetesQuery);
-  if (!excludeId) return paquetesSnapshot.size;
-  return paquetesSnapshot.docs.filter((doc) => doc.id !== excludeId).length;
+  const { featured } = await loadPackageMetadata();
+  return featured.filter(id => id !== excludeId).length;
 }
 
 export async function fetchExcursionTypes(): Promise<ExcursionTypeOption[]> {
   const [typesSnapshot, packagesSnapshot] = await Promise.all([
     getDocs(query(collection(db, 'excursionTypes'), orderBy('label', 'asc'))),
-    getDocs(collection(db, 'paquetes')),
+    loadPackageMetadata(),
   ]);
   return mergeExcursionTypeOptions(
     mapExcursionTypesSnapshot(typesSnapshot),
-    mapPackageTypesSnapshot(packagesSnapshot)
+    packageTypes(packagesSnapshot.types)
   );
 }
 
@@ -52,13 +50,8 @@ function mapExcursionTypesSnapshot(snapshot: QuerySnapshot<DocumentData>): Excur
     .filter((item): item is ExcursionTypeOption => Boolean(item));
 }
 
-function mapPackageTypesSnapshot(snapshot: QuerySnapshot<DocumentData>): ExcursionTypeOption[] {
-  const allValues = snapshot.docs.flatMap((packageDoc) => {
-    const data = packageDoc.data() as { tipos?: unknown; tipo?: unknown };
-    return normalizePackageTypes(Array.isArray(data.tipos) && data.tipos.length > 0 ? data.tipos : [data.tipo]);
-  });
-
-  return Array.from(new Set(allValues))
+function packageTypes(values: string[]): ExcursionTypeOption[] {
+  return values
     .map((value) => ({
       id: `package-${value}`,
       value,
@@ -107,20 +100,16 @@ export function subscribeExcursionTypes(
     }
   );
 
-  const unsubscribePackages = onSnapshot(
-    collection(db, 'paquetes'),
-    (snapshot) => {
-      currentPackageTypes = mapPackageTypesSnapshot(snapshot);
-      emit();
-    },
-    (error) => {
-      onError?.(error);
-    }
-  );
+  let active = true;
+  void Promise.resolve(loadPackageMetadata()).then(({ types }) => {
+    if (!active) return;
+    currentPackageTypes = packageTypes(types);
+    emit();
+  }).catch(error => { if (active) onError?.(error); });
 
   return () => {
     unsubscribeTypes();
-    unsubscribePackages();
+    active = false;
   };
 }
 

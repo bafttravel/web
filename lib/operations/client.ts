@@ -1,13 +1,16 @@
 'use client';
 import { getAuthInstance } from '@/lib/firebase';
+import { invalidateAdminData } from '@/lib/admin/session-cache';
 import { fileSizeLabel, RECEIPT_MAX_SIZE } from '@/lib/admin/files';
 
 export async function operationsFetch<T>(path: string, options: RequestInit = {}, getToken?: () => Promise<string>): Promise<T> {
+  if (!getToken && !getAuthInstance().currentUser) await getAuthInstance().authStateReady();
   const token = getToken ? await getToken() : await getAuthInstance().currentUser?.getIdToken();
   if (!token) throw new Error('Iniciá sesión para continuar');
   const response = await fetch(path, { ...options, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...options.headers }, cache: 'no-store' });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error ?? 'No se pudo completar la operación');
+  if (options.method && options.method !== 'GET') invalidateAdminData();
   return data as T;
 }
 

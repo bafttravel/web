@@ -24,7 +24,8 @@ function Field({ label, icon: Icon, children }: { label: string; icon: Icon; chi
   return <label><span><Icon aria-hidden="true" />{label}</span>{children}</label>;
 }
 
-export default function SalesFilters({ filters: f, update, options, result, exportExcel, exporting }: {
+export default function SalesFilters({ filters: f, update, options, result, exportExcel, exporting, incomplete }: {
+  incomplete?: boolean;
   filters: Filters; update: (patch: Partial<Filters>) => void; options: ReturnType<typeof salesOptions>;
   result: ReturnType<typeof filterSales>; exportExcel: () => void; exporting: boolean;
 }) {
@@ -59,7 +60,7 @@ export default function SalesFilters({ filters: f, update, options, result, expo
         {!!hasFilters && <Button variant="ghost" onClick={() => { update(initialSalesFilters); setMore(false); }}>
           <ArrowCounterClockwise aria-hidden="true" />Limpiar filtros
         </Button>}
-        <Button variant="outline" className="liquidation-export" disabled={exporting || !result.rows.length} onClick={exportExcel}>
+        <Button variant="outline" className="liquidation-export" disabled={incomplete || exporting || !result.rows.length} onClick={exportExcel}>
           <MicrosoftExcelLogo weight="fill" aria-hidden="true" />{exporting ? 'Exportando…' : 'Exportar a Excel'}
         </Button>
       </div>

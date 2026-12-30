@@ -6,7 +6,7 @@ import { readCommercialCatalogs, readOperationsData } from '@/lib/operations/ser
 import { liveCommercialRates } from '@/lib/operations/commercial-rates';
 import { currencySchema } from '@/lib/operations/schemas';
 import { financeEntrySchema } from '@/lib/operations/payment-schemas';
-import { buildFinancialDashboard, effectiveLedger, filterHotelBalanceObligations, hotelBalanceTotals, hotelMovementLimit, providerPaymentLimit, sortFinanceRecordsByCreation } from '@/lib/operations/finance';
+import { buildFinancialDashboard, effectiveLedger, filterHotelBalanceObligations, hotelBalanceTotals, hotelMovementLimit, paymentCalculations, providerPaymentLimit, sortFinanceRecordsByCreation } from '@/lib/operations/finance';
 import { ageAt, dateKey, reservationFinancials, type BusinessReservation } from '@/lib/operations/calculations';
 import type { LedgerEntry, PaymentRecord } from '@/lib/operations/types';
 import { financeTemplateWorkbook, paymentWorkbook, type FinanceExcelRow, type FinanceExcelTemplate } from '@/lib/operations/excel';
@@ -27,8 +27,11 @@ export async function GET(request: Request) {
   if (!currency.success && !all) return NextResponse.json({ error: 'Moneda inválida' }, { status: 400 });
   try {
     const data = await readOperationsData(guard.db);
-    const buckets = () => (currency.success ? [currency.data] : currencySchema.options)
-      .map((code, index) => paymentCurrencyData(data, code, all && index === 0));
+    const buckets = () => {
+      const calculations = paymentCalculations(data);
+      return (currency.success ? [currency.data] : currencySchema.options)
+        .map((code, index) => paymentCurrencyData(data, code, all && index === 0, calculations));
+    };
     if (url.searchParams.get('format') === 'xlsx') {
       const section = url.searchParams.get('seccion');
       const view = isLegacyHotelPaymentView(section) ? section : parsePaymentView(section);

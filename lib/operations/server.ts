@@ -8,32 +8,33 @@ import { addonOrigin, commercialPackageId, liveCommercialRates } from './commerc
 import { providerRuleForCurrency } from './provider-terms.ts';
 
 /** Read every page; never silently cap financial totals at the first 200 records. */
-export async function readAll(query: Query): Promise<Array<Record<string, unknown> & { id: string }>> {
+export async function readAll(query: Query, parentCollection?: string): Promise<Array<Record<string, unknown> & { id: string }>> {
   const rows: Array<Record<string, unknown> & { id: string }> = [];
   let cursor: QueryDocumentSnapshot | undefined;
   for (;;) {
     const page: QuerySnapshot = await (cursor ? query.orderBy(FieldPath.documentId()).startAfter(cursor).limit(400) : query.orderBy(FieldPath.documentId()).limit(400)).get();
-    rows.push(...page.docs.map((d) => ({ ...d.data(), id: d.id })));
+    for (const doc of page.docs) {
+      if (!parentCollection) rows.push({ ...doc.data(), id: doc.id });
+      else {
+        const parent = doc.ref.parent.parent;
+        if (parent?.parent.path === parentCollection) rows.push({ ...doc.data(), id: doc.id, reservationId: parent.id });
+      }
+    }
     if (page.size < 400) break;
     cursor = page.docs[page.docs.length - 1];
   }
   return rows;
 }
 export async function readOperationsData(db: Firestore) {
-  const [reservations, counterparties, packages, ledger, excursions, vendors] = await Promise.all([
+  const [reservations, counterparties, packages, ledger, excursions, vendors, movementsByPath] = await Promise.all([
     readAll(db.collection('reservas')), readAll(db.collection('counterparties')),
-    readAll(db.collection('paquetes')), readAll(db.collection('operationsLedger')), readAll(db.collection('packageOperations')),
+    readAll(db.collection('paquetes').select('titulo', 'visible', 'imagenTarjeta', 'imagenPrincipal', 'imagenPortadaMobile', 'imagenPortada')),
+    readAll(db.collection('operationsLedger')), readAll(db.collection('packageOperations')),
     readAll(db.collection('vendors').select('bonusPercent')),
+    readAll(db.collectionGroup('payments'), 'reservas'),
   ]);
-  const payments: PaymentRecord[] = [];
-  // Bounded parallelism; query only existing reservation payment subcollections.
-  for (let start = 0; start < reservations.length; start += 20) {
-    const pages = await Promise.all(reservations.slice(start, start + 20).map(async (r) => {
-      const rows = await readAll(db.collection('reservas').doc(r.id).collection('payments'));
-      return rows.map((p) => ({ ...p, reservationId: r.id })) as unknown as PaymentRecord[];
-    }));
-    payments.push(...pages.flat());
-  }
+  const ids = new Set(reservations.map(row => row.id));
+  const payments = (movementsByPath as unknown as PaymentRecord[]).filter(row => ids.has(row.reservationId));
   const parties = new Map(counterparties.map((row) => [row.id, row as unknown as Counterparty]));
   const configurations = new Map(excursions.map((row) => [row.id, row as unknown as PackageOperations]));
   const vendorBonuses = new Map(vendors.map(row => [row.id, Number(row.bonusPercent ?? 0)]));

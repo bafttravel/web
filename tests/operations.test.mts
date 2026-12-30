@@ -1,6 +1,59 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Firestore } from 'firebase-admin/firestore';
+import { readOperationsData } from '../lib/operations/server.ts';
+import { SessionResource } from '../lib/admin/session-resource.ts';
+
+test('caché del admin: comparte solicitudes, separa sesiones y descarta respuestas anteriores a una escritura', async () => {
+  const cache = new SessionResource<number>(10_000);
+  const user = {}, other = {};
+  let calls = 0;
+  let finish!: (result: number) => void;
+  const request = () => { calls++; return new Promise<number>(resolve => { finish = resolve; }); };
+  const pending = cache.read(user, request);
+  assert.equal(cache.read(user, request), pending);
+  assert.equal(calls, 1);
+  cache.clear();
+  await cache.read(user, async () => 2);
+  finish(1);
+  await pending;
+  assert.equal(await cache.read(user, request), 2);
+  assert.equal(cache.peek(other), undefined);
+  assert.equal(cache.peek(null), undefined);
+  assert.equal(await cache.read(other, async () => 3), 3);
+  assert.equal(cache.peek(user), undefined);
+  await assert.rejects(cache.read(other, async () => { throw new Error('offline'); }, true));
+  assert.equal(await cache.read(other, async () => 4), 4);
+});
+
+test('Pagos: pagina los movimientos en grupo sin consultar cada reserva y excluye pagos ajenos y huérfanos', async () => {
+  const reads: string[] = [];
+  const reservations = Array.from({ length: 1000 }, (_, index) => ({ id: `r${index}`, data: () => ({}) }));
+  const movement = (id: string, path: string, parent: string) => ({
+    id, data: () => ({ reservationId: 'incorrecto', amount: 200 }),
+    ref: { parent: { parent: { id: parent, parent: { path } } } },
+  });
+  const payments = [...Array.from({ length: 401 }, (_, i) => movement(`p${i}`, 'reservas', `r${i}`)),
+    movement('foreign', 'orders', 'r1'), movement('deleted', 'reservas', 'deleted')];
+  function query(path: string) {
+    const docs: unknown[] = path === 'reservas' ? reservations : path === 'payments' ? payments : [];
+    let start = 0;
+    return {
+      select() { return this; }, orderBy() { return this; },
+      startAfter(cursor: unknown) { start = docs.indexOf(cursor) + 1; return this; },
+      limit(size: number) { return { get: async () => {
+        reads.push(path);
+        const batch = docs.slice(start, start + size);
+        return { docs: batch, size: batch.length };
+      } }; },
+    };
+  }
+  const data = await readOperationsData({ collection: query, collectionGroup: query } as unknown as Firestore);
+  assert.equal(reads.filter(path => path === 'payments').length, 2);
+  assert.equal(data.reservations.length, 1000);
+  assert.equal(data.payments.length, 401);
+  assert.equal(data.payments[400].reservationId, 'r400');
+});
 import { ageAt, collectorForPayment, dateKey, reservationFinancials, ruleAmount, signedPayment, type BusinessReservation } from '../lib/operations/calculations.ts';
 import { buildReport, type ReportData, type ReportFilters } from '../lib/operations/reports.ts';
 import { buildBaftravelLiquidation, buildFinancialDashboard, effectiveLedger, filterHotelBalanceObligations, matchesLiquidationFilters, providerPaymentLimit, sortFinanceRecordsByCreation, summarizeBaftravelLiquidation, validateReservationProviderRate } from '../lib/operations/finance.ts';

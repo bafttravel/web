@@ -17,6 +17,7 @@ import { slugify } from '@/lib/utils/slugify';
 import { revalidateFrontPaths } from '@/lib/revalidate';
 import type { Categoria } from '@/types';
 import PackageForm from '@/components/admin/PackageForm';
+import { usePackageDirectory } from '@/components/admin/usePackageDirectory';
 import { usePackageEditorState } from '@/components/admin/usePackageEditorState';
 import { countFeaturedPackages, createExcursionType, fetchActiveCategorias, subscribeExcursionTypes } from '@/lib/packages/admin-queries';
 import {
@@ -60,7 +61,7 @@ export default function NuevoPaquetePage() {
     defaultValues: { ...packageAdminDefaultValues, operations: { ...EMPTY_PACKAGE_OPERATIONS, sellerHotelIds: [] } },
   });
 
-  // Cargar categorías y contar destacados
+  const directory = usePackageDirectory();
   useEffect(() => {
     const fetchData = async () => {
       try {
@@ -278,6 +279,7 @@ export default function NuevoPaquetePage() {
           onSubmit={handleSubmit(onSubmit, onInvalid)}
         >
           <PackageForm
+            {...directory}
             mode="create"
             categorias={categorias}
             excursionTypes={excursionTypes}

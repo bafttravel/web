@@ -13,11 +13,11 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import ProtectedRoute from '@/components/admin/ProtectedRoute';
 import AdminLayout from '@/components/admin/AdminLayout';
 import { toast } from 'sonner';
-import { Loader2 } from 'lucide-react';
 import { slugify } from '@/lib/utils/slugify';
 import { revalidateFrontPaths } from '@/lib/revalidate';
 import type { Paquete, Categoria } from '@/types';
 import PackageForm from '@/components/admin/PackageForm';
+import { usePackageDirectory } from '@/components/admin/usePackageDirectory';
 import { usePackageEditorState } from '@/components/admin/usePackageEditorState';
 import {
   countFeaturedPackages,
@@ -82,26 +82,21 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
     defaultValues: packageAdminDefaultValues,
   });
 
+  const directory = usePackageDirectory();
   useEffect(() => {
     const controller = new AbortController();
     const fetchData = async () => {
       try {
-        const [catData, destacadosOtros] = await Promise.all([fetchActiveCategorias(), countFeaturedPackages(id)]);
+        const [catData, destacadosOtros, docSnap, privateData] = await Promise.all([
+          fetchActiveCategorias(), countFeaturedPackages(id), getDocFromServer(doc(db, 'paquetes', id)),
+          operationsFetch<{ operations: NonNullable<PackageAdminFormData['operations']> }>(
+            `/api/admin/package-operations?id=${encodeURIComponent(id)}`, { signal: controller.signal }),
+        ]);
         if (controller.signal.aborted) return;
         setCategorias(catData);
         setDestacadosCount(destacadosOtros);
 
-        // Cargar paquete
-        const docRef = doc(db, 'paquetes', id);
-        const docSnap = await getDocFromServer(docRef);
-        if (controller.signal.aborted) return;
-
         if (docSnap.exists()) {
-          const privateData = await operationsFetch<{ operations: NonNullable<PackageAdminFormData['operations']> }>(
-            `/api/admin/package-operations?id=${encodeURIComponent(id)}`,
-            { signal: controller.signal }
-          );
-          if (controller.signal.aborted) return;
           const data = syncPackageCategoryData(docSnap.data() as Paquete, catData);
           // Las salidas importadas pueden carecer de un identificador único.
           const seen = new Set<string>();
@@ -362,12 +357,17 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
     setProblem({ path: firstPath ?? 'titulo' });
   };
 
-  if (loadedId !== id) {
+  if (loadedId !== id || (currentPackage && !directory.directory && !directory.directoryError)) {
     return (
       <ProtectedRoute>
         <AdminLayout>
-          <div className="flex items-center justify-center h-64">
-            <Loader2 className="h-12 w-12 animate-spin text-gray-900" />
+          <div role="status" aria-label="Cargando excursión" className="space-y-5 motion-safe:animate-pulse">
+            <div className="h-24 rounded-xl bg-white" />
+            <div className="h-12 rounded-xl bg-white" />
+            <div className="grid gap-4 lg:grid-cols-2">
+              <div className="h-72 rounded-xl bg-white" />
+              <div className="h-48 rounded-xl bg-white" />
+            </div>
           </div>
         </AdminLayout>
       </ProtectedRoute>
@@ -413,6 +413,7 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
           }}
         >
           <PackageForm
+            {...directory}
             key={id + ':' + generation}
             problem={problem}
             onDiscard={() => {

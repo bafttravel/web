@@ -1,7 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
 import { Building2, Clock3, Plus, Truck } from 'lucide-react';
-import { operationsFetch } from '@/lib/operations/client';
 import { EMPTY_RULE, type Counterparty } from '@/lib/operations/types';
 import type { PackageOperationsFormValue } from '@/lib/operations/schemas';
 import ProviderTermsEditor, { ProviderCoverage } from './ProviderTermsEditor';
@@ -11,28 +9,14 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import AdminTimePicker from './AdminTimePicker';
 import { MAX_SERVICE_COMPLETION_DELAY_HOURS } from '@/lib/reservas/service-completion';
-import { useCatalogRefresh } from './useCatalogRefresh';
 
-export default function PackageOperationsEditor({ value, onChange, readOnly, directory, addons = [] }: {
+export default function PackageOperationsEditor({ value, onChange, readOnly, directory: parties, directoryError, retryDirectory: retry, addons = [] }: {
+  directoryError?: boolean; retryDirectory?: () => void;
   directory?: Counterparty[]; readOnly?: boolean; value: PackageOperationsFormValue;
   addons?: { id: string; title: string }[];
   onChange: (value: PackageOperationsFormValue) => void;
 }) {
-  const [parties, setParties] = useState<Counterparty[] | null>(directory??null);
-  const [error, setError] = useState('');
-  const { attempt, retry } = useCatalogRefresh();
-  useEffect(() => {
-    if(directory)return;
-    const controller = new AbortController();
-    operationsFetch<{ counterparties: Counterparty[] }>('/api/admin/counterparties', { signal: controller.signal })
-      .then(({ counterparties }) => {
-        if (controller.signal.aborted) return;
-        setParties(counterparties);
-        setError('');
-      })
-      .catch(() => { if (!controller.signal.aborted) setError('No se pudo cargar el directorio de hoteles y proveedores.'); });
-    return () => controller.abort();
-  }, [attempt,directory]);
+  const error = directoryError ? 'No se pudo cargar el directorio de hoteles y proveedores.' : '';
   const updateProviders = (providers: PackageOperationsFormValue['providers']) => onChange({ ...value, providers, costsComplete: false });
   const linked = new Map<string, string[]>();
   for (const { addonId, providerId } of value.addonProviders ?? []) {
@@ -62,7 +46,7 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
         </header>
         {error ? <div className="admin-operation-catalog-error">
           <p role="alert">{error}</p>
-          <Button type="button" variant="outline" onClick={() => { setError(''); retry(); }}>Reintentar</Button>
+          <Button type="button" variant="outline" onClick={retry}>Reintentar</Button>
         </div> : <p role="status" className="admin-operation-description">Cargando el directorio…</p>}
       </section>}
 

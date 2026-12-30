@@ -42,6 +42,8 @@ import { humanizeExcursionType, type ExcursionTypeOption } from '@/lib/packages/
 
 export type PackageFormProps = {
   directory?: import('@/lib/operations/types').Counterparty[];
+  directoryError?: boolean;
+  retryDirectory?: () => void;
   onDiscard?: () => void;
   problem?: { path: string; index?: number };
   mode: 'create' | 'edit';
@@ -824,6 +826,8 @@ export default function PackageForm(props: PackageFormProps) {
         <div id="editor-operations">
           <PackageOperationsEditor
             directory={props.directory}
+            directoryError={props.directoryError}
+            retryDirectory={props.retryDirectory}
             addons={addons}
             value={watch('operations') ?? EMPTY_PACKAGE_OPERATIONS}
             onChange={(value) => setValue('operations', value, { shouldDirty: true, shouldValidate: true })}

@@ -465,6 +465,8 @@ export default function PackageWorkspace({
           ) : (
             <PackageOperationsEditor
               directory={form.directory}
+              directoryError={form.directoryError}
+              retryDirectory={form.retryDirectory}
               readOnly
               value={v.operations ?? EMPTY_PACKAGE_OPERATIONS}
               onChange={() => {}}

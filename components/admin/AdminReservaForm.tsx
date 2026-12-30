@@ -18,6 +18,7 @@ import { adminDateLabel, argentinaDateKey } from '@/lib/admin/dates';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EMPTY_RESERVATION_OPERATIONS, type ReservationOperationsInput, type Counterparty } from '@/lib/operations/types';
 import { useRouter } from 'next/navigation';
+import { invalidateAdminData } from '@/lib/admin/session-cache';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -674,6 +675,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
         throw new Error(detailMessage);
       }
 
+      invalidateAdminData();
       const payload = await response.json();
       if (typeof payload.id !== 'string' || !payload.id) throw new Error('No pudimos identificar la reserva. Reintentá el guardado.');
       if (payload.notificationWarning) toast.warning(payload.notificationWarning);

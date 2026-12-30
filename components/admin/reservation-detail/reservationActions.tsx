@@ -9,6 +9,7 @@ import { reservationBusinessStatus, reservationServiceExecuted } from '@/lib/res
 import { reservationExtraLineAmount } from '@/lib/reservas/extra-pricing';
 import { reservationProviderRateSchema } from '@/lib/operations/schemas';
 import { operationsFetch } from '@/lib/operations/client';
+import { invalidateAdminData } from '@/lib/admin/session-cache';
 import type { SellerCorrectionConfirmation } from '@/lib/operations/seller-correction';
 import {
   customerDraftFrom,
@@ -170,6 +171,7 @@ export function reservationActions(state: LoadedReservation) {
     });
     const result = await response.json().catch(() => null);
     if (!response.ok) throw new Error(result?.error || 'No se pudieron guardar los cambios');
+    invalidateAdminData();
     return result;
   };
 

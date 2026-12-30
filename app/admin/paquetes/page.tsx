@@ -1,15 +1,15 @@
 'use client';
 
 import { useEffect, useState, useMemo } from 'react';
-import { collection, getDocs, doc, orderBy, query, getDoc } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import { writeAdminCatalog } from '@/lib/admin/catalog-write';
 import { db } from '@/lib/firebase';
 import { Paquete } from '@/types';
 import { deleteBlobByKey, getBlobKeyFromUrl } from '@/lib/utils/blob';
 import { duplicatePaquete } from '@/lib/duplicatePaquete';
 import { revalidateFrontPaths } from '@/lib/revalidate';
-import { fetchActiveCategorias } from '@/lib/packages/admin-queries';
-import { syncPackageCategoryData } from '@/lib/packages/category-utils';
+import { loadPackageList, packageList, type PackageRow } from '@/lib/packages/admin-list';
+import { preloadPackageDirectory } from '@/components/admin/usePackageDirectory';
 import ProtectedRoute from '@/components/admin/ProtectedRoute';
 import AdminLayout from '@/components/admin/AdminLayout';
 import AdminPagination from '@/components/admin/AdminPagination';
@@ -33,7 +33,7 @@ import {
 
 type SortState = { key: string; direction: 'asc' | 'desc'; mode: 'default' | 'custom' };
 
-function matchesSearch(paquete: Paquete, searchTerm: string) {
+function matchesSearch(paquete: PackageRow, searchTerm: string) {
   if (!searchTerm.trim()) return true;
   const searchLower = searchTerm.toLowerCase().trim();
   return (
@@ -44,7 +44,7 @@ function matchesSearch(paquete: Paquete, searchTerm: string) {
   );
 }
 
-function sortPaquetes(items: Paquete[], sort: SortState) {
+function sortPaquetes(items: PackageRow[], sort: SortState) {
   const dir = sort.direction === 'asc' ? 1 : -1;
   const key = sort.key;
   const copy = [...items];
@@ -84,8 +84,8 @@ function sortPaquetes(items: Paquete[], sort: SortState) {
 }
 
 export default function PaquetesPage() {
-  const [paquetes, setPaquetes] = useState<Paquete[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [paquetes, setPaquetes] = useState<PackageRow[]>(() => packageList.peek()?.rows ?? []);
+  const [loading, setLoading] = useState(() => !packageList.peek());
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [duplicateId, setDuplicateId] = useState<string | null>(null);
   const [duplicating, setDuplicating] = useState(false);
@@ -105,14 +105,8 @@ export default function PaquetesPage() {
 
   const fetchPaquetes = async () => {
     try {
-      const [snapshot, categorias] = await Promise.all([
-        getDocs(query(collection(db, 'paquetes'), orderBy('orden', 'asc'))),
-        fetchActiveCategorias(),
-      ]);
-      const data = snapshot.docs.map((doc) =>
-        syncPackageCategoryData({ id: doc.id, ...doc.data() } as Paquete, categorias)
-      );
-      setPaquetes(data);
+      const { rows } = await loadPackageList();
+      setPaquetes(rows);
     } catch (error) {
       console.error('Error fetching paquetes:', error);
       toast.error('Error al cargar paquetes');
@@ -174,7 +168,7 @@ export default function PaquetesPage() {
 
       await writeAdminCatalog('paquetes', [{ action: 'delete', id: deleteId }]);
       toast.success('Paquete eliminado correctamente');
-      fetchPaquetes();
+      setPaquetes(previous => previous.filter(item => item.id !== deleteId));
     } catch (error) {
       console.error('Error deleting paquete:', error);
       toast.error('Error al eliminar paquete');
@@ -221,7 +215,7 @@ export default function PaquetesPage() {
 
   const paquetesOrdenados = useMemo(() => {
     return sortPaquetes(paquetesFiltrados, sort);
-  }, [paquetesFiltrados, sort.direction, sort.key]);
+  }, [paquetesFiltrados, sort]);
 
   // Paginación
   const paquetesPaginados = useMemo(() => {
@@ -234,6 +228,11 @@ export default function PaquetesPage() {
   useEffect(() => {
     setCurrentPage(1);
   }, [searchTerm]);
+
+  useEffect(() => {
+    const last = Math.max(1, Math.ceil(paquetesOrdenados.length / itemsPerPage));
+    setCurrentPage(page => Math.min(page, last));
+  }, [paquetesOrdenados.length, itemsPerPage]);
 
   if (loading) {
     return (
@@ -323,7 +322,8 @@ export default function PaquetesPage() {
             renderActionLinks={(item, editHref) => (
               <>
                 <Button asChild variant="ghost" size="icon-sm">
-                  <Link href={editHref} aria-label={`Ver ${item.titulo}`} title="Ver excursión">
+                  <Link href={editHref} onMouseEnter={preloadPackageDirectory} onFocus={preloadPackageDirectory}
+                    aria-label={`Ver ${item.titulo}`} title="Ver excursión">
                     <Eye aria-hidden="true" />
                   </Link>
                 </Button>
@@ -455,9 +455,9 @@ export default function PaquetesPage() {
                 )
               },
             ]}
-            onItemsChange={(newItems) => {
-              setPaquetes(newItems);
-              fetchPaquetes(); // Recargar después de guardar
+            onItemsChange={() => {
+              packageList.clear();
+              void fetchPaquetes();
             }}
             onDelete={setDeleteId}
             onDuplicate={setDuplicateId}

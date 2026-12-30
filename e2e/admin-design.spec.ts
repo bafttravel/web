@@ -1402,6 +1402,7 @@ test('payment detail opens from every tab and highlights the movement selected i
 test('Adicionales: configura proveedor al crear y valida el porcentaje', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/e2e/admin-design?screen=excursion-create#adicionales-section');
+  await expect(page.getByRole('link', { name: 'Adicionales', exact: true })).toHaveAttribute('aria-current', 'location');
   await page.getByRole('button', { name: 'Agregar adicional', exact: true }).click();
   await page.getByRole('link', { name: 'Ir a Operación y costos' }).click();
   await page.getByRole('button', { name: 'Agregar proveedor', exact: true }).click();
@@ -1422,6 +1423,10 @@ test('Adicionales: configura proveedor al crear y valida el porcentaje', async (
 });
 
 test('Adicionales: asigna distintos proveedores y porcentajes en una misma excursión', async ({ page }) => {
+  const requests: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/admin/counterparties') requests.push(request.url());
+  });
   await page.setViewportSize({ width: 1500, height: 900 });
   await page.goto('/e2e/admin-design?screen=excursion-edit#editor-operations');
   await page.getByRole('button', { name: 'Editar paquete' }).click();
@@ -1462,6 +1467,7 @@ test('Adicionales: asigna distintos proveedores y porcentajes en una misma excur
   await boats.getByRole('combobox').selectOption('usual');
   await expect(guides.getByRole('spinbutton')).toHaveValue('80');
   await expect(toggle).toContainText('1 de 2');
+  expect(requests).toHaveLength(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 

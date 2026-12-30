@@ -6,10 +6,11 @@ import { ArrowCounterClockwise, ArrowDownLeft, ArrowUpRight, Buildings, Clock, C
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { operationsFetch } from '@/lib/operations/client';
+import { adminResource } from '@/lib/admin/session-cache';
 import { getAuthInstance } from '@/lib/firebase';
 import { buildHotelAccounts, canSettleHotelReservation, hotelAccountTotals, type HotelAccountFilter, type HotelAccountMovement } from '@/lib/operations/hotel-accounts';
 import { providerPaymentTotals, type ProviderPaymentRow } from '@/lib/operations/provider-payments';
-import { paymentScope, paymentStates, type FinanceData } from '@/lib/operations/payment-list';
+import { paymentIndex, paymentScope, paymentStates, type FinanceData } from '@/lib/operations/payment-list';
 import { paymentTable, type PaymentOrder } from '@/lib/operations/payment-table';
 import { PaymentOrderSelect } from './PaymentSort';
 import { currencySchema } from '@/lib/operations/schemas';
@@ -33,6 +34,7 @@ import type { HotelAccountSection } from './HotelAccountDetail';
 type Obligation = FinanceData['obligations'][number];
 const paymentSectionIcons = { proveedores: Handshake, 'cuentas-hoteles': Buildings, liquidaciones: FileText };
 const loadFinancials = () => operationsFetch<{ currencies: FinanceData[] }>('/api/admin/finanzas?currency=all');
+const financials = adminResource<Awaited<ReturnType<typeof loadFinancials>>>(15_000);
 const loadReservationDetail: FinanceDetailLoader = (target, signal) => {
   const params = new URLSearchParams(target.reservationId ? { reserva: target.reservationId } : { movimiento: target.movementId ?? '' });
   return operationsFetch<FinanceReservationDetail>(`/api/admin/finanzas/detalle?${params}`, { signal });
@@ -42,7 +44,8 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   loader?: typeof loadFinancials; detailLoader?: FinanceDetailLoader; preview?: boolean; initialView?: PaymentView; initialHotelFilter?: HotelAccountFilter;
 }) {
   const [currency, setCurrency] = useState('all');
-  const [currencies, setCurrencies] = useState<FinanceData[] | null>(null);
+  const shared = !preview && loader === loadFinancials;
+  const [currencies, setCurrencies] = useState<FinanceData[] | null>(() => shared ? financials.peek()?.currencies ?? null : null);
   const [operationCurrency, setOperationCurrency] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -66,16 +69,16 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   const detailTrigger = useRef<HTMLButtonElement>(null);
   const settlementTrigger = useRef<HTMLElement | null>(null);
   const sequence = useRef(0);
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = true) => {
     const n = ++sequence.current; setLoading(true); setError('');
-    try { const result = await loader(); if (n === sequence.current) setCurrencies(result.currencies); }
+    try { const result = await (shared ? financials.read(loader, force) : loader()); if (n === sequence.current) setCurrencies(result.currencies); }
     catch (e) { if (n === sequence.current) { setError(e instanceof Error ? e.message : 'No se pudieron cargar los pagos'); setCurrencies(null); } }
     finally { if (n === sequence.current) setLoading(false); }
-  }, [loader]);
-  useEffect(() => { void load(); }, [load]);
+  }, [loader, shared]);
+  useEffect(() => { void load(false); }, [load]);
   useEffect(() => {
     if (preview || settlement) return;
-    const onFocus = () => { void load(); };
+    const onFocus = () => { if (!document.hidden) void load(false); };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [settlement, load, preview]);
@@ -86,23 +89,27 @@ export default function FinanceManager({ loader = loadFinancials, detailLoader =
   const isHotelAccounts = view === 'cuentas-hoteles';
   const isLiquidation = view === 'liquidaciones';
   const hasFilters = party || vendor || excursion || extras.length > 0 || departureFrom || departureTo || query || currency !== 'all' || grouped || settled !== 'all' || order !== 'default';
-  const scopes = useMemo(() => (currencies ?? []).filter(item => currency === 'all' || item.currency === currency)
-    .map(item => paymentScope(currency === 'all' ? item : { ...item, hotelCurrencyReview: [] },
-      { view, grouped, party, vendor, excursion, extras, from: departureFrom, to: departureTo, query })),
-  [currencies, currency, view, grouped, party, vendor, excursion, extras, departureFrom, departureTo, query]);
+  const books = useMemo(() => (currencies ?? []).filter(item => currency === 'all' || item.currency === currency)
+    .map(item => {
+      const data = currency === 'all' ? item : { ...item, hotelCurrencyReview: [] };
+      return { data, index: paymentIndex(data, isProvider) };
+    }), [currencies, currency, isProvider]);
+  const scopes = useMemo(() => books.map(({ data, index }) => paymentScope(data,
+    { view, grouped, party, vendor, excursion, extras, from: departureFrom, to: departureTo, query }, index)),
+  [books, view, grouped, party, vendor, excursion, extras, departureFrom, departureTo, query]);
   const extraOptions = useMemo(() => {
     const names = new Set(extras.filter(key => key.startsWith('name:')).map(key => key.slice(5)));
-    for (const scope of scopes) {
-      const rows = view === 'proveedores' ? scope.providers : view === 'liquidaciones' ? scope.data.baftravelLiquidation.reservations
-        : [...scope.data.obligations.filter(row => row.type === 'hotel'), ...scope.data.hotelCurrencyReview];
+    for (const { data, index } of books) {
+      const rows = view === 'proveedores' ? index.providers : view === 'liquidaciones' ? data.baftravelLiquidation.reservations
+        : [...data.obligations.filter(row => row.type === 'hotel'), ...data.hotelCurrencyReview];
       for (const row of rows) {
         if (excursion && row.excursion !== excursion) continue;
-        for (const name of scope.reservationInfo.get(row.reservationId)?.extraNames ?? []) names.add(name);
+        for (const name of index.reservationInfo.get(row.reservationId)?.extraNames ?? []) names.add(name);
       }
     }
     return [{ value: '', label: 'Todos' }, { value: 'with', label: 'Con adicionales' }, { value: 'without', label: 'Sin adicionales' },
       ...[...names].sort((a, b) => a.localeCompare(b, 'es')).map(label => ({ value: `name:${label}`, label }))];
-  }, [scopes, extras, excursion, view]);
+  }, [books, extras, excursion, view]);
   const toggleExtra = (key: string) => setExtras(previous => {
     if (!key) return [];
     if (previous.includes(key)) return previous.filter(item => item !== key);

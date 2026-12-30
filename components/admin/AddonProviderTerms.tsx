@@ -1,37 +1,17 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ArrowRight, ChevronDown, Info, Truck } from 'lucide-react';
 import type { PackageFormProps } from './PackageForm';
 import type { AddonFormItem } from '@/lib/packages/package-addons';
-import { EMPTY_PACKAGE_OPERATIONS, type Counterparty } from '@/lib/operations/types';
-import { operationsFetch } from '@/lib/operations/client';
+import { EMPTY_PACKAGE_OPERATIONS } from '@/lib/operations/types';
 import { providerRuleForCurrency } from '@/lib/operations/provider-terms';
 import { providerRuleLabel } from '@/lib/operations/reservation-provider';
 import { providerSplit } from '@/lib/operations/calculations';
-import { useCatalogRefresh } from './useCatalogRefresh';
-
-function useDirectory(form: PackageFormProps, enabled = true) {
-  const [loaded, setLoaded] = useState<Counterparty[]>();
-  const directory = form.directory ?? loaded;
-  const [failed, setFailed] = useState(false);
-  const { attempt, retry } = useCatalogRefresh(enabled && !form.directory);
-  useEffect(() => {
-    if (!enabled || form.directory) return;
-    const controller = new AbortController();
-    operationsFetch<{ counterparties: Counterparty[] }>('/api/admin/counterparties', { signal: controller.signal })
-      .then(result => {
-        if (!controller.signal.aborted) { setLoaded(result.counterparties); setFailed(false); }
-      })
-      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
-    return () => controller.abort();
-  }, [form.directory, attempt, enabled]);
-  return { directory, failed, retry };
-}
 
 export function AddonProviderList({ form, disabled }: { form: PackageFormProps; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
-  const { directory, failed, retry } = useDirectory(form, open && form.addons.length > 1);
+  const { directory, directoryError: failed, retryDirectory: retry } = form;
   const terms = form.watch('operations')?.addonProviders ?? [];
   if (form.addons.length < 2) return null;
   const assigned = form.addons.filter(item => terms.some(term => term.addonId === item.id)).length;
@@ -47,9 +27,9 @@ export function AddonProviderList({ form, disabled }: { form: PackageFormProps; 
     {open && <div className="space-y-2 px-3 pb-3 text-sm">
       <p>En cada reserva se aplica solo la tarifa del proveedor elegido. Los demás importes son alternativas.</p>
       <a className="text-indigo-700 underline" href="#editor-operations">Ir a Operación y costos</a>
-      {failed ? <p role="alert">No se pudo cargar el directorio. <button type="button" onClick={retry}>Reintentar</button></p>
+      {failed && !directory ? <p role="alert">No se pudo cargar el directorio. <button type="button" onClick={retry}>Reintentar</button></p>
         : !directory ? <p role="status">Cargando proveedores…</p>
-        : form.addons.map((item, index) => <AddonProviderTerms key={item.id} form={{ ...form, directory }}
+        : form.addons.map((item, index) => <AddonProviderTerms key={item.id} form={form}
           item={item} readOnly={disabled} rowTitle={`${index + 1}. ${item.title.trim() || 'Adicional sin título'}`} />)}
       <p className="text-xs">Los cambios se aplican al guardar la excursión, incluidas las reservas anteriores.</p>
     </div>}
@@ -59,7 +39,7 @@ export function AddonProviderList({ form, disabled }: { form: PackageFormProps; 
 export default function AddonProviderTerms({ form, item, readOnly = false, rowTitle }: {
   form: PackageFormProps; item: AddonFormItem; readOnly?: boolean; rowTitle?: string;
 }) {
-  const { directory, failed, retry } = useDirectory(form);
+  const { directory, directoryError: failed, retryDirectory: retry } = form;
   const operations = form.watch('operations') ?? EMPTY_PACKAGE_OPERATIONS;
   const terms = operations.addonProviders ?? [];
   const custom = terms.filter(row => row.addonId === item.id);
@@ -83,8 +63,8 @@ export default function AddonProviderTerms({ form, item, readOnly = false, rowTi
       <span className="text-xs text-slate-600">Venta: {money(price)}</span>
     </div>
     {!rowTitle && <p className="text-xs leading-relaxed text-slate-600">Se aplica solo la tarifa del proveedor elegido en la reserva. La tarifa habitual incluye el adicional en el cálculo de la excursión.</p>}
-    {failed ? <p role="alert">No se pudo cargar el directorio. <button type="button" className="underline" onClick={retry}>Reintentar</button></p>
-      : !directory ? <p role="status">Cargando proveedores…</p>
+    {failed && <p role="alert">No se pudo actualizar el directorio. <button type="button" className="underline" onClick={retry}>Reintentar</button></p>}
+    {!directory ? !failed && <p role="status">Cargando proveedores…</p>
       : !providers.length ? <p>{linked.size ? 'No hay proveedores activos vinculados.' : 'Todavía no hay proveedores vinculados a esta excursión.'}</p>
       : providers.map(({ id, name }) => {
         const term = custom.find(row => row.providerId === id);

@@ -87,22 +87,36 @@ type FinanceObligation = {
   paymentExcess?: number; receiptExcess?: number;
 };
 
-export function buildFinancialDashboard(data: ReportData, currency: string) {
+/** Each reservation has one currency. Reuse only within a single request. */
+export function paymentCalculations(data: ReportData) {
+  const payments = groupByReservation(data.payments);
+  const ledger = groupByReservation(data.ledger);
+  const active = groupByReservation(effectiveLedger(data.ledger));
+  const amounts = new Map<string, ReturnType<typeof reservationFinancials>>();
+  return {
+    active,
+    forReservation(row: BusinessReservation) {
+      let result = amounts.get(row.id);
+      if (!result) {
+        result = reservationFinancials(row, payments.get(row.id) ?? [], ledger.get(row.id) ?? []);
+        amounts.set(row.id, result);
+      }
+      return result;
+    },
+  };
+}
+
+export function buildFinancialDashboard(data: ReportData, currency: string, calculations = paymentCalculations(data), includeCash = true) {
   const reservations = sortFinanceRecordsByCreation(data.reservations.filter((r) => {
     const code = currencyCode(r.currency);
     return code && code === currency;
   }));
-  const activeLedger = effectiveLedger(data.ledger);
-  const paymentsByReservation = groupByReservation(data.payments);
-  const ledgerByReservation = groupByReservation(data.ledger);
-  const activeByReservation = groupByReservation(activeLedger);
   const netSales = new Map<string, number | null>();
   const obligations = reservations.flatMap((r) => {
-    const payments = paymentsByReservation.get(r.id) ?? [];
-    const f = reservationFinancials(r, payments, ledgerByReservation.get(r.id) ?? []);
+    const f = calculations.forReservation(r);
     const { netSale } = f;
     netSales.set(r.id, netSale);
-    const active = activeByReservation.get(r.id) ?? [];
+    const active = calculations.active.get(r.id) ?? [];
     const rows: FinanceObligation[] = [];
     if (r.operations?.sellerHotelId) rows.push({ id: `${r.id}:hotel`, reservationId: r.id, reservationCode: r.reservationCode || 'Sin código', counterpartyId: r.operations.sellerHotelId, name: r.operations.sellerHotelName, type: 'hotel', date: r.date, excursion: r.packageTitle ?? r.experienceTitle ?? '', customer: r.customerName ?? '', people: r.people, payable: f.hotelPayable, receivable: f.hotelReceivable, provisional: f.hotelPaymentProvisional, receiptStatus: hotelReceiptStatus(f),
       netSale, paymentExcess: f.hotelPaymentProvisional ? undefined : f.hotelPaymentExcess,
@@ -125,8 +139,8 @@ export function buildFinancialDashboard(data: ReportData, currency: string) {
     const row = balances.get(o.counterpartyId) ?? { HotelId: o.counterpartyId, Hotel: o.name, 'BAFT debe': 0, 'Hotel debe': 0, Saldo: 0 };
     row['BAFT debe'] = Number(row['BAFT debe']) + o.payable; row['Hotel debe'] = Number(row['Hotel debe']) + o.receivable; row.Saldo = Number(row['Hotel debe']) - Number(row['BAFT debe']); balances.set(o.counterpartyId, row);
   });
-  const reservationsById = new Map(data.reservations.map((r) => [r.id, r]));
-  const cash = [
+  const reservationsById = new Map(includeCash ? data.reservations.map((r) => [r.id, r] as const) : []);
+  const cash = !includeCash ? [] : [
     ...data.payments.filter((p) => !!currencyCode(p.currency) && currencyCode(p.currency) === currency && recordedPaymentCollector(reservationsById.get(p.reservationId)?.operations?.sellerHotelId, p) !== 'hotel' && !['credit_balance', 'saldo_a_favor'].includes(p.method) && signedPayment(p) !== 0).map((p) => ({ id: p.id, date: dateKey(p.occurredAt ?? p.createdAt), method: p.method, amount: signedPayment(p), note: signedPayment(p) < 0 ? 'Devolución de reserva' : 'Cobro de reserva', reservationId: p.reservationId, counterpartyId: reservationsById.get(p.reservationId)?.operations?.sellerHotelId ?? '', receiptUrl: '' })),
     ...data.ledger.filter((e) => !!currencyCode(e.currency) && currencyCode(e.currency) === currency && e.kind !== 'offset').map((e) => {
       const original = e.kind === 'reversal' ? data.ledger.find((x) => x.id === e.reversalOf) : e;
@@ -419,20 +433,16 @@ export function reservationLiquidation(
   };
 }
 
-export function buildBaftravelLiquidation(data: ReportData, currency: string): BaftravelLiquidationData {
+export function buildBaftravelLiquidation(data: ReportData, currency: string, calculations = paymentCalculations(data)): BaftravelLiquidationData {
   const matchingReservations = data.reservations.filter((reservation) =>
     currencyCode(reservation.currency) === currency && reservation.status !== 'cancelled' && reservation.status !== 'pending',
   );
-  const paymentGroups = groupByReservation(data.payments);
-  const movementGroups = groupByReservation(data.ledger);
   const hotelNames = new Map(data.counterparties.filter(({ kind }) => kind === 'hotel').map(({ id, name }) => [id, name]));
   const providerNames = new Map(data.counterparties.filter(({ kind }) => kind === 'provider').map(({ id, name }) => [id, name]));
   const reservations = sortFinanceRecordsByCreation(matchingReservations)
     .map((reservation) => {
-      const payments = paymentGroups.get(reservation.id) ?? [];
-      const ledger = movementGroups.get(reservation.id) ?? [];
-      const active = effectiveLedger(ledger);
-      const finance = reservationFinancials(reservation, payments, ledger);
+      const active = calculations.active.get(reservation.id) ?? [];
+      const finance = calculations.forReservation(reservation);
       return {
         reservationId: reservation.id,
         reservationCode: reservation.reservationCode || 'Sin código',

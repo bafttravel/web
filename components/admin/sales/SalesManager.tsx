@@ -10,6 +10,7 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { operationsDownload, operationsFetch } from '@/lib/operations/client';
+import { adminResource, adminSession } from '@/lib/admin/session-cache';
 import { paymentMoneyFormatter } from '@/lib/admin/payments';
 import { salesViews } from '@/lib/admin/sales-page';
 import { filterSales, initialSalesFilters, salesOptions, type SalesRow, type SalesFilters as Filters } from '@/lib/admin/sales-workspace';
@@ -24,17 +25,23 @@ const views = {
 type Confirmation = { kind: 'cancel' | 'delete'; row: SalesRow } | { kind: 'bulk'; ids: string[] };
 type ReturnState = { filters: Filters; expanded: string; key: string; offset: number; scroll: number };
 // Keep search and position in this tab only while visiting a reservation.
-let returnState: ReturnState | undefined;
+let returnState: (ReturnState & { session: object | null }) | undefined;
+const sales = adminResource<SalesRow[]>(15_000);
 
-async function loadSales(signal: AbortSignal) {
-  const rows: SalesRow[] = [];
-  let cursor = '';
-  do {
-    const batch = await operationsFetch<{ rows: SalesRow[]; next: { reservas: string; orders: string } | null }>(
-      `/api/admin/ventas?workspace=1${cursor}`, { signal });
+type SalesPage = { rows: SalesRow[]; next: { reservas: string; orders: string } | null };
+const firstPage = adminResource<SalesPage>(0);
+const salesPath = '/api/admin/ventas?workspace=1';
+
+async function loadSales(first: SalesPage) {
+  const rows = [...first.rows];
+  let next = first.next;
+  const session = adminSession();
+  while (next) {
+    if (session !== adminSession()) throw new Error('La sesión cambió.');
+    const batch = await operationsFetch<SalesPage>(`${salesPath}&${new URLSearchParams(next)}`);
     rows.push(...batch.rows);
-    cursor = batch.next ? `&${new URLSearchParams(batch.next)}` : '';
-  } while (cursor && !signal.aborted);
+    next = batch.next;
+  }
   return rows;
 }
 
@@ -80,7 +87,9 @@ function Totals({ summary }: { summary: ReturnType<typeof filterSales>['summary'
 }
 
 export default function SalesManager({ preview }: { preview?: SalesRow[] }) {
-  const [data, setData] = useState<SalesRow[]>();
+  const [data, setData] = useState<SalesRow[] | undefined>(() => preview ?? sales.peek());
+  const [complete, setComplete] = useState(() => !!data);
+  const partial = !!data && !complete;
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
@@ -93,7 +102,7 @@ export default function SalesManager({ preview }: { preview?: SalesRow[] }) {
   const [restoring, setRestoring] = useState<ReturnState>();
   const result = useMemo(() => filterSales(data ?? [], filters), [data, filters]);
   const options = useMemo(() => salesOptions(data ?? []), [data]);
-  const refresh = () => setReload(n => n + 1);
+  const refresh = () => { firstPage.clear(); sales.clear(); setReload(n => n + 1); };
   const update = (patch: Partial<Filters>) => {
     setFilters(previous => ({ ...previous, ...patch }));
     if (!patch.order) { setSelected(new Set()); expand(''); }
@@ -101,35 +110,47 @@ export default function SalesManager({ preview }: { preview?: SalesRow[] }) {
   function remember(key: string) {
     if (preview) return;
     const offset = document.querySelector(`[data-sale="${CSS.escape(key)}"]`)?.getBoundingClientRect().top ?? 80;
-    returnState = { filters, expanded, key, offset, scroll: window.scrollY };
+    returnState = { filters, expanded, key, offset, scroll: window.scrollY, session: adminSession() };
   }
   useEffect(() => {
     if (preview) return;
-    if (returnState) {
+    if (returnState && returnState.session === adminSession()) {
       setRestoring(returnState);
       setFilters(returnState.filters);
       expand(returnState.expanded);
-      returnState = undefined;
     }
-    const onReturn = () => { if (document.visibilityState === 'visible') refresh(); };
+    returnState = undefined;
+    const onReturn = () => { if (document.visibilityState === 'visible') setReload(n => n + 1); };
     document.addEventListener('visibilitychange', onReturn);
     return () => document.removeEventListener('visibilitychange', onReturn);
   }, [preview]);
   useEffect(() => {
-    if (preview) { setData(preview); return; }
+    if (preview) { setData(preview); setComplete(true); return; }
     const controller = new AbortController();
     const { signal } = controller;
     setRefreshing(true);
     setError('');
-    loadSales(signal).then(rows => {
+    async function load() {
+      const cached = sales.fresh();
+      if (cached) return cached;
+      const first = await firstPage.read(() => operationsFetch<SalesPage>(salesPath));
       if (signal.aborted) return;
+      if (first.next && first.rows.length) {
+        setData(previous => previous ?? first.rows);
+      }
+      return sales.read(() => loadSales(first));
+    }
+    load().then(rows => {
+      if (signal.aborted) return;
+      if (!rows) return;
+      setComplete(true);
       setData(rows);
     }).catch(() => { if (!signal.aborted) setError('No se pudieron actualizar las ventas.'); })
       .finally(() => { if (!signal.aborted) setRefreshing(false); });
     return () => controller.abort();
   }, [preview, reload]);
   useEffect(() => {
-    if (!data || !restoring) return;
+    if (!data || partial || !restoring) return;
     const { key, offset, scroll } = restoring;
     const frame = requestAnimationFrame(() => {
       const row = document.querySelector(`[data-sale="${CSS.escape(key)}"]`);
@@ -137,7 +158,7 @@ export default function SalesManager({ preview }: { preview?: SalesRow[] }) {
       setRestoring(undefined);
     });
     return () => cancelAnimationFrame(frame);
-  }, [data, restoring]);
+  }, [data, partial, restoring]);
 
   const select = (ids: string[], checked: boolean) => setSelected(previous => {
     const next = new Set(previous);
@@ -227,7 +248,7 @@ export default function SalesManager({ preview }: { preview?: SalesRow[] }) {
       {salesViews.map(view => {
         const { name, icon: Icon } = views[view];
         return <button key={view} aria-current={result.view === view ? 'page' : undefined} onClick={() => update({ view })}>
-          <Icon size={17} aria-hidden="true" /><span>{name}</span><b>{data ? result.counts[view] : '–'}</b>
+          <Icon size={17} aria-hidden="true" /><span>{name}</span><b>{data && !partial ? result.counts[view] : '–'}</b>
         </button>;
       })}
       {refreshing && <span className="admin-payment-refresh" role="status"><span className="sr-only">Actualizando ventas</span></span>}
@@ -237,9 +258,10 @@ export default function SalesManager({ preview }: { preview?: SalesRow[] }) {
       {[240, 100, 320].map(height => <div key={height} className="rounded-xl bg-white" style={{ height }} />)}
     </div>}
     {data && <>
-      <SalesFilters {...{ filters, update, options, result, exportExcel, exporting }} />
+      {partial && <p role="status" className="admin-caption">{error ? 'Listado incompleto.' : 'Cargando el resto de las ventas…'} Los totales y Excel estarán disponibles al completar la carga.</p>}
+      <SalesFilters {...{ filters, update, options, result, exportExcel, exporting }} incomplete={partial || !!error || refreshing} />
       {result.rows.length ? <>
-        <Totals summary={result.summary} />
+        {!partial && <Totals summary={result.summary} />}
         {visibleSelection.size > 0 && <div className="admin-provider-selection">
           <p role="status">{visibleSelection.size} {visibleSelection.size === 1 ? 'reserva seleccionada' : 'reservas seleccionadas'}</p>
           <Button variant="ghost" disabled={busy} onClick={() => setSelected(new Set())}>Limpiar selección</Button>
@@ -251,7 +273,7 @@ export default function SalesManager({ preview }: { preview?: SalesRow[] }) {
           restoreKey={restoring?.key}
           sort={order => update({ order, direction: filters.order === order && filters.direction === 'asc' ? 'desc' : 'asc' })}
           {...{ filters, expanded, expand, select, remember, action }} />
-      </> : <div className="dash-empty" role="status">No hay ventas para esta selección.
+      </> : !partial && <div className="dash-empty" role="status">No hay ventas para esta selección.
         {!!result.counts.all && <Button variant="outline" onClick={() => update({ view: 'all' })}>Ver en Todas ({result.counts.all})</Button>}
       </div>}
     </>}

@@ -49,6 +49,10 @@ export function resolvePackageCategoryIds(
   paquete: Pick<Paquete, 'categoriaId' | 'categoriaIds' | 'destino' | 'eventoLugar'>,
   categorias: Categoria[]
 ): string[] {
+  return packageCategoryResolver(categorias)(paquete);
+}
+
+export function packageCategoryResolver(categorias: Pick<Categoria, 'id' | 'slug' | 'nombre'>[]) {
   const byId = new Map<string, string>();
   const bySlug = new Map<string, string>();
   const byNombre = new Map<string, string>();
@@ -65,35 +69,21 @@ export function resolvePackageCategoryIds(
     if (nombre) byNombre.set(nombre, id);
   }
 
-  const candidates = [
-    normalizeId(paquete.categoriaId),
-    ...(Array.isArray(paquete.categoriaIds) ? paquete.categoriaIds.map((item) => normalizeId(item)) : []),
-    normalizeText(paquete.destino),
-    normalizeText(paquete.eventoLugar),
-  ].filter(Boolean);
-
-  const resolved = new Set<string>();
-
-  for (const candidate of candidates) {
-    const directId = byId.get(candidate);
-    if (directId) {
-      resolved.add(directId);
-      continue;
+  return (paquete: Pick<Paquete, 'categoriaId' | 'categoriaIds' | 'destino' | 'eventoLugar'>) => {
+    const candidates = [
+      normalizeId(paquete.categoriaId),
+      ...(Array.isArray(paquete.categoriaIds) ? paquete.categoriaIds.map((item) => normalizeId(item)) : []),
+      normalizeText(paquete.destino),
+      normalizeText(paquete.eventoLugar),
+    ].filter(Boolean);
+    const resolved = new Set<string>();
+    for (const candidate of candidates) {
+      const normalized = normalizeText(candidate);
+      const match = byId.get(candidate) ?? bySlug.get(normalized) ?? byNombre.get(normalized);
+      if (match) resolved.add(match);
     }
-
-    const bySlugMatch = bySlug.get(normalizeText(candidate));
-    if (bySlugMatch) {
-      resolved.add(bySlugMatch);
-      continue;
-    }
-
-    const byNameMatch = byNombre.get(normalizeText(candidate));
-    if (byNameMatch) {
-      resolved.add(byNameMatch);
-    }
-  }
-
-  return Array.from(resolved);
+    return Array.from(resolved);
+  };
 }
 
 export function syncPackageCategoryData(
