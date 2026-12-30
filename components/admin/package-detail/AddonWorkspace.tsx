@@ -10,6 +10,7 @@ import { IMAGE_ACCEPT, IMAGE_MAX_SIZE } from '@/lib/admin/files';
 import AdminFilePicker from '../AdminFilePicker';
 import { AddonImporter } from '../AddonsManager';
 import AddonProviderTerms, { AddonProviderList } from '../AddonProviderTerms';
+import { GlobalAddonPicker } from '../ExcursionGlobalAddons';
 import type { PackageFormProps } from '../PackageForm';
 import { Box, Photo } from './Elements';
 
@@ -49,11 +50,13 @@ export function AddonWorkspace({
   const [drag, setDrag] = useState('');
   const currency = form.watch('moneda');
   const rows = items.filter(
-    (x) => (!filter || String(x.enabled) === filter) && x.title.toLowerCase().includes(search.trim().toLowerCase())
+    (x) => (!filter || String(x.enabled && !x.globalInactive) === filter) && x.title.toLowerCase().includes(search.trim().toLowerCase())
   );
   const item = rows.find((x) => x.id === selection) ?? rows[0];
   const index = items.indexOf(item);
   const original = originalAddons.find((x) => x.id === item?.id);
+  const links = form.watch('operations')?.addonLinks ?? [];
+  const linked = links.some(link => link.addonId === item?.id);
   const room = MAX_PACKAGE_ADDONS - items.length;
   const price = (x: AddonFormItem) => '$' + x.price.toLocaleString('es-AR');
   const pick = (id: string) => {
@@ -91,6 +94,7 @@ export function AddonWorkspace({
                 Título *
                 <input
                   id="addon-title"
+                  disabled={linked}
                   maxLength={80}
                   value={item.title}
                   onChange={(e) => {
@@ -111,10 +115,18 @@ export function AddonWorkspace({
                 />
               </label>
               <div className="pk-facts">
-                <label>
-                  Precio por reserva * ({currency})
+                {!linked && <label>
+                  Precio por {item.scope === 'per_booking' ? 'reserva' : 'pasajero'} * ({currency})
                   <FormattedAmountInput value={item.price} onChange={(price) => patch({ price })} />
-                </label>
+                </label>}
+                {!linked && <label>Aplicación
+                  <select value={item.scope ?? 'per_person'} onChange={e => patch({ scope: e.target.value === 'per_booking' ? 'per_booking' : 'per_person' })}>
+                    <option value="per_booking">Por reserva</option><option value="per_person">Por pasajero</option>
+                  </select>
+                </label>}
+                {!linked && <label className="pk-row">Exclusivo de esta excursión
+                  <Switch checked={!!item.exclusive} onCheckedChange={exclusive => patch({ exclusive })} />
+                </label>}
                 <label className="pk-row">
                   Visible en el modal
                   <Switch
@@ -131,15 +143,15 @@ export function AddonWorkspace({
           ) : (
             <>
               <div className="pk-row">
-                Precio por reserva
+                Precio por {item.scope === 'per_booking' ? 'reserva' : 'pasajero'}
                 <b>
                   {currency} {price(item)}
                 </b>
               </div>
               <div className="pk-row">
                 Visible en el modal
-                <span className="pk-pill" data-visible={item.enabled}>
-                  {item.enabled ? 'Visible' : 'Oculto'}
+                <span className="pk-pill" data-visible={item.enabled && !item.globalInactive}>
+                  {item.enabled && !item.globalInactive ? 'Visible' : 'Oculto'}
                 </span>
               </div>
               <div className="pk-row">
@@ -205,7 +217,7 @@ export function AddonWorkspace({
                   Quitar imagen
                 </button>
               )}
-              <button
+              {linked && original ? <small>Para dejar de ofrecerlo, ocultalo y conservá el vínculo histórico.</small> : <button
                 type="button"
                 disabled={reading}
                 className="text-red-700"
@@ -218,7 +230,7 @@ export function AddonWorkspace({
               >
                 <Trash2 size={16} />
                 Eliminar
-              </button>
+              </button>}
             </div>
           )}
         </>
@@ -267,12 +279,13 @@ export function AddonWorkspace({
               }}
             />
           )}
+          {editing && <GlobalAddonPicker form={form} disabled={reading} onAdd={item => add([item])} />}
           {editing && <AddonProviderList form={form} disabled={reading} />}
           <table className="pk-addons">
             <thead>
               <tr>
                 <th>Adicional</th>
-                <th>Precio por reserva</th>
+                <th>Precio unitario</th>
                 <th>Visibilidad</th>
               </tr>
             </thead>
@@ -300,14 +313,14 @@ export function AddonWorkspace({
                       <Photo url={x.image} />
                       <span>
                         {x.title || 'Sin título'}
-                        <small>Orden {items.indexOf(x) + 1}</small>
+                        <small>{links.some(link => link.addonId === x.id) ? 'Global' : x.exclusive ? 'Exclusivo' : 'Local'} · Orden {items.indexOf(x) + 1}</small>
                       </span>
                     </button>
                   </td>
                   <td>{price(x)}</td>
                   <td>
-                    <span className="pk-pill" data-visible={x.enabled}>
-                      {x.enabled ? 'Visible' : 'Oculto'}
+                    <span className="pk-pill" data-visible={x.enabled && !x.globalInactive}>
+                      {x.enabled && !x.globalInactive ? 'Visible' : 'Oculto'}
                     </span>
                   </td>
                 </tr>
@@ -329,7 +342,7 @@ export function AddonWorkspace({
           )}
           <p className="pk-note">
             <Info />
-            Se cobra una sola vez por reserva. El importe neto se incluye en la comisión del hotel.
+            Cada adicional se cobra según su aplicación. La comisión del hotel incluye el importe neto.
           </p>
         </Box>
         {!editing && (

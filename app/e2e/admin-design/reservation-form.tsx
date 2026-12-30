@@ -25,11 +25,10 @@ const packages: Paquete[] = [excursion, {
 }, {
   ...excursion, id: 'fixture-draft', titulo: 'Borrador de excursión', slug: 'fixture-draft', visible: false, manualBookingEnabled: false,
 }];
-const loadAddonPackages = async () => packages;
 const getReservationToken = async () => 'preview-test-token';
 
 /** Real form and pricing engine, synthetic catalog. No real catalog reads or writes. */
 export default function ReservationFormPreview() {
-  return <AdminReservaForm paquetes={packages.filter(isManualBookingEnabled)} loadAddonPackages={loadAddonPackages} loadManualHotels={loadManualReservationFixtureHotels}
+  return <AdminReservaForm paquetes={packages.filter(isManualBookingEnabled)} loadManualHotels={loadManualReservationFixtureHotels}
     getReservationToken={getReservationToken} successRedirect="/e2e/admin-design?screen=reservation-form&created=:id" />;
 }

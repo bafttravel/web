@@ -14,6 +14,7 @@ import { salesChannelLabel } from '@/lib/admin/sales-channels';
 import { ExternalLink, FileDown, Pencil, Ticket } from 'lucide-react';
 import { SiWhatsapp } from 'react-icons/si';
 import ReservationProviderEditor from './ReservationProviderEditor';
+import type { ServiceInfo } from './ReservationAddonServices';
 import { useReservationCatalog } from './ReservationProviderField';
 import { reservationOperationLabels } from '@/lib/admin/reservation-operation-labels';
 import type { ReservationMoneyDetails } from '@/lib/sales/reservation-breakdown';
@@ -21,7 +22,8 @@ import { commissionPaymentMethod } from '@/lib/operations/calculations';
 
 const commissionMethodLabel = (method?: CommissionPaymentMethod | '') => method ? ({ cash: 'Pesos / efectivo', transfer: 'Transferencia / depósito', card: 'Tarjeta de crédito' } satisfies Record<CommissionPaymentMethod, string>)[method] : 'Sin definir';
 
-export default function ReservationOperationsPanel({ reservation, value, onChange, onCancel, payments = [], paymentMethods, statusLink, moneyDetails, disabled = false, downloadPdf = operationsDownload, getProviderToken, mode }: {
+export default function ReservationOperationsPanel({ reservation, value, onChange, onCancel, payments = [], paymentMethods, statusLink, moneyDetails, disabled = false, downloadPdf = operationsDownload, getProviderToken, mode, serviceInfo }: {
+  serviceInfo?: ServiceInfo;
   mode?: 'Resumen' | 'Operación' | 'Documentos' | 'edit';
   reservation: Reservation;
   value: ReservationOperationDraft;
@@ -88,7 +90,7 @@ export default function ReservationOperationsPanel({ reservation, value, onChang
   const editor = editing && <form className="admin-sale-operations-form" onSubmit={(event) => event.preventDefault()}><fieldset disabled={disabled} className="admin-sale-operations-fieldset">
     <ReservationOperationsFields value={value} onChange={onChange} catalog={catalog} existing={reservation.operations} getToken={getProviderToken}
       suggestedCommissionMethod={suggestedCommissionMethod} />
-    <ReservationProviderEditor reservation={reservation} payments={payments} value={value} onChange={onChange} catalog={catalog} />
+    <ReservationProviderEditor reservation={reservation} payments={payments} value={value} onChange={onChange} catalog={catalog} serviceInfo={serviceInfo} />
   </fieldset>
     <div className="admin-sale-inline-hint">Los cambios de esta sección se aplicarán con el botón de guardar.</div>
   </form>;

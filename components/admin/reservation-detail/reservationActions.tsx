@@ -1,12 +1,19 @@
 'use client';
 import { attachReservationFile } from '@/lib/reservas/attachment-client';
 import { resolveAdminMovementDate } from '@/lib/admin/dates';
-import { commissionPaymentMethod, recordedPaymentCollector } from '@/lib/operations/calculations';
+import { commissionPaymentMethod, recordedPaymentCollector, reservationFinancials, type BusinessReservation } from '@/lib/operations/calculations';
+import { addonChoice, addonEditSource, addonRatesRevision, selectedAddonRates } from '@/lib/operations/addon-rates';
+import { proposeAddonChange } from '@/lib/operations/addon-change';
+import { manualGlobalAddon } from '@/lib/operations/global-addons';
+import { providerRatesRevision } from '@/lib/operations/reservation-provider';
+import { EMPTY_RESERVATION_OPERATIONS, type PaymentRecord } from '@/lib/operations/types';
+import { serviceCatalog } from '../ReservationAddonServices';
+import { addonChoiceSchema } from '@/lib/operations/schemas';
 import type { ReservaPaymentEvent } from '@/lib/reservas';
 import type { Reservation } from '@/components/landing-reserva/types';
 import { toast } from 'sonner';
 import { reservationBusinessStatus, reservationServiceExecuted } from '@/lib/reservas/business-status';
-import { reservationExtraLineAmount } from '@/lib/reservas/extra-pricing';
+import { reservationExtraLineAmount, reservationExtraUnitAmount } from '@/lib/reservas/extra-pricing';
 import { reservationProviderRateSchema } from '@/lib/operations/schemas';
 import { operationsFetch } from '@/lib/operations/client';
 import { invalidateAdminData } from '@/lib/admin/session-cache';
@@ -74,6 +81,7 @@ export function reservationActions(state: LoadedReservation) {
     form,
     setForm,
     showAddonForm,
+    saveGlobal,
     setShowAddonForm,
     editingAddonIndex,
     setEditingAddonIndex,
@@ -121,7 +129,7 @@ export function reservationActions(state: LoadedReservation) {
       JSON.stringify(customerPassengers) !== JSON.stringify(originalPassengers));
   const statusDirty = status !== null;
   const savedOperations = operationDraftFrom(reserva);
-  const { providerRate, providerId, ...operationFields } = operationDraft;
+  const { providerRate, providerId, providerName, ...operationFields } = operationDraft;
   const operationFieldsDirty = (Object.keys(operationFields) as Array<keyof typeof operationFields>).some(
     (key) => key !== 'serviceExecuted' && operationFields[key] !== savedOperations[key]
   );
@@ -133,16 +141,77 @@ export function reservationActions(state: LoadedReservation) {
     (vendorId !== String(reserva.referredBy?.vendorId ?? '') || referralCodeDraft !== String(reserva.referredBy?.code ?? ''));
   const currentExtras = Array.isArray(reserva.selectedExtras) ? (reserva.selectedExtras as Array<Record<string, unknown>>) : [];
   const editedExtra = editingAddonIndex === null ? null : (currentExtras[editingAddonIndex] ?? null);
-  const editedAddonAmount = moneyToCents(addonPrice) * (addonScope === 'per_person' ? Math.max(1, reserva.people || 1) : 1);
+  const originalUnit = editedExtra && reservationExtraUnitAmount(editedExtra, reserva.people);
+  // Some historical per-person subtotals do not divide into whole cents.
+  const keepOriginalPrice = editedExtra && addonScope === editedExtra.scope && originalUnit != null &&
+    moneyToCents(addonPrice) === Math.round(originalUnit);
+  const editedAddonAmount = keepOriginalPrice ? Math.round(reservationExtraLineAmount(editedExtra, reserva.people))
+    : moneyToCents(addonPrice) * (addonScope === 'per_person' ? Math.max(1, reserva.people || 1) : 1);
+  const selectedRate = reserva.operations?.addonProviders?.find(t => t.index === editingAddonIndex);
+  const { choice, directory, serviceInfo } = state;
+  const choiceDirty = JSON.stringify(choice) !== JSON.stringify(addonChoice(selectedRate));
   const addonEditDirty = Boolean(
     showAddonForm &&
     editedExtra &&
-    (addonTitle.trim() !== String(editedExtra.label ?? '').trim() ||
-      editedAddonAmount !== reservationExtraLineAmount(editedExtra, reserva.people) ||
+    (choiceDirty || addonTitle.trim() !== String(editedExtra.label ?? '').trim() ||
+      editedAddonAmount !== Math.round(reservationExtraLineAmount(editedExtra, reserva.people)) ||
       addonScope !== (String(editedExtra.scope ?? 'per_booking') === 'per_person' ? 'per_person' : 'per_booking'))
   );
   const addonAddDirty = Boolean(showAddonForm && editingAddonIndex === null && (addonTitle.trim() || addonPrice.trim()));
   const addonDirty = Boolean(pendingAddonRemoval || addonEditDirty || addonAddDirty);
+  const sale = reserva as unknown as BusinessReservation;
+  const records = state.payments.map(p => ({ ...p, reservationId: reserva.id })) as PaymentRecord[];
+  const ledger = serviceInfo?.ledger ?? [];
+  const savedFinance = reservationFinancials(sale, records, ledger);
+  const movementAmount = moneyToCents(form.amount);
+  const previewRecords = showMovementForm && movementAmount > 0
+    ? [...records.filter(p => p.id !== editingMovementId), { id: 'preview', reservationId: reserva.id, method: form.method,
+        movementType: form.movementType, status: form.movementType === 'payment' ? 'paid' : 'recorded', amount: movementAmount, currency: reserva.currency }]
+    : records;
+  const packageId = reserva.packageId || reserva.experienceId;
+  const serviceIndex = pendingAddonRemoval?.index ?? editingAddonIndex ?? currentExtras.length;
+  const editedService = editingAddonIndex === null ? undefined : sale.selectedExtras?.[editingAddonIndex];
+  const serviceSource = editedService ? addonEditSource(editedService, directory.excursions.get(packageId)?.addonProviders, selectedRate)
+    : addonPickedKey || 'manualService';
+  const expectedRates = providerRatesRevision(reserva.operations);
+  const previewServices = () => {
+    const catalog = serviceCatalog(serviceInfo);
+    if (addonDirty) {
+      if (!pendingAddonRemoval && !directory.ready) return { error: 'Esperá a que se carguen los proveedores y las tarifas.' };
+      if (!pendingAddonRemoval && choice && !addonChoiceSchema.safeParse(choice).success)
+        return { error: 'Usá un porcentaje entre 0 y 100 con hasta dos decimales.' };
+      const extras = [...(sale.selectedExtras ?? [])];
+      if (pendingAddonRemoval) extras.splice(serviceIndex, 1);
+      else extras[serviceIndex] = { ...editedExtra, label: addonTitle.trim(), amount: editedAddonAmount,
+        unitAmount: keepOriginalPrice ? originalUnit : moneyToCents(addonPrice), scope: addonScope, source: serviceSource };
+      try {
+        if (addonAddDirty && saveGlobal) manualGlobalAddon({ title: addonTitle, price: moneyToCents(addonPrice) / 100,
+          scope: addonScope, choice, catalogKey: addonPickedKey }, finance.currency);
+        const { after, update } = proposeAddonChange(sale, {
+          extras, index: serviceIndex, choice, removed: !!pendingAddonRemoval,
+          ...(pendingAddonRemoval ? catalog : { parties: directory.parties, excursions: directory.excursions }),
+        }, previewRecords, ledger);
+        return { after, expectedAddonRates: addonRatesRevision(update.operations.addonProviders),
+          choice: addonChoice(update.operations.addonProviders.find(t => t.index === serviceIndex)) };
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : 'Revisá los datos del adicional.' };
+      }
+    }
+    if (providerRate && providerId) {
+      const main = { providerId, name: providerName || 'Nuevo proveedor', rule: providerRate.rule };
+      const rates = selectedAddonRates(sale.selectedExtras, packageId, main, catalog.excursions.get(packageId)?.addonProviders,
+        catalog.excursions, { parties: catalog.parties, previous: sale.operations?.addonProviders });
+      const operations = { ...EMPTY_RESERVATION_OPERATIONS, version: 1 as const, sellerHotelName: '', pickupHotelName: '', commissions: null,
+        ...sale.operations, providers: [main], costsComplete: providerRate.confirmZero, addonProviders: rates };
+      return { after: reservationFinancials({ ...sale, operations }, previewRecords, ledger), expectedAddonRates: addonRatesRevision(rates) };
+    }
+    return {};
+  };
+  const servicePreview = previewServices();
+  const movementPreview = previewRecords !== records
+    ? servicePreview.after ?? reservationFinancials(sale, previewRecords, ledger) : null;
+  const financialPreview = servicePreview.after ?? (currentExtras.length && movementPreview && movementPreview.netSale !== savedFinance.netSale
+    ? movementPreview : null);
   const movementDirty = Boolean(
     editingMovementId || (showMovementForm && (form.amount.trim() || form.reference.trim() || form.message.trim()))
   );
@@ -178,7 +247,7 @@ export function reservationActions(state: LoadedReservation) {
   const cashRefundWithHotel =
     form.movementType === 'refund' && commissionPaymentMethod(form.method) === 'cash' && !!operationFields.sellerHotelId;
 
-  const saveAllChanges = async (sellerCorrection?: SellerCorrectionConfirmation) => {
+  const saveAllChanges = async (sellerCorrection?: SellerCorrectionConfirmation, servicesConfirmed = false) => {
     if (lock.current || stale || !hasUnsavedChanges) return;
     if (customerDirty) {
       if (
@@ -195,6 +264,10 @@ export function reservationActions(state: LoadedReservation) {
     }
     if (operationFieldsDirty && operationFields.pickupType === 'hotel' && !operationFields.pickupHotelId) {
       toast.error('Elegí el hotel donde se retirará al pasajero');
+      return;
+    }
+    if (providerId && !providerRate) {
+      toast.error('Falta configurar la tarifa del proveedor para esta moneda.');
       return;
     }
     if (providerRate) {
@@ -241,8 +314,21 @@ export function reservationActions(state: LoadedReservation) {
         return;
       }
     }
+    if (addonDirty && providerId) {
+      toast.error('Guardá por separado el proveedor principal y los adicionales para revisar cada saldo.');
+      return;
+    }
+    if (servicePreview.error) {
+      toast.error(servicePreview.error);
+      return;
+    }
+    if (financialPreview && !servicesConfirmed && !sellerCorrection) {
+      state.setReviewServices(true);
+      return;
+    }
+    const reviewedRate = providerRate && { ...providerRate, expectedAddonRates: servicePreview.expectedAddonRates };
     if (sellerChanged && !sellerCorrection) {
-      setSellerReview({ reservationId: reserva.id, operations: operationFields, providerId, providerRate });
+      setSellerReview({ reservationId: reserva.id, operations: operationFields, providerId, providerRate: reviewedRate });
       return;
     }
 
@@ -262,7 +348,7 @@ export function reservationActions(state: LoadedReservation) {
             reservationId: reserva.id,
             operations: operationFieldsDirty ? operationFields : undefined,
             providerId,
-            providerRate,
+            providerRate: reviewedRate,
             sellerCorrection,
           }),
         });
@@ -289,6 +375,7 @@ export function reservationActions(state: LoadedReservation) {
       if (pendingAddonRemoval) {
         await patchReservation(token, {
           removeAddonExtra: {
+            expectedRates, expectedAddonRates: servicePreview.expectedAddonRates,
             index: pendingAddonRemoval.index,
             expectedLabel: pendingAddonRemoval.label,
             expectedAmount: pendingAddonRemoval.amount,
@@ -299,6 +386,7 @@ export function reservationActions(state: LoadedReservation) {
       } else if (addonEditDirty && editedExtra && editingAddonIndex !== null) {
         await patchReservation(token, {
           updateAddonExtra: {
+            expectedRates, expectedAddonRates: servicePreview.expectedAddonRates, choice: servicePreview.choice,
             index: editingAddonIndex,
             expectedLabel: String(editedExtra.label ?? ''),
             expectedAmount: Number(editedExtra.amount ?? 0),
@@ -317,6 +405,8 @@ export function reservationActions(state: LoadedReservation) {
       } else if (addonAddDirty) {
         await patchReservation(token, {
           addAddonExtra: { title: addonTitle.trim().slice(0, 120), price: moneyToCents(addonPrice) / 100, scope: addonScope,
+            ...(saveGlobal && { saveGlobal: true }),
+            expectedRates, expectedAddonRates: servicePreview.expectedAddonRates, choice: servicePreview.choice,
             ...(addonPickedKey && { catalogKey: addonPickedKey }) },
         });
         setShowAddonForm(false);
@@ -495,6 +585,7 @@ export function reservationActions(state: LoadedReservation) {
   };
 
   return {
+    financialPreview,
     authed,
     patchReservation,
     edit,
@@ -504,6 +595,7 @@ export function reservationActions(state: LoadedReservation) {
     uploadFiles,
     deleteAttachment,
     savedOperations,
+    savedFinance, servicePreview, serviceSource, serviceIndex, movementPreview,
     operationFields,
     operationDirty,
     providerRate,

@@ -100,8 +100,9 @@ function normalizeAmenityConfig(value: any) {
   };
 }
 
-export function getPackageAddonOptions(paquete: Paquete): Array<{
+export function getPackageAddonOptions(paquete: Paquete, mode: 'sale' | 'import' = 'sale'): Array<{
   id: string;
+  scope?: 'per_booking' | 'per_person';
   title: string;
   description: string;
   image: string;
@@ -110,17 +111,22 @@ export function getPackageAddonOptions(paquete: Paquete): Array<{
 }> {
   const raw = (paquete as any)?.addons;
   if (!Array.isArray(raw)) return [];
+  const currency = toCartCurrency(paquete, null)?.toUpperCase();
   const seen = new Set<string>();
-  const options: Array<{ id: string; title: string; description: string; image: string; price: number; enabled: boolean }> = [];
+  const options: Array<{ id: string; title: string; description: string; image: string; price: number; enabled: boolean; scope?: 'per_booking' }> = [];
   for (const item of raw) {
+    // Only the global picker can reuse a linked service with its private provider terms.
+    if (mode === 'import' && (item?.exclusive || item?.globalCurrency)) continue;
+    if (item?.globalCurrency && item.globalCurrency !== currency) continue;
     const id = String((item as any)?.id ?? '').trim();
     const title = String((item as any)?.title ?? (item as any)?.titulo ?? '').trim();
     const price = Math.max(0, Number((item as any)?.price ?? (item as any)?.precio ?? 0) || 0);
-    const enabled = (item as any)?.enabled !== false;
+    const enabled = item?.enabled !== false && !item?.globalInactive;
     if (!id || !title || price <= 0 || !enabled || seen.has(id)) continue;
     seen.add(id);
     options.push({
       id,
+      ...(item.scope === 'per_booking' && { scope: 'per_booking' as const }),
       title,
       description: String((item as any)?.description ?? (item as any)?.descripcion ?? '').trim(),
       image: String((item as any)?.image ?? (item as any)?.imagen ?? '').trim(),
@@ -133,7 +139,7 @@ export function getPackageAddonOptions(paquete: Paquete): Array<{
 
 /**
  * Convierte adicionales elegidos por el cliente en selecciones de extras tarifables.
- * Los adicionales se cobran por pasajero (scope per_person) y se validan
+ * Los adicionales históricos se cobran por pasajero. La modalidad se valida
  * contra el catálogo del paquete: ids desconocidos, deshabilitados o con precio
  * cambiado se ignoran/recalculan del lado servidor.
  */
@@ -155,7 +161,7 @@ export function getPackageAddonExtraSelections(
       label: option.title,
       amount: toAmountCents(option.price),
       source: `packageAddon:${option.id}`,
-      scope: 'per_person',
+      scope: option.scope ?? 'per_person',
     });
   }
   return selections;

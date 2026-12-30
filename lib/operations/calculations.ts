@@ -10,6 +10,7 @@ export const providerCostIssueLabels = {
   missing: 'Sin costo de proveedor cargado',
   multiple: 'Seleccioná un único proveedor en la venta',
   reconciliation: 'Hay pagos a un proveedor anterior o en otra moneda. Conciliá los movimientos antes de pagar.',
+  assignment: 'Revisá la asignación de proveedores de los adicionales en Ventas antes de pagar.',
   unconfirmed: 'Comisión cero de BAFT sin confirmar',
   excessive: 'La comisión de BAFT supera la venta neta',
   invalid: 'Costo de proveedor inválido o en otra moneda',
@@ -236,7 +237,8 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const mainNet = invalidAllocation ? null : allocation?.mainNet ?? netSale;
   const main = assignedProviderSplit(r.operations, mainNet, r.people, currency);
   const providers = providerAccounts(r, main, allocation);
-  const providerCostIssue = invalidAllocation ? 'invalid' : allocation && main.issue === 'missing' ? null : main.issue;
+  const providerCostIssue: keyof typeof providerCostIssueLabels | null = r.operations?.addonProviders?.some(t => t.unavailable) ? 'assignment' :
+    invalidAllocation ? 'invalid' : allocation && main.issue === 'missing' ? null : main.issue;
   const providerCost = cancelled && !serviceExecuted ? 0 : providers.reduce((sum, p) => sum + (p.amount ?? 0), 0);
   const passThrough = r.operations?.providers?.length ? 0 : allocation?.unassigned ?? extras;
   const collectedByHotel = Math.max(0, matched.filter((p) => recordedPaymentCollector(r.operations?.sellerHotelId, p) === 'hotel').reduce((s, p) => s + signedPayment(p), 0));
@@ -261,6 +263,8 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
   const hotelPaymentProvisional = !commissionComplete || unknownHotelPaymentsLedger;
   const hotelReceiptReview = !commissionComplete || collectedByHotel > 0 && !cashCommissionComplete || unknownHotelPayments || unknownHotelPaymentsLedger || unknownHotelReceiptsLedger;
   const moneyComplete = !!currency && !unknownPayments && !unknownEntries;
+  // Unresolved assignments can move a payment between services of the same company.
+  const providerBalancesComplete = moneyComplete && providerCostIssue !== 'reconciliation' && providerCostIssue !== 'assignment';
   // Direct sales without a provider still exclude pass-through extras.
   const grossProfit = netSale !== null && Number.isSafeInteger(extras) && moneyComplete && !cancelled &&
     (!providerCostIssue || providerCostIssue === 'missing') ? netSale - providerCost - passThrough : null;
@@ -287,7 +291,7 @@ export function reservationFinancials(r: BusinessReservation, payments: PaymentR
     hotelCommission, vendorCommission, baseCommission, bonusAmount, bonusPercent, bonusBase, grossProfit, providerCost, providers, allocatedExpenses,
     margin: result !== null && !providerCostIssue &&
       (!r.operations?.sellerHotelId || netPaid >= gross && classified === netPaid) ? result - allocatedExpenses : null,
-    providerCostIssue, commissionComplete, vendorComplete, moneyComplete,
+    providerCostIssue, providerBalancesComplete, commissionComplete, vendorComplete, moneyComplete,
     hotelPayable: Math.max(0, hotelCommission - hotelPaid - hotelCommissionRetained),
     hotelReceivable: Math.max(0, collectedByHotel - hotelCommissionRetained - hotelReceived),
     hotelPaymentExcess: Math.max(0, hotelPaid + hotelCommissionRetained - hotelCommission),

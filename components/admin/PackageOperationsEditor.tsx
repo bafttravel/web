@@ -19,7 +19,8 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
   const error = directoryError ? 'No se pudo cargar el directorio de hoteles y proveedores.' : '';
   const updateProviders = (providers: PackageOperationsFormValue['providers']) => onChange({ ...value, providers, costsComplete: false });
   const linked = new Map<string, string[]>();
-  for (const { addonId, providerId } of value.addonProviders ?? []) {
+  for (const { addonId, providerId, independent } of value.addonProviders ?? []) {
+    if (independent) continue;
     const item = addons.find(addon => addon.id === addonId);
     if (item) linked.set(providerId, [...linked.get(providerId) ?? [], item.title.trim() || 'Adicional sin título']);
   }
@@ -55,7 +56,7 @@ export default function PackageOperationsEditor({ value, onChange, readOnly, dir
         <span className="admin-operation-icon"><Truck aria-hidden="true" size={20} /></span>
         <div>
           <h3 className="admin-section-title">Proveedores y comisión de BAFT</h3>
-          <p className="admin-operation-description">Elegí un proveedor por reserva. Su tarifa habitual incluye los adicionales, salvo los que tengan un porcentaje personalizado para ese proveedor.</p>
+          <p className="admin-operation-description">Elegí un proveedor principal por reserva. Los adicionales independientes se liquidan a quien presta cada servicio.</p>
         </div>
       </header>
       {!value.providers.length && <p className="admin-operation-module-empty">Todavía no hay proveedores configurados.</p>}

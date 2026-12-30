@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
-import { reservationOperationsSchema } from '@/lib/operations/schemas';
-import { snapshotOperations } from '@/lib/operations/server';
-import { addonOrigin, selectedAddonRates } from '@/lib/operations/addon-rates';
+import { addonChoiceSchema, reservationOperationsSchema } from '@/lib/operations/schemas';
+import { readAddonConfigs, readCounterparties, snapshotOperations } from '@/lib/operations/server';
+import { addonPartyIds, assertAddonRates, importedPackageIds, MAX_RESERVATION_ADDONS, promoteManualService, selectedAddonRates, validateNewServices, type AddonChoice } from '@/lib/operations/addon-rates';
+import { createGlobalService, registerServiceUses } from './global-addons-server';
+import type { GlobalAddon } from '@/lib/operations/global-addons';
+import { AddonConflict, validateAddonChange } from './reservation-addon-server';
+import type { BusinessReservation } from '@/lib/operations/calculations';
 import { EMPTY_RESERVATION_OPERATIONS, type PackageOperations } from '@/lib/operations/types';
 import { adminDb } from '@/lib/firebaseAdmin';
 import { FieldValue as AdminFieldValue, Timestamp as AdminTimestamp } from 'firebase-admin/firestore';
@@ -101,13 +105,20 @@ const paymentMovementSchema = z.object({
  * un adicional creado para otra excursión.
  */
 const manualExtraSchema = z.object({
-  catalogKey: z.string().regex(/^(pkg|catalog):[\w-]{1,128}:[^/]{1,128}$/).optional(),
-  title: z.string().min(1).max(120),
-  price: z.number().min(0).max(999999999),
+  choice: addonChoiceSchema.nullable().optional(),
+  catalogKey: z.string().regex(/^(?:(?:pkg|catalog):[\w-]{1,128}:[^/]{1,128}|global:[\w-]{1,128})$/).optional(),
+  saveGlobal: z.boolean().optional(),
+  title: z.string().trim().min(1).max(120),
+  price: z.number().min(0.01).max(999999999),
   scope: z.enum(['per_booking', 'per_person']).optional(),
 });
 
+const addonRevisions = {
+  expectedRates: z.string().max(16000).optional(),
+  expectedAddonRates: z.string().max(16000).optional(),
+};
 const addonEditSchema = z.object({
+  ...addonRevisions,
   index: z.number().int().min(0).max(500),
   expectedLabel: z.string().max(500),
   expectedAmount: z.number().int().min(0),
@@ -135,6 +146,7 @@ const adminReservaSchema = z.object({
     currency: z.enum(['ARS', 'USD', 'BRL', 'EUR']).optional(),
   }).optional(),
   initialStatus: reservationStatusEnum.optional(),
+  discount: z.number().int().positive().max(99999999999).optional(),
   complimentary: z.literal(true).optional(),
   packageId: z.string().min(1),
   date: z.string().min(1),
@@ -158,8 +170,9 @@ const adminReservaSchema = z.object({
   vendorId: z.string().min(1).optional(),
   referralCode: z.string().max(60).optional(),
   selectedExtraCodes: z.array(z.enum(['cocheCama', 'panoramicos', 'cafeteras'])).max(10).optional(),
-  addonIds: z.array(z.string().min(1).max(80)).max(20).optional(),
-  manualExtras: z.array(manualExtraSchema).max(20).optional(),
+  addonIds: z.array(z.string().min(1).max(80)).max(MAX_RESERVATION_ADDONS).optional(),
+  manualExtras: z.array(manualExtraSchema).max(MAX_RESERVATION_ADDONS).optional(),
+  expectedAddonRates: addonRevisions.expectedAddonRates,
   selectedSeats: z.array(z.string().min(1).max(20)).max(200).optional(),
 }).refine((data) => {
   const a = typeof data.peopleAdults === 'number' ? data.peopleAdults : 0;
@@ -169,6 +182,8 @@ const adminReservaSchema = z.object({
   return typeof data.people === 'number' && data.people >= 1 && data.people <= 50;
 }).superRefine((data, ctx) => {
   const invalidContact = whatsappOnlyError(data);
+  if ((data.addonIds?.length ?? 0) + (data.manualExtras?.length ?? 0) > MAX_RESERVATION_ADDONS)
+    ctx.addIssue({ code: 'custom', path: ['manualExtras'], message: `Podés sumar hasta ${MAX_RESERVATION_ADDONS} adicionales por reserva.` });
   if (invalidContact) ctx.addIssue({ code: 'custom', path: ['customerPhone'], message: invalidContact });
   const a = typeof data.peopleAdults === 'number' ? data.peopleAdults : 0;
   const m = typeof data.peopleMinors === 'number' ? data.peopleMinors : 0;
@@ -221,8 +236,9 @@ const adminUpdateSchema = z.object({
     passengerDetails: z.array(manualPassengerSchema).max(49).optional(),
   }).optional(),
   /** Sumar un adicional existente a una venta ya creada (edición). */
-  addAddonExtra: manualExtraSchema.optional(),
+  addAddonExtra: manualExtraSchema.extend(addonRevisions).optional(),
   updateAddonExtra: addonEditSchema.extend({
+    choice: addonChoiceSchema.nullable().optional(),
     title: z.string().trim().min(1).max(120),
     amount: z.number().int().min(0).max(99999999999),
     scope: z.enum(['per_booking', 'per_person']),
@@ -533,9 +549,15 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
     payload.referralCode = undefined;
     if (payload.manualExtras?.length) {
       const options = getPackageAddonOptions(paquete as any);
-      const allowedExtras = payload.manualExtras.every((extra) =>
-        options.some((o) => o.title === extra.title && Number(o.price) === Number(extra.price))
-      );
+      const allowedExtras = payload.manualExtras.every((extra) => {
+        const matches = options.filter(o => o.title === extra.title && o.price === extra.price &&
+          (!extra.catalogKey || extra.catalogKey === `pkg:${paquete.id}:${o.id}`));
+        if (matches.length !== 1 || extra.choice || extra.saveGlobal ||
+          (extra.scope ?? 'per_person') !== (matches[0].scope ?? 'per_person')) return false;
+        extra.scope = matches[0].scope ?? 'per_person';
+        extra.catalogKey = `pkg:${paquete.id}:${matches[0].id}`;
+        return true;
+      });
       if (!allowedExtras) {
         return NextResponse.json({ error: 'Los adicionales elegidos no corresponden a esta excursión.' }, { status: 400 });
       }
@@ -600,14 +622,10 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
       addonIds: Array.isArray((payload as any).addonIds)
         ? (payload as any).addonIds.map((id: unknown) => String(id ?? '').trim()).filter(Boolean)
         : [],
-      manualExtras: Array.isArray((payload as any).manualExtras)
-        ? (payload as any).manualExtras.map((extra: any) => ({
-            label: String(extra?.title ?? '').trim(),
-            ...(!isVendor && extra.catalogKey && { catalogKey: extra.catalogKey }),
-            amount: Math.max(0, Number(extra?.price ?? 0) || 0),
-            perPerson: String(extra?.scope ?? 'per_booking') === 'per_person',
-          }))
-        : [],
+      manualExtras: payload.manualExtras?.map(extra => ({
+        label: extra.title.trim(), catalogKey: extra.catalogKey || 'manualService',
+        amount: extra.price, perPerson: extra.scope === 'per_person',
+      })),
       seatLayoutTemplate: seatLayoutTemplateForExtras,
     });
     const repriced = computeReservationPricing(paquete, payload.date, {
@@ -619,6 +637,11 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
       selectedExtras,
     });
     const { unitAmount, baseSubtotalAmount, subtotalAmount, pricingMode, baseUnitAmount } = repriced;
+    const discount = payload.discount ?? 0;
+    if (discount && (isVendor || status === 'cancelled' || discount >= subtotalAmount)) {
+      return NextResponse.json({ error: 'Revisá el descuento y el estado de la reserva.' }, { status: 400 });
+    }
+    const netTotal = subtotalAmount - discount;
     if (pricingMode === 'percent' && baseUnitAmount < 1) {
       return NextResponse.json({ error: 'Falta precio base para calcular porcentaje.' }, { status: 400 });
     }
@@ -631,17 +654,17 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
     const { initialPayment } = payload;
     if (payload.initialStatus) {
       const today = argentinaDateKey(now.toDate());
-      const error = initialReservationStatusError(payload.initialStatus, subtotalAmount, initialPayment, payload.complimentary, today);
+      const error = initialReservationStatusError(payload.initialStatus, netTotal, initialPayment, payload.complimentary, today);
       if (error) return NextResponse.json({ error }, { status: 400 });
       if (initialPayment && initialPayment.method !== 'pending' && initialPayment.currency !== currency.toUpperCase()) {
         return NextResponse.json({ error: 'La moneda del cobro no coincide con la reserva. Revisá la excursión y el importe.' }, { status: 400 });
       }
     }
-    if (initialPayment?.amount !== undefined && initialPayment.amount > subtotalAmount) {
+    if (initialPayment?.amount !== undefined && initialPayment.amount > netTotal) {
       return NextResponse.json({ error: 'El cobro inicial no puede superar el total de la reserva.' }, { status: 400 });
     }
     const initialPaymentAmount = status !== 'cancelled' && initialPayment && initialPayment.method !== 'pending'
-      ? initialPayment.amount ?? subtotalAmount : 0;
+      ? initialPayment.amount ?? netTotal : 0;
     const paidOn = payload.initialStatus ? initialPayment?.occurredOn : undefined;
     const initialDate = paidOn ? resolveAdminMovementDate(paidOn, now.toDate()) : { date: now.toDate() };
     if ('error' in initialDate) return NextResponse.json({ error: initialDate.error }, { status: 400 });
@@ -650,7 +673,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
     const referredBy = await resolveReservationReferralAssignment({
       currency,
       packageId: paquete.id,
-      amountTotal: repriced.subtotalAmount,
+      amountTotal: netTotal,
       people,
       status,
       vendorId: payload.vendorId,
@@ -696,17 +719,30 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
         const operations = await snapshotOperations(operationInput, config, {
           db: firestore, tx, selectProvider: !isVendor, currency,
         });
-        if (operations.providers.length === 1 && selectedExtras.length) {
-          const sources = new Set(selectedExtras.flatMap(extra => {
-            const id = addonOrigin(extra.source)?.packageId;
-            return id && id !== paquete.id ? [id] : [];
-          }));
-          const imported = new Map<string, PackageOperations>();
-          if (sources.size) {
-            const docs = await tx.getAll(...Array.from(sources, id => firestore.collection('packageOperations').doc(id)));
-            for (const doc of docs) if (doc.exists) imported.set(doc.id, doc.data() as PackageOperations);
+        const savedExtras = [...selectedExtras];
+        const newServices: GlobalAddon[] = [];
+        let globalUses: string[] = [];
+        if (selectedExtras.length) {
+          const imported = await readAddonConfigs(firestore, tx, importedPackageIds(selectedExtras, paquete.id));
+          if (config) imported.set(paquete.id, config);
+          globalUses = validateNewServices(selectedExtras, paquete.id, currency, imported);
+          const choices = new Map<number, AddonChoice | null>();
+          if (!isVendor) {
+            const items = payload.manualExtras ?? [];
+            const offset = selectedExtras.length - items.length;
+            selectedExtras.forEach((_, i) => choices.set(i, items[i - offset]?.choice ?? null));
           }
-          const rates = selectedAddonRates(selectedExtras, paquete.id, operations.providers[0], config?.addonProviders, imported);
+          const ids = addonPartyIds(selectedExtras, paquete.id, config, imported);
+          const parties = await readCounterparties(firestore, [...ids, ...Array.from(choices.values(), c => c?.providerId ?? '')], tx);
+          const rates = selectedAddonRates(selectedExtras, paquete.id, operations.providers.length === 1 ? operations.providers[0] : undefined,
+            config?.addonProviders, imported, { parties, choices, validate: !isVendor });
+          if (!isVendor) assertAddonRates(rates, payload.expectedAddonRates);
+          const items = payload.manualExtras ?? [];
+          items.forEach((item, index) => {
+            if (!item.saveGlobal) return;
+            if (isVendor || !ctx.audit) throw new Error('Solo Administración puede guardar adicionales globales.');
+            newServices.push(promoteManualService(item, currency, randomUUID(), savedExtras, rates, selectedExtras.length - items.length + index));
+          });
           if (rates.length) operations.addonProviders = rates;
         }
         const templateSnap = seatsNeeded ? await tx.get(firestore.collection('seatLayouts').doc(seatLayoutId)) : null;
@@ -750,7 +786,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
             if (s !== 'available') throw new Error('Una o más butacas no están disponibles.');
           }
 
-          const seatTargetStatus: SeatStatus = initialPaymentAmount > 0 && initialPaymentAmount >= repriced.subtotalAmount ? 'paid' : 'reserved';
+          const seatTargetStatus: SeatStatus = initialPaymentAmount > 0 && initialPaymentAmount >= netTotal ? 'paid' : 'reserved';
           for (const seatId of seatIds) {
             seatsMap[seatId] = {
               status: seatTargetStatus,
@@ -797,8 +833,8 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
           depositPercentMinors: repriced.depositPercentMinors,
           baseSubtotalAmount: repriced.baseSubtotalAmount,
           extrasTotalAmount: repriced.extrasTotalAmount,
-          addonPackageIds: [...new Set(selectedExtras.flatMap(extra => extra.source?.startsWith('catalog:') ? [extra.source.split(':')[1]] : []))],
-          selectedExtras: selectedExtras.length ? selectedExtras.map((extra) => ({ ...extra,
+          addonPackageIds: importedPackageIds(savedExtras, paquete.id),
+          selectedExtras: savedExtras.length ? savedExtras.map((extra) => ({ ...extra,
             unitAmount: extra.amount, amount: reservationExtraLineAmount(extra, people),
           })) : null,
           amountTotal: repriced.subtotalAmount,
@@ -857,7 +893,7 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
               createdAt: now,
             },
           ],
-          paidAt: initialPaymentAmount > 0 && initialPaymentAmount >= repriced.subtotalAmount ? paymentDate : null,
+          paidAt: initialPaymentAmount > 0 && initialPaymentAmount >= netTotal ? paymentDate : null,
           voucherSent: false,
           voucherSentAt: null,
           emailDelivery: buildDefaultEmailDelivery(),
@@ -865,15 +901,26 @@ export async function createReservaCore(request: Request, ctx: ReservaActorConte
           updatedAt: now,
           ...(referredBy ? { referredBy } : {}),
         };
+        if (ctx.audit) for (const service of newServices) createGlobalService(firestore, tx, ctx.audit, service);
+        registerServiceUses(firestore, tx, globalUses);
         tx.create(reservaRef, created);
         if (ctx.audit) appendAuditEvent(firestore, tx, ctx.audit, {
           module: 'reservations', action: 'create', recordId: reservaRef.id,
           label: `${reservationCode} · ${payload.customerName}`,
           after: { reservationCode, packageId: paquete.id, excursion: paquete.titulo, date: payload.date, people,
             status, amountTotal: created.amountTotal, currency, customerName: created.customerName, whatsappOnly: created.whatsappOnly,
-            selectedExtras: created.selectedExtras, referredBy, note: created.statusHistory[0].note },
+            selectedExtras: created.selectedExtras, addonProviders: operations.addonProviders ?? [], referredBy, note: created.statusHistory[0].note },
         });
 
+        if (discount) {
+          const ref = reservaRef.collection('payments').doc(`discount_${reservaRef.id}`);
+          const movement = { amount: discount, currency, movementType: 'discount', method: 'admin', source: 'manual',
+            status: 'recorded', recordedBy: ctx.email, message: 'Descuento al crear la reserva', occurredAt: now, createdAt: now, updatedAt: now };
+          tx.create(ref, movement);
+          if (ctx.audit) appendAuditEvent(firestore, tx, ctx.audit, {
+            module: 'payments', action: 'create', recordId: ref.id, label: reservationCode, after: { ...movement, reservationId: reservaRef.id },
+          });
+        }
         if (status === 'reserved' && initialPaymentAmount > 0 && initialPayment) {
           const paymentRef = reservaRef.collection('payments').doc(`admin_${reservaRef.id}`);
           const payment = {
@@ -931,6 +978,10 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
     return NextResponse.json({ error: 'Datos inválidos' }, { status: 400 });
   }
 
+  if ((payload.updateAddonExtra || payload.addAddonExtra || payload.removeAddonExtra) &&
+      (ctx.role !== 'admin' || Object.keys(payload).length !== 2)) {
+    return NextResponse.json({ error: 'Editá un adicional por vez desde Administración.' }, { status: 400 });
+  }
   if (payload.updateContact && (ctx.role !== 'admin' || Object.keys(payload).length !== 2)) {
     return NextResponse.json({ error: 'Corregí el contacto por separado desde Administración.' }, { status: 400 });
   }
@@ -1349,11 +1400,14 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         const currentExtras = Array.isArray(current.selectedExtras) ? current.selectedExtras as Array<Record<string, unknown>> : [];
         const selected = currentExtras[edit.index];
         if (!selected || String(selected.label ?? '').trim() !== edit.expectedLabel || Number(selected.amount ?? 0) !== edit.expectedAmount) {
-          throw new Error('Los adicionales cambiaron desde que abriste esta venta. Actualizá la página e intentá de nuevo.');
+          throw new AddonConflict('Los adicionales cambiaron desde que abriste esta venta. Actualizá la página e intentá de nuevo.');
         }
         const nextExtras = [...currentExtras];
         const extraId = String(selected.id ?? randomUUID());
-        const matchingExtraMovement = paymentSnapshot.docs.find((entry) => {
+        const providerOnly = payload.updateAddonExtra && payload.updateAddonExtra.title === selected.label &&
+          payload.updateAddonExtra.amount === Math.round(reservationExtraLineAmount(selected, Number(current.people))) &&
+          payload.updateAddonExtra.scope === (selected.scope ?? 'per_booking');
+        const matchingExtraMovement = providerOnly ? undefined : paymentSnapshot.docs.find((entry) => {
           const movement = entry.data();
           if (movement.source !== 'manual' || movement.movementType !== 'extra' || movement.includedInTotal !== true || String(movement.status ?? '').toLowerCase() === 'voided') return false;
           if (selected.id) return movement.extraId === selected.id;
@@ -1364,16 +1418,17 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         if (payload.updateAddonExtra) {
           const update = payload.updateAddonExtra;
           const previousAmount = reservationExtraLineAmount(selected, Number(current.people));
-          nextExtras[update.index] = { ...selected, id: extraId, label: update.title, amount: update.amount, scope: update.scope,
+          if (!providerOnly) nextExtras[update.index] = { ...selected, id: extraId, label: update.title, amount: update.amount, scope: update.scope,
             unitAmount: update.scope === 'per_person' ? update.amount / Math.max(1, Number(current.people) || 1) : null };
           historyNote = `Adicional editado: ${String(selected.label)} → ${update.title} (${previousAmount} → ${update.amount} centavos).`;
         } else {
           const removed = nextExtras.splice(edit.index, 1)[0];
           historyNote = `Adicional eliminado: ${String(removed?.label ?? 'Adicional')} (${Number(removed?.amount ?? 0)} centavos).`;
         }
-        const previousAmount = reservationExtraLineAmount(selected, Number(current.people));
-        const nextAmount = payload.updateAddonExtra ? payload.updateAddonExtra.amount : 0;
-        const delta = nextAmount - previousAmount;
+        const commercial = await validateAddonChange(privateDb, tx, { ...current, id: reservationRef.id } as BusinessReservation,
+          nextExtras, edit.index, !!payload.removeAddonExtra, payload.updateAddonExtra?.choice, edit.expectedRates,
+          paymentSnapshot.docs.map(doc => ({ ...doc.data(), id: doc.id, reservationId: reservationRef.id })) as PaymentRecord[], edit.expectedAddonRates);
+        if (providerOnly) historyNote = `Proveedor de ${selected.label}: ${commercial.after.providers.find(p => p.index === edit.index)?.name || 'proveedor de la excursión'}.`;
         const replacementMovementRef = matchingExtraMovement && payload.updateAddonExtra
           ? paymentsRef.doc(`manual_${randomUUID()}`)
           : null;
@@ -1411,13 +1466,11 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         if (ctx.audit) appendAuditEvent(privateDb, tx, ctx.audit, {
           module: 'extras', action: payload.updateAddonExtra ? 'update' : 'delete',
           recordId: reservationRef.id, label: current.reservationCode || reservationRef.id,
-          before: { extra: selected }, after: { extra: payload.updateAddonExtra ? nextExtras[edit.index] : null,
+          before: { extra: selected, ...commercial.before }, after: { extra: payload.updateAddonExtra ? commercial.update.selectedExtras[edit.index] : null, ...commercial.after,
             voidedMovementId: matchingExtraMovement?.id, replacementId: replacementMovementRef?.id },
         });
         tx.update(reservationRef, {
-          selectedExtras: nextExtras,
-          amountTotal: Math.max(0, (Number(current.amountTotal) || 0) + delta),
-          extrasTotalAmount: nextExtras.reduce((sum, item) => sum + reservationExtraLineAmount(item, Number(current.people)), 0),
+          ...commercial.update,
           financeVersion: (Number(current.financeVersion) || 0) + 1,
           updatedAt: now.toDate(),
           statusHistory: [...history, {
@@ -1458,17 +1511,30 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
           label: title,
           amount: extraInCents,
           unitAmount: Math.round(price * 100),
-          source: ctx.role === 'admin' && payload.addAddonExtra?.catalogKey || 'manualExtra',
+          source: payload.addAddonExtra?.catalogKey || 'manualService',
           scope: perPerson ? 'per_person' : 'per_booking',
         }];
         const history = Array.isArray(current.statusHistory) ? current.statusHistory : [];
         const currency = String(current.currency || 'ars').toLowerCase();
+        const paymentSnapshot = await tx.get(reservationRef.collection('payments'));
+        const commercial = await validateAddonChange(privateDb, tx, { ...current, id: reservationRef.id } as BusinessReservation,
+          nextExtras, currentExtras.length, false, payload.addAddonExtra?.choice, payload.addAddonExtra?.expectedRates,
+          paymentSnapshot.docs.map(doc => ({ ...doc.data(), id: doc.id, reservationId: reservationRef.id })) as PaymentRecord[], payload.addAddonExtra?.expectedAddonRates);
+        if (payload.addAddonExtra?.saveGlobal) {
+          if (!ctx.audit) throw new AddonConflict('Falta identificar al administrador.');
+          try {
+            const { selectedExtras, operations } = commercial.update;
+            const service = promoteManualService(payload.addAddonExtra, currency, randomUUID(), selectedExtras,
+              operations.addonProviders, currentExtras.length);
+            commercial.update.addonPackageIds = importedPackageIds(selectedExtras, current.packageId || current.experienceId);
+            createGlobalService(privateDb, tx, ctx.audit, service);
+          } catch (error) {
+            throw new AddonConflict(getErrorMessage(error));
+          }
+        }
+        registerServiceUses(privateDb, tx, commercial.globalUses);
         tx.update(reservationRef, {
-          selectedExtras: nextExtras,
-          ...(ctx.role === 'admin' && payload.addAddonExtra?.catalogKey?.startsWith('catalog:') &&
-            { addonPackageIds: AdminFieldValue.arrayUnion(payload.addAddonExtra.catalogKey.split(':')[1]) }),
-          amountTotal: Math.max(0, Number(current.amountTotal ?? 0) || 0) + extraInCents,
-          extrasTotalAmount: nextExtras.reduce((sum, item) => sum + reservationExtraLineAmount(item, peopleCount), 0),
+          ...commercial.update,
           financeVersion: (Number(current.financeVersion) || 0) + 1,
           updatedAt: nowAddon.toDate(),
           statusHistory: [...history, {
@@ -1496,7 +1562,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
         });
         if (ctx.audit) appendAuditEvent(privateDb, tx, ctx.audit, {
           module: 'extras', action: 'create', recordId: reservationRef.id, label: current.reservationCode || reservationRef.id,
-          after: { extra: nextExtras.at(-1), movementId: paymentRef.id },
+          before: commercial.before, after: { extra: commercial.update.selectedExtras.at(-1), movementId: paymentRef.id, ...commercial.after },
         });
       });
     }
@@ -1548,6 +1614,7 @@ export async function patchReservaCore(request: Request, ctx: ReservaActorContex
 
     return NextResponse.json({ success: true, emails: emailResults, fileDeletionWarnings });
   } catch (error) {
+    if (error instanceof AddonConflict) return NextResponse.json({ error: error.message }, { status: 409 });
     console.error('[admin/reservas] Error actualizando reserva:', error);
     return NextResponse.json({ error: 'No se pudo actualizar la reserva' }, { status: 500 });
   }

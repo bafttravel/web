@@ -44,7 +44,7 @@ type CheckoutClientProps = {
   pax?: PeopleBreakdown;
   pricing?: CheckoutPricing;
   initialError?: string | null;
-  selectedAddons?: Array<{ id: string; title: string; amount: number }>;
+  selectedAddons?: Array<{ id: string; title: string; amount: number; scope?: 'per_person' | 'per_booking' }>;
 };
 
 type CheckoutStep = 'form' | 'payment';
@@ -189,11 +189,11 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
         const id = String((addon as any)?.id ?? '').trim();
         const label = String((addon as any)?.title ?? '').trim();
         if (!label || amount <= 0) continue;
-        items.push({ id, label, amount });
+        items.push({ id, label, amount: amount * (addon.scope === 'per_booking' ? 1 : travelerCount) });
       }
     }
     return { items };
-  }, [selectedAddons]);
+  }, [selectedAddons, travelerCount]);
 
   const paxSummary = useMemo(
     () =>
@@ -880,7 +880,7 @@ export default function CheckoutClient({ experience, date, people, pax, pricing,
                               <span className="truncate">{item.label}</span>
                             </span>
                             <span className="shrink-0 font-semibold tabular-nums text-[#12325D]">
-                              {formatMoney(item.amount * travelerCount, currency)}
+                              {formatMoney(item.amount, currency)}
                             </span>
                           </div>
                         ))}

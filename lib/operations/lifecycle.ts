@@ -1,4 +1,4 @@
-import { Timestamp } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { after } from 'next/server';
 import { adminCreationTime } from '@/lib/admin/dates';
 import { immediateEmailIds } from '@/lib/sales/email-batch';
@@ -31,7 +31,7 @@ export async function prepareReservationOperations(reservationId: string, queueC
   // An inactive provider in the commercial catalog must not block the passenger's email.
   const snapshot = !data.operations && !customerOnly ? await snapshotOperations({
     ...EMPTY_RESERVATION_OPERATIONS, channel: data.createdByAdmin ? 'front' : 'web',
-  }, packageOps?.data() as PackageOperations | undefined, { currency: data.currency ?? '' }).catch(error => {
+  }, packageOps?.data() as PackageOperations | undefined, { currency: data.currency ?? '', webExtras: data.selectedExtras }).catch(error => {
     console.error('[operaciones] No se pudo preparar la ficha', reservationId, error);
     return null;
   }) : null;
@@ -90,6 +90,11 @@ export async function prepareReservationOperations(reservationId: string, queueC
     if (history && (businessStatus !== 'completed' || current.get('date') !== data.date || current.get('operations.automaticEmails') === false ||
         reservationServiceExecuted({ ...current.data(), status: current.get('status') }))) return;
     if (!current.get('operations') && snapshot) {
+      const links = (packageOps?.data() as PackageOperations | undefined)?.addonLinks ?? [];
+      for (const link of links) {
+        if (snapshot.addonProviders?.some(rate => rate.addonId === link.addonId))
+          tx.update(db.collection('globalAddons').doc(link.globalId), { uses: FieldValue.increment(1) });
+      }
       tx.update(ref, { operations });
       appendAuditEvent(db, tx, actor, {
         module: 'reservations', action: 'update', recordId: reservationId, label: code, after: { operations },

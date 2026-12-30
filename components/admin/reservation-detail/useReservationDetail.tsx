@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { addonChoice, addonEditSource, serviceIdentity, type AddonChoice } from '@/lib/operations/addon-rates';
+import { useAddonCatalog, useAddonDirectory, type ServiceInfo } from '../ReservationAddonServices';
 
 import type { ReservaPaymentEvent } from '@/lib/reservas';
 import type { Reservation, ReservationAttachment } from '@/components/landing-reserva/types';
@@ -13,8 +15,6 @@ import type { ReservationCommunication } from '@/lib/admin/reservation-communica
 import { toast } from 'sonner';
 import { fetchAdminVendorLinks, type AdminVendorLink } from '@/lib/admin-vendors-client';
 
-import { getAllPaquetesAdmin } from '@/lib/paquetes';
-import { getPackageAddonOptions } from '@/lib/packages/resolve-departure';
 
 import { buildVentaStatuses } from '@/lib/sales/status';
 
@@ -29,7 +29,7 @@ import type { SellerCorrectionRequest } from '@/lib/operations/seller-correction
 
 import { type PaymentFormState, type CustomerEditDraft, operationDraftFrom, toMs, argentinaToday } from './model';
 
-export function useReservationDetail(id: string, user: { getIdToken: () => Promise<string> }) {
+export function useReservationDetail(id: string, user: { getIdToken: () => Promise<string> }, getToken?: () => Promise<string>) {
   const router = useRouter();
   const [section, navigate] = useState<Section>('Resumen');
   const [editing, setEditing] = useState(false);
@@ -77,14 +77,16 @@ export function useReservationDetail(id: string, user: { getIdToken: () => Promi
     occurredAt: argentinaToday(),
   });
   const [showAddonForm, setShowAddonForm] = useState(false);
+  const [saveGlobal, setSaveGlobal] = useState(false);
+  const [serviceInfo, setServiceInfo] = useState<ServiceInfo>();
+  const [choice, setChoice] = useState<AddonChoice | null>(null);
+  const [reviewServices, setReviewServices] = useState(false);
+  const directory = useAddonDirectory(showAddonForm, getToken);
   const [editingAddonIndex, setEditingAddonIndex] = useState<number | null>(null);
   const [addonScope, setAddonScope] = useState<'per_booking' | 'per_person'>('per_booking');
   const [addonDeleteTarget, setAddonDeleteTarget] = useState<{ index: number; label: string; amount: number } | null>(null);
   const [pendingAddonRemoval, setPendingAddonRemoval] = useState<{ index: number; label: string; amount: number } | null>(null);
-  const [addonCatalog, setAddonCatalog] = useState<
-    Array<{ key: string; packageTitle: string; addon: { id: string; title: string; price: number } }>
-  >([]);
-  const [loadingAddons, setLoadingAddons] = useState(false);
+  const loadingAddons = showAddonForm && !directory.ready && !directory.error;
   const [addonPickedKey, setAddonPickedKey] = useState('');
   const [addonTitle, setAddonTitle] = useState('');
   const [addonPrice, setAddonPrice] = useState('');
@@ -124,15 +126,18 @@ export function useReservationDetail(id: string, user: { getIdToken: () => Promi
           payments: movements,
           serviceDueAt: dueAt,
           statusLink: lookupUrl,
+          serviceInfo: serviceData,
         } = (await response.json()) as {
           reservation: Reservation & { legacyBaseUnitAmount?: number };
           payments: ReservaPaymentEvent[];
           serviceDueAt: number | null;
           statusLink: string | null;
+          serviceInfo?: ServiceInfo;
         };
         if (version !== revision.current) return;
         setStale(false);
         setReserva(data);
+        setServiceInfo(serviceData);
         if (withSkeleton) {
           setVendorId(data.referredBy?.vendorId ?? '');
           setPickedCode(data.referredBy?.code ?? '');
@@ -171,42 +176,8 @@ export function useReservationDetail(id: string, user: { getIdToken: () => Promi
     return () => window.clearInterval(timer);
   }, [serviceDueAt, busy, savingChanges, uploading, paymentsLoading, removingIds.length, load]);
 
-  // Catálogo de adicionales de esta + todas las excursiones (edición de la
-  // venta: permite sumar un adicional creado para otro paquete).
-  useEffect(() => {
-    if (!showAddonForm || addonCatalog.length || editingAddonIndex !== null) return;
-    let off = false;
-    setLoadingAddons(true);
-    getAllPaquetesAdmin()
-      .then((all) => {
-        if (off) return;
-        const entries: Array<{ key: string; packageTitle: string; addon: { id: string; title: string; price: number } }> = [];
-        const currentId = String(reserva?.packageId ?? reserva?.experienceId ?? '');
-        for (const pkg of all) {
-          if (!pkg) continue;
-          const isCurrent = currentId && pkg.id === currentId;
-          const options = getPackageAddonOptions(pkg);
-          for (const option of options) {
-            entries.push({
-              key: `${isCurrent ? 'pkg' : 'catalog'}:${pkg.id}:${option.id}`,
-              packageTitle: isCurrent ? 'Esta excursión' : String(pkg.titulo ?? 'Sin título'),
-              addon: { id: option.id, title: option.title, price: option.price },
-            });
-          }
-        }
-        entries.sort((a, b) => a.addon.title.localeCompare(b.addon.title, 'es'));
-        setAddonCatalog(entries);
-      })
-      .catch(() => {
-        if (!off) setAddonCatalog([]);
-      })
-      .finally(() => {
-        if (!off) setLoadingAddons(false);
-      });
-    return () => {
-      off = true;
-    };
-  }, [reserva?.experienceId, reserva?.packageId, showAddonForm, editingAddonIndex, addonCatalog.length]);
+  const main = reserva?.operations?.providers;
+  const addonCatalog = useAddonCatalog(directory, reserva?.packageId || reserva?.experienceId, main?.length === 1 ? main[0].name : undefined, reserva?.currency);
 
   useEffect(() => {
     if (section === 'Operación' && editing) setOperationOpened(true);
@@ -285,29 +256,33 @@ export function useReservationDetail(id: string, user: { getIdToken: () => Promi
   }, [links, reserva?.experienceId, reserva?.packageId]);
 
   const availableAddons = useMemo(() => {
-    const existingLabels = new Set(
-      ((reserva?.selectedExtras ?? []) as Array<{ label?: string }>).map((x) =>
-        String(x?.label ?? '')
-          .trim()
-          .toLowerCase()
-      )
-    );
-    return addonCatalog.filter((entry) => !existingLabels.has(entry.addon.title.trim().toLowerCase()));
-  }, [addonCatalog, reserva?.selectedExtras]);
+    const id = reserva?.packageId || reserva?.experienceId;
+    const local = directory.excursions.get(id ?? '')?.addonProviders;
+    const keys = new Set((reserva?.selectedExtras ?? []).map((extra, index) => {
+      const source = addonEditSource(extra, local, reserva?.operations?.addonProviders?.find(t => t.index === index));
+      return serviceIdentity(source, id, directory.excursions);
+    }));
+    return addonCatalog.filter(entry => !keys.has(serviceIdentity(entry.key, id, directory.excursions)));
+  }, [addonCatalog, directory.excursions, reserva]);
 
-  useEffect(() => {
-    if (!addonPickedKey) return;
-    const picked = addonCatalog.find((entry) => entry.key === addonPickedKey);
+  const pickAddon = (key: string) => {
+    setChoice(null);
+    setSaveGlobal(false);
+    setAddonPickedKey(key);
+    const picked = addonCatalog.find(entry => entry.key === key);
     if (picked) {
       setAddonTitle(picked.addon.title);
       setAddonPrice(String(picked.addon.price));
+      setAddonScope(picked.addon.scope ?? (picked.global ? 'per_person' : 'per_booking'));
     }
-  }, [addonCatalog, addonPickedKey]);
+  };
 
   const openAddonEditor = (index: number, extra: Record<string, unknown>) => {
+    setSaveGlobal(false);
     const scope = String(extra.scope ?? 'per_booking') === 'per_person' ? 'per_person' : 'per_booking';
     const unitAmount = reservationExtraUnitAmount(extra, reserva?.people ?? 1);
     setEditingAddonIndex(index);
+    setChoice(addonChoice(reserva?.operations?.addonProviders?.find(t => t.index === index)));
     setAddonScope(scope);
     setAddonTitle(String(extra.label ?? ''));
     setAddonPrice((unitAmount / 100).toFixed(2));
@@ -379,6 +354,7 @@ export function useReservationDetail(id: string, user: { getIdToken: () => Promi
     form,
     setForm,
     showAddonForm,
+    choice, setChoice, directory, serviceInfo, reviewServices, setReviewServices, saveGlobal, setSaveGlobal,
     setShowAddonForm,
     editingAddonIndex,
     setEditingAddonIndex,
@@ -390,6 +366,7 @@ export function useReservationDetail(id: string, user: { getIdToken: () => Promi
     setPendingAddonRemoval,
     loadingAddons,
     addonPickedKey,
+    pickAddon,
     setAddonPickedKey,
     addonTitle,
     setAddonTitle,

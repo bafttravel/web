@@ -14,6 +14,7 @@ import { moneyLabel } from '@/lib/operations/currency';
 import { providerRatesRevision, providerRuleLabel, sameProviderRule } from '@/lib/operations/reservation-provider';
 import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 import { isHotelSettlement, liveCommercialRates } from '@/lib/operations/commercial-rates';
+import { assertAddonRates } from '@/lib/operations/addon-rates';
 import { planSellerCorrection } from '@/lib/operations/seller-correction';
 
 export const runtime = 'nodejs';
@@ -93,7 +94,9 @@ export async function PATCH(request: Request) {
       const active = effectiveLedger(entries);
       const serviceExecuted = reservationServiceExecuted({ status: current.status, createdByAdmin: current.createdByAdmin,
         serviceExecutedAt: current.serviceExecutedAt, operations: previous, statusHistory: current.statusHistory });
-      const providerPayments = active.filter((entry) => entry.kind === 'provider_payment');
+      const providerPayments = active.filter((entry) => entry.kind === 'provider_payment' &&
+        (previousProviders.some(p => p.providerId === entry.counterpartyId) ||
+          !previous?.addonProviders?.some(t => t.independent && t.providerId === entry.counterpartyId)));
       if (resolvingAlternatives && providerPayments.some((entry) => entry.counterpartyId !== providerId)) {
         throw new Error('Hay pagos vigentes a otro proveedor. Revisalos en Pagos antes de confirmar la asignación.');
       }
@@ -128,7 +131,8 @@ export async function PATCH(request: Request) {
         if (useCurrentRate && !sameProviderRule(selected.rule, rule)) {
           throw new Error('La tarifa de la excursión cambió. Volvé a cargar los proveedores antes de aplicarla.');
         }
-        const proposed = liveCommercialRates({ ...priced, operations: { ...next!, providers: [selected] } }, entries, catalog);
+        const proposed = liveCommercialRates({ ...priced, operations: { ...next!, providers: [selected], addonProviders: previous?.addonProviders } }, entries, catalog);
+        assertAddonRates(proposed.operations?.addonProviders ?? [], providerRate.expectedAddonRates);
         const { cost, currency } = validateReservationProviderRate(proposed, records, entries, providerId, rule, resolvingAlternatives);
         const oldRate = previousProviders.length === 1 ? previousProviders[0].rule : undefined;
         const previousCost = reservationFinancials(priced, records, entries).providers[0]?.amount ?? null;
@@ -149,7 +153,7 @@ export async function PATCH(request: Request) {
         ...(previous?.pickupHotelId === next.pickupHotelId ? { pickupAddress: input.pickupAddress } : {}),
       } : previous ?? next;
       if (!savedOperations) throw new Error('No se pudieron determinar los datos operativos de la reserva.');
-      const operations = liveCommercialRates({ ...stored, operations: { ...savedOperations, providers, costsComplete } }, entries, catalog).operations;
+      const operations = liveCommercialRates({ ...stored, operations: { ...savedOperations, providers, costsComplete, addonProviders: previous?.addonProviders } }, entries, catalog).operations;
       let correctionPreview: ReturnType<typeof planSellerCorrection>['preview'] | undefined;
       if (sellerChanged) {
         const { changes, preview } = planSellerCorrection(priced, operations, records, entries, sellerCorrection?.collectors ?? []);

@@ -257,7 +257,9 @@
     "mapDescription": "Explorá el punto de encuentro o la zona de la experiencia directamente en el mapa.",
     "mapIframeTitle": "Mapa de {title}",
     "galleryZoom": "Ampliar imagen {index} de {total}",
-    "addonsIntro": "Hacé tu experiencia aún mejor. Se cobran por pasajero.",
+    "addonsIntro": "Elegí los servicios que quieras sumar a tu experiencia.",
+    "addonPerBooking": "Por reserva",
+    "addonPerPerson": "Por pasajero",
     "addonAdded": "Agregado",
     "addonAdd": "Agregar"
   },

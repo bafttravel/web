@@ -8,7 +8,7 @@ export function computeCommission(params: {
   amountTotal: number;
   currency?: string;
   people: number;
-  vendor: Vendor;
+  vendor: Pick<Vendor, 'defaultCommission'>;
   commissionOverride?: { type: 'percent' | 'fixed'; value: number; currency: 'ars' | 'brl' | 'usd' } | null;
 }): Vendor['defaultCommission'] & { commissionAmount: number } {
   const def = params.commissionOverride ?? params.vendor.defaultCommission;

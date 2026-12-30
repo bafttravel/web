@@ -6,6 +6,8 @@ export type AdminVendorOption = {
   email: string;
   dni: string;
   active: boolean;
+  defaultCommission?: import('@/types/vendor').Vendor['defaultCommission'];
+  bonusPercent?: number;
   allowedPackages: string[] | null;
 };
 

@@ -6,6 +6,8 @@ import { PROVIDER_RATE_BASIS, type Counterparty, type LedgerEntry, type PaymentR
 import { isHotelSellerAllowed, resolveHotelCommissions } from './hotel-commissions.ts';
 import { addonOrigin, commercialPackageId, liveCommercialRates } from './commercial-rates.ts';
 import { providerRuleForCurrency } from './provider-terms.ts';
+import { addonPartyIds, selectedAddonRates } from './addon-rates.ts';
+import { globalCatalog, globalIdFromSource, globalSourceId, type GlobalAddon } from './global-addons.ts';
 
 /** Read every page; never silently cap financial totals at the first 200 records. */
 export async function readAll(query: Query, parentCollection?: string): Promise<Array<Record<string, unknown> & { id: string }>> {
@@ -26,17 +28,19 @@ export async function readAll(query: Query, parentCollection?: string): Promise<
   return rows;
 }
 export async function readOperationsData(db: Firestore) {
-  const [reservations, counterparties, packages, ledger, excursions, vendors, movementsByPath] = await Promise.all([
+  const [reservations, counterparties, packages, ledger, excursions, vendors, movementsByPath, globals] = await Promise.all([
     readAll(db.collection('reservas')), readAll(db.collection('counterparties')),
     readAll(db.collection('paquetes').select('titulo', 'visible', 'imagenTarjeta', 'imagenPrincipal', 'imagenPortadaMobile', 'imagenPortada')),
     readAll(db.collection('operationsLedger')), readAll(db.collection('packageOperations')),
     readAll(db.collection('vendors').select('bonusPercent')),
     readAll(db.collectionGroup('payments'), 'reservas'),
+    readAll(db.collection('globalAddons')),
   ]);
   const ids = new Set(reservations.map(row => row.id));
   const payments = (movementsByPath as unknown as PaymentRecord[]).filter(row => ids.has(row.reservationId));
   const parties = new Map(counterparties.map((row) => [row.id, row as unknown as Counterparty]));
   const configurations = new Map(excursions.map((row) => [row.id, row as unknown as PackageOperations]));
+  for (const row of globals) configurations.set(globalSourceId(row.id), globalCatalog(row as unknown as GlobalAddon));
   const vendorBonuses = new Map(vendors.map(row => [row.id, Number(row.bonusPercent ?? 0)]));
   const movements = ledger as unknown as LedgerEntry[];
   const movementsByReservation = new Map<string, LedgerEntry[]>();
@@ -53,14 +57,33 @@ export async function readOperationsData(db: Firestore) {
 }
 const validDocumentId = (value: unknown): value is string => typeof value === 'string' && !!value && !value.includes('/') && value !== '.' && value !== '..';
 
+export async function readAddonConfigs(db: Firestore, tx: Transaction, ids: string[]) {
+  const refs = ids.map(id => {
+    const globalId = globalIdFromSource(id);
+    return globalId ? db.collection('globalAddons').doc(globalId) : db.collection('packageOperations').doc(id);
+  });
+  const configs = refs.length ? await tx.getAll(...refs) : [];
+  const result = new Map<string, PackageOperations>();
+  configs.forEach((doc, index) => {
+    if (!doc.exists) return;
+    const id = ids[index];
+    result.set(id, globalIdFromSource(id) ? globalCatalog({ ...doc.data(), id: doc.id } as GlobalAddon) : doc.data() as PackageOperations);
+  });
+  return result;
+}
+
 export async function readCommercialCatalogs(db: Firestore, tx: Transaction, reservations: BusinessReservation[], extraPartyIds: string[] = []) {
   const excursionIds = [...new Set(reservations.flatMap(row => [commercialPackageId(row),
     ...(row.selectedExtras ?? []).map(extra => addonOrigin(extra.source)?.packageId)]).filter(validDocumentId))];
-  const configs = excursionIds.length ? await tx.getAll(...excursionIds.map((id) => db.collection('packageOperations').doc(id))) : [];
-  const excursions = new Map(configs.filter((doc) => doc.exists).map((doc) => [doc.id, doc.data() as PackageOperations]));
-  const partyIds = [...extraPartyIds, ...reservations.flatMap(({ operations }) =>
-    [operations?.sellerHotelId, operations?.pickupHotelId, ...(operations?.providers ?? []).map((provider) => provider.providerId)]),
-    ...[...excursions.values()].flatMap(config => [...config.providers ?? [], ...config.addonProviders ?? []].map(provider => provider.providerId))];
+  const excursions = await readAddonConfigs(db, tx, excursionIds);
+  const partyIds = [...extraPartyIds, ...reservations.flatMap(row => {
+    const id = commercialPackageId(row);
+    const local = id ? excursions.get(id) : undefined;
+    const operations = row.operations;
+    return [operations?.sellerHotelId, operations?.pickupHotelId,
+      ...(operations?.providers ?? []).map(p => p.providerId), ...(operations?.addonProviders ?? []).map(p => p.providerId),
+      ...(local?.providers ?? []).map(p => p.providerId), ...addonPartyIds(row.selectedExtras ?? [], id, local, excursions)];
+  })];
   const vendorIds = [...new Set(reservations.map(row => row.referredBy?.vendorId).filter(validDocumentId))];
   const [parties, vendors] = await Promise.all([
     readCounterparties(db, partyIds.filter(validDocumentId), tx),
@@ -100,7 +123,7 @@ export async function currentSales<T extends { id: string }>(db: Firestore, rows
   const priced = await db.runTransaction(tx => readCommercialPage(db, tx, rows as unknown as BusinessReservation[]), { readOnly: true });
   return priced.map(({ current }) => current as unknown as T);
 }
-async function readCounterparties(db: Firestore, ids: string[], tx?: Transaction) {
+export async function readCounterparties(db: Firestore, ids: string[], tx?: Transaction) {
   const refs = [...new Set(ids.filter(Boolean))].map((id) => db.collection('counterparties').doc(id));
   const docs = refs.length ? await (tx ? tx.getAll(...refs) : db.getAll(...refs)) : [];
   return new Map(docs.filter((doc) => doc.exists).map((doc) => [doc.id, { ...doc.data(), id: doc.id } as Counterparty]));
@@ -128,14 +151,17 @@ export async function loadReservationCatalog(db: Firestore, packageId: string, c
   })
     .sort((a, b) => a.name.localeCompare(b.name, 'es'));
   return { providers, sellerHotelIds: operations?.sellerHotelIds ?? null,
+    ...(operations?.hotels?.length && { hotels: operations.hotels }),
     ...(addonTerms.length > 0 && { addonProviders: addonTerms.map(term =>
-      ({ ...term, name: parties.get(term.providerId)?.name ?? 'Proveedor por revisar' })) }) };
+      ({ ...term, name: parties.get(term.providerId)?.name ?? 'Proveedor por revisar',
+        active: parties.get(term.providerId)?.kind === 'provider' && parties.get(term.providerId)?.active === true })) }) };
 }
 
 export async function snapshotOperations(
   input: ReservationOperationsInput,
   packageOps?: PackageOperations,
-  { allowInactive = [], selectProvider = false, preserveProviders, previousSeller, tx, db = adminDb, currency }: {
+  { allowInactive = [], selectProvider = false, preserveProviders, previousSeller, tx, db = adminDb, currency, webExtras }: {
+    webExtras?: BusinessReservation['selectedExtras'];
     currency?: string;
     allowInactive?: string[];
     selectProvider?: boolean;
@@ -154,7 +180,8 @@ export async function snapshotOperations(
     throw new Error('El hotel vendedor ya no está confirmado para esta excursión. Elegí otro hotel.');
   }
   const hotelIds = [sellerId, input.pickupType === 'hotel' ? input.pickupHotelId : ''].filter(Boolean);
-  const parties = await readCounterparties(db, [...hotelIds, ...rules.map((p) => p.providerId)], tx);
+  const webProviders = addonPartyIds(webExtras ?? [], undefined, packageOps, new Map());
+  const parties = await readCounterparties(db, [...hotelIds, ...webProviders, ...rules.map((p) => p.providerId)], tx);
   for (const id of hotelIds) {
     const party = parties.get(id);
     if (!party || party.kind !== 'hotel') throw new Error('El hotel seleccionado ya no está disponible.');
@@ -167,7 +194,7 @@ export async function snapshotOperations(
   if (selectProvider && providerId && !providerRules.length) throw new Error('El proveedor seleccionado no está disponible para esta excursión.');
   if (selectProvider && providerRules.length > 1) throw new Error('Seleccioná un proveedor para esta excursión.');
   const override = packageOps?.hotels.find((p) => p.hotelId === seller?.id);
-  return {
+  const result: ReservationOperations = {
     ...operationInput, version: 1, sellerHotelName: savedSeller?.sellerHotelName ?? seller?.name ?? '', pickupHotelName: pickup?.name ?? '',
     pickupHotelId: pickup?.id ?? '', pickupAddress: pickup?.address || input.pickupAddress,
     commissions: savedSeller ? savedSeller.commissions ?? null : seller ? resolveHotelCommissions(seller.commissions, override) : null,
@@ -181,4 +208,10 @@ export async function snapshotOperations(
     }),
     costsComplete: preserveProviders?.costsComplete ?? (Boolean(providerRules.length) && (packageOps?.costsComplete ?? false)),
   };
+  if (webExtras?.length) {
+    const main = result.providers.length === 1 ? result.providers[0] : undefined;
+    const rates = selectedAddonRates(webExtras, undefined, main, packageOps?.addonProviders, undefined, { parties });
+    if (rates.length) result.addonProviders = rates;
+  }
+  return result;
 }

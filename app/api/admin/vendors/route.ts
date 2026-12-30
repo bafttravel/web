@@ -108,6 +108,8 @@ export async function GET(request: Request) {
            email: String(v.email ?? ''),
            dni: String(v.dni ?? v.normalizedDni ?? ''),
           active: Boolean(v.active),
+          defaultCommission: v.defaultCommission,
+          bonusPercent: Number(v.bonusPercent ?? 0),
           allowedPackages: Array.isArray(allowed) ? allowed.map(String) : null,
         };
       })

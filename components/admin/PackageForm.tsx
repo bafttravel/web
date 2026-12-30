@@ -7,6 +7,7 @@ import { useMemo, useState } from 'react';
 import PackageEditorHeader, { PackageEditorNavigation } from './PackageEditorHeader';
 import PackageOperationsEditor from './PackageOperationsEditor';
 import AddonProviderTerms, { AddonProviderList } from './AddonProviderTerms';
+import { GlobalAddonPicker } from './ExcursionGlobalAddons';
 import { EMPTY_PACKAGE_OPERATIONS } from '@/lib/operations/types';
 import type { Control, FieldErrors, UseFormRegister, UseFormSetValue, UseFormWatch } from 'react-hook-form';
 import { Controller, useFormState } from 'react-hook-form';
@@ -41,6 +42,7 @@ import type { AddonFormItem } from '@/lib/packages/package-addons';
 import { humanizeExcursionType, type ExcursionTypeOption } from '@/lib/packages/package-types';
 
 export type PackageFormProps = {
+  getAddonToken?: () => Promise<string>;
   directory?: import('@/lib/operations/types').Counterparty[];
   directoryError?: boolean;
   retryDirectory?: () => void;
@@ -106,7 +108,6 @@ export default function PackageForm(props: PackageFormProps) {
     condicionesItems,
     onCondicionesItemsChange,
     addons,
-    onAddonsChange,
     salidas,
     onSalidasChange,
     imagenTarjetaPreview,
@@ -135,6 +136,18 @@ export default function PackageForm(props: PackageFormProps) {
   const { isDirty } = useFormState({ control });
   const setValue: UseFormSetValue<PackageAdminFormData> = (name, value, options) => {
     updateField(name, value, { shouldDirty: true, ...options });
+  };
+  const onAddonsChange = (items: AddonFormItem[]) => {
+    if (items.length < addons.length) {
+      const ops = watch('operations');
+      const ids = new Set(items.map(item => item.id));
+      if (ops) setValue('operations', {
+        ...ops,
+        addonLinks: ops.addonLinks?.filter(row => ids.has(row.addonId)),
+        addonProviders: ops.addonProviders?.filter(row => ids.has(row.addonId)),
+      }, { shouldValidate: true });
+    }
+    props.onAddonsChange(items);
   };
 
   const visible = watch('visible');
@@ -167,12 +180,14 @@ export default function PackageForm(props: PackageFormProps) {
         selectedTransportes,
         noIncludeItems.map((item) => item.trim()),
         condicionesItems.map(({ titulo, texto }) => [titulo.trim(), texto.trim()]),
-        addons.map(({ id, title, description, price, enabled, imageKey }) => [
+        addons.map(({ id, title, description, price, enabled, imageKey, scope, exclusive }) => [
           id,
           title.trim(),
           description.trim(),
           price,
           enabled,
+          scope ?? 'per_person',
+          !!exclusive,
           imageKey,
         ]),
         salidas.map(({ id, fecha, fechaVuelta, ciudadSalida, precio, moneda, observaciones }) => ({
@@ -1093,7 +1108,7 @@ export default function PackageForm(props: PackageFormProps) {
   if (mode === 'edit')
     return (
       <PackageWorkspace
-        form={props}
+        form={{ ...props, onAddonsChange }}
         panels={panels}
         busy={isBusy || creatingType || readingImage || orderSaving}
         orderPending={!!orderDraft}
@@ -1181,8 +1196,9 @@ export default function PackageForm(props: PackageFormProps) {
             </p>
           </CardHeader>
           <CardContent>
+            <GlobalAddonPicker form={props} disabled={isBusy} />
             <AddonProviderList form={props} disabled={isBusy} />
-            <AddonsManager items={addons} onItemsChange={onAddonsChange} disabled={isBusy}
+            <AddonsManager items={addons} onItemsChange={onAddonsChange} disabled={isBusy} linkedIds={watch('operations')?.addonLinks?.map(t => t.addonId)}
               renderTerms={item => <AddonProviderTerms item={item} form={props} />} />
           </CardContent>
         </Card>

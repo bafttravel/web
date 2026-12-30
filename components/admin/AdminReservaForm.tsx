@@ -4,8 +4,11 @@ import CustomerEmailPreference from './CustomerEmailPreference';
 import { whatsappOnlyError } from '@/lib/reservas/customer-contact';
 import { loadReservationHotels } from './useReservationHotels';
 import ReservationProviderField, { useReservationCatalog } from './ReservationProviderField';
-import { providerCostIssueLabels, providerSplit } from '@/lib/operations/calculations';
-import { isHotelSellerAllowed } from '@/lib/operations/hotel-commissions';
+import { providerCostIssueLabels, reservationFinancials } from '@/lib/operations/calculations';
+import { isHotelSellerAllowed, resolveHotelCommissions } from '@/lib/operations/hotel-commissions';
+import { addonChoice, addonOrigin, addonRatesRevision, globalOfferForSale, MAX_RESERVATION_ADDONS, selectedAddonRates, serviceIdentity, validateNewServices, type AddonChoice } from '@/lib/operations/addon-rates';
+import { manualGlobalAddon } from '@/lib/operations/global-addons';
+import { AddonDirectoryStatus, FinancialDistribution, SaveGlobalOption, ServiceProviderField, useAddonCatalog, useAddonDirectory } from './ReservationAddonServices';
 import AddonDisclosureButton from './AddonDisclosureButton';
 import { initialReservationStatusError, manualDepartureError, type InitialPayment } from '@/lib/admin/manual-reservation';
 import AdminDatePicker from './AdminDatePicker';
@@ -34,11 +37,11 @@ import { useAuth } from '@/hooks/useAuth';
 import type {
   ReservationTravelerDetails,
 } from '@/components/landing-reserva/types';
-import { fetchAdminVendorLinks, type AdminVendorLink } from '@/lib/admin-vendors-client';
+import { fetchAdminVendorLinks, type AdminVendorLink, type AdminVendorOption } from '@/lib/admin-vendors-client';
+import { computeCommission } from '@/lib/referrals';
 import VendorCombobox from '@/components/admin/VendorCombobox';
 import type { DepartureSeat, Paquete, SeatLayoutTemplate } from '@/types';
 import { getVendorByEmail } from '@/lib/vendors';
-import { getAllPaquetesAdmin } from '@/lib/paquetes';
 import { getSortedCountryOptions } from '@/lib/countries';
 import { PhoneWithPrefixInput } from '@/components/ui/phone-with-prefix-input';
 import { applyPhonePrefix, getCountryDialCode } from '@/lib/countries';
@@ -57,7 +60,6 @@ import { Checkbox } from '@/components/ui/checkbox';
 
 type Props = {
   paquetes: Paquete[];
-  loadAddonPackages?: typeof getAllPaquetesAdmin;
   loadManualHotels?: typeof loadReservationHotels;
   hideReferral?: boolean;
   hideVendorSelect?: boolean;
@@ -78,7 +80,7 @@ type Props = {
     customerBirthDate?: string;
     customerComments?: string;
     selectedExtraCodes?: string[];
-    manualExtras?: Array<{ title: string; price: number; scope?: 'per_booking' | 'per_person' }>;
+    manualExtras?: Array<{ title: string; price: number; scope?: 'per_booking' | 'per_person'; catalogKey?: string; choice?: AddonChoice | null }>;
     passengerDetails?: ReservationTravelerDetails[];
   };
 };
@@ -145,7 +147,7 @@ function formatAmountCents(amount: number, currency: string): string {
 type PendingAttachment = { file: File; error: string };
 type SavedReservation = { id: string; pending: PendingAttachment[] };
 
-export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllPaquetesAdmin, loadManualHotels = loadReservationHotels, hideReferral, hideVendorSelect, hideStatus, apiEndpoint, successRedirect, getReservationToken, initialData }: Props) {
+export default function AdminReservaForm({ paquetes, loadManualHotels = loadReservationHotels, hideReferral, hideVendorSelect, hideStatus, apiEndpoint, successRedirect, getReservationToken, initialData }: Props) {
   const creationRequestId = useRef(crypto.randomUUID());
   const [operations, setOperations] = useState<ReservationOperationsInput>({ ...EMPTY_RESERVATION_OPERATIONS });
   const [initialStatus, setInitialStatus] = useState<ReservationBusinessStatus>('pending');
@@ -198,6 +200,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
   const [savedReservation, setSavedReservation] = useState<SavedReservation | null>(null);
   const reservationsEndpoint = apiEndpoint || '/api/admin/reservas';
   const [vendorId, setVendorId] = useState<string>('');
+  const [vendorTerms, setVendorTerms] = useState<AdminVendorOption | null>(null);
   const [referralLinks, setReferralLinks] = useState<AdminVendorLink[]>([]);
   const [selectedReferralCode, setSelectedReferralCode] = useState<string>('');
   const [manualReferralCode, setManualReferralCode] = useState<string>('');
@@ -212,14 +215,13 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
    * dependen del catálogo del paquete destino.
    */
   const [manualExtras, setManualExtras] = useState<
-    Array<{ key: string; title: string; price: number; packageTitle?: string; scope?: 'per_booking' | 'per_person' }>
-  >(() => (initialData?.manualExtras ?? []).map((item, index) => ({ key: `duplicate-extra-${index}`, ...item })));
+    Array<{ key: string; title: string; price: number; packageTitle?: string; scope?: 'per_booking' | 'per_person'; choice?: AddonChoice | null; saveGlobal?: boolean }>
+  >(() => (initialData?.manualExtras ?? []).map((item, index) => ({ key: item.catalogKey || `duplicate-extra-${index}`, ...item })));
+  const [discountInput, setDiscountInput] = useState('');
   const [showAddonCatalog, setShowAddonCatalog] = useState(false);
+  const [catalogView, setCatalogView] = useState('Todos');
   const [catalogQuery, setCatalogQuery] = useState('');
-  const [addonCatalog, setAddonCatalog] = useState<
-    Array<{ packageId: string; packageTitle: string; addon: { id: string; title: string; description: string; price: number } }>
-  >([]);
-  const [loadingCatalog, setLoadingCatalog] = useState(false);
+  const [catalogLimit, setCatalogLimit] = useState(30);
   const [passengerDetails, setPassengerDetails] = useState<TravelerForm[]>(() =>
     (initialData?.passengerDetails ?? []).map((traveler) => ({
       nationality: traveler.nationality ?? '',
@@ -342,62 +344,30 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
     ? manualReservationCurrency(selectedPaquete, resolvedSelectedDeparture).toUpperCase()
     : String(resolvedSelectedDeparture?.displayCurrency ?? selectedPaquete?.moneda ?? 'ARS').toUpperCase();
   const providerCatalog = useReservationCatalog(hideVendorSelect ? '' : selectedPackageId, getReservationToken, currency);
+  const selectedProvider = providerCatalog.providers.length === 1 ? providerCatalog.providers[0]
+    : providerCatalog.providers.find(({ id }) => id === operations.providerId);
+  const needsDirectory = !hideVendorSelect && (showAddonCatalog || manualExtras.some(item =>
+    !item.key.startsWith(`pkg:${selectedPackageId}:`) ||
+    selectedPaquete?.addons?.some(addon => addon.globalCurrency && item.key === `pkg:${selectedPackageId}:${addon.id}`)));
+  const directory = useAddonDirectory(needsDirectory, getReservationToken, providerCatalog.addonProviders);
 
-  // Catálogo de adicionales de TODAS las excursiones (para importar desde
-  // otras). Se carga bajo demanda al abrir el buscador. Precio en unidades.
-  useEffect(() => {
-    if (!showAddonCatalog) return;
-    let cancelled = false;
-    setLoadingCatalog(true);
-    loadAddonPackages()
-      .then((all) => {
-        if (cancelled) return;
-        const entries: Array<{
-          packageId: string;
-          packageTitle: string;
-          addon: { id: string; title: string; description: string; price: number };
-        }> = [];
-        for (const pkg of all) {
-          if (!pkg || pkg.id === selectedPackageId) continue;
-          const options = getPackageAddonOptions(pkg as any);
-          for (const option of options) {
-            entries.push({
-              packageId: pkg.id,
-              packageTitle: String(pkg.titulo ?? 'Sin título'),
-              addon: { id: option.id, title: option.title, description: option.description, price: option.price },
-            });
-          }
-        }
-        entries.sort((a, b) =>
-          a.packageTitle.localeCompare(b.packageTitle, 'es') || a.addon.title.localeCompare(b.addon.title, 'es')
-        );
-        setAddonCatalog(entries);
-      })
-      .catch(() => {
-        if (!cancelled) toast.error('No pudimos cargar los adicionales.');
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingCatalog(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [showAddonCatalog, selectedPackageId, loadAddonPackages]);
-
+  const loadingCatalog = showAddonCatalog && !directory.ready && !directory.error;
+  const addonCatalog = useAddonCatalog(directory, selectedPackageId, selectedProvider?.name, currency);
+  const serviceId = (key: string) => serviceIdentity(key, selectedPackageId, directory.excursions);
+  const addedServices = new Set(manualExtras.map(item => serviceId(item.key)).filter(Boolean));
   const filteredCatalog = useMemo(() => {
     const terms = normalizeCatalogSearch(catalogQuery).split(' ').filter(Boolean);
-    return addonCatalog.filter((entry) => {
-      const text = normalizeCatalogSearch(`${entry.addon.title} ${entry.packageTitle}`);
-      return terms.every((term) => text.includes(term));
-    });
-  }, [addonCatalog, catalogQuery]);
+    return addonCatalog.filter(entry => (catalogView === 'Todos' || (catalogView === 'Frecuentes' ? entry.frequent :
+      catalogView === 'Globales' ? !!entry.global : entry.current)) && terms.every(term => entry.keywords.includes(term)));
+  }, [catalogQuery, addonCatalog, catalogView]);
 
   const selectedExtras = useMemo(() => {
     if (!selectedPaquete) return [];
     return resolveReservationExtraSelections({
       paquete: selectedPaquete,
       selectedExtraCodes,
-      manualExtras: manualExtras.map((item) => ({ label: item.title, amount: item.price, perPerson: item.scope !== 'per_booking' })),
+      manualExtras: manualExtras.map((item) => ({ label: item.title, amount: item.price, perPerson: item.scope !== 'per_booking',
+        catalogKey: addonOrigin(item.key) ? item.key : 'manualService' })),
       seatLayoutTemplate: seatData?.template ?? null,
     });
   }, [seatData?.template, manualExtras, selectedExtraCodes, selectedPaquete]);
@@ -421,17 +391,41 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
       selectedExtras,
     });
   }, [adults, date, depositPercentAdults, depositPercentMinors, minors, selectedExtras, selectedPaquete]);
-  const amountTotal = useMemo(() => computedPricing?.subtotalAmount ?? 0, [computedPricing]);
-  const selectedProvider = providerCatalog.providers.length === 1 ? providerCatalog.providers[0]
-    : providerCatalog.providers.find(({ id }) => id === operations.providerId);
-  const addonCosts = manualExtras.flatMap(item => {
-    const term = providerCatalog.addonProviders?.find(t => t.providerId === selectedProvider?.id && item.key === `pkg:${selectedPackageId}:${t.addonId}`);
-    const amount = Math.round(item.price * 100) * (item.scope === 'per_booking' ? 1 : peopleTotal);
-    return term ? [{ ...term, amount, label: item.title, cost: Math.round(amount * term.percent / 100) }] : [];
-  });
-  const imported = manualExtras.some(item => item.key.startsWith('catalog:') || item.key.startsWith('duplicate-extra-'));
-  const providerPreview = !imported && selectedProvider && computedPricing && peopleTotal > 0 && initialStatus !== 'cancelled'
-    ? providerSplit(selectedProvider.rule, amountTotal - addonCosts.reduce((sum, item) => sum + item.amount, 0), peopleTotal, currency) : null;
+  const subtotal = computedPricing?.subtotalAmount ?? 0;
+  const discount = initialStatus === 'cancelled' ? 0 : Math.round(Number(discountInput) * 100);
+  const amountTotal = Math.max(0, subtotal - discount);
+  const manualItems = manualExtras.filter(item => item.title.trim() && item.price > 0);
+  const indexOfService = (item: typeof manualItems[number]) => selectedExtras.length - manualItems.length + manualItems.indexOf(item);
+  const choices = new Map(manualItems.map(item => [indexOfService(item), item.choice ?? null]));
+  const main = selectedProvider && { providerId: selectedProvider.id, name: selectedProvider.name, rule: selectedProvider.rule ?? null };
+  const rates = selectedAddonRates(selectedExtras, selectedPackageId, main, providerCatalog.addonProviders,
+    directory.excursions, { choices, parties: directory.parties });
+  const selectedSellerHotel = operationalHotels.find((hotel) => hotel.id === operations.sellerHotelId);
+  const referral = vendorTerms?.defaultCommission && !manualReferralCode.trim() && vendorId === vendorTerms.id
+    ? computeCommission({ vendor: { defaultCommission: vendorTerms.defaultCommission }, currency, people: peopleTotal,
+      commissionOverride: selectedPaquete?.bookingConfig?.referralCommission, amountTotal }) : null;
+  const pendingServices = needsDirectory && !directory.ready && manualExtras.some(item => !item.key.startsWith(`pkg:${selectedPackageId}:`));
+  let availabilityError = '';
+  if (!hideVendorSelect && directory.ready) {
+    try {
+      validateNewServices(selectedExtras, selectedPackageId, currency, directory.excursions);
+    } catch (error) {
+      availabilityError = error instanceof Error ? error.message : 'Revisá los adicionales.';
+    }
+  }
+  const providerPreview = !hideVendorSelect && !pendingServices && !availabilityError && providerCatalog.status === 'ready' &&
+    (main || !providerCatalog.providers.length) && computedPricing && peopleTotal > 0 && initialStatus !== 'cancelled'
+    ? reservationFinancials({
+      id: 'preview', currency, people: peopleTotal, date, status: 'reserved', amountTotal: subtotal,
+      ...(referral && vendorTerms && { vendorBonusPercent: vendorTerms.bonusPercent, referredBy: {
+        vendorId, vendorName: vendorTerms.name, commissionAmount: referral.commissionAmount, commissionCurrency: referral.currency,
+      } }),
+      extrasTotalAmount: computedPricing.extrasTotalAmount, baseSubtotalAmount: computedPricing.baseSubtotalAmount, selectedExtras,
+      operations: { ...operations, version: 1, providers: main ? [main] : [], addonProviders: rates,
+        costsComplete: !selectedProvider?.zeroCommissionUnconfirmed, sellerHotelName: selectedSellerHotel?.name ?? '', pickupHotelName: '',
+        commissions: selectedSellerHotel ? resolveHotelCommissions(selectedSellerHotel.commissions,
+          providerCatalog.hotels?.find(h => h.hotelId === selectedSellerHotel.id)) : null },
+    }, discount ? [{ id: 'discount', reservationId: 'preview', method: 'admin', movementType: 'discount', amount: discount, status: 'recorded', currency }] : []) : null;
   const choosingPaidStatus = !hideVendorSelect && (initialStatus === 'reserved' || initialStatus === 'completed');
   const canRegisterCourtesy = choosingPaidStatus && initialStatus === 'completed' && amountTotal === 0 &&
     computedPricing?.pricingMode === 'percent' && computedPricing.baseUnitAmount > 0;
@@ -581,6 +575,30 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
     if (noDepartures) { toast.error('No quedan salidas disponibles. Elegí otra excursión.'); return; }
     const dateError = manualDepartureError(date);
     if (dateError) { setToday(argentinaDateKey()); toast.error(dateError); return; }
+    if (discount < 0 || (discount > 0 && discount >= subtotal) || !Number.isSafeInteger(discount)) {
+      toast.error('El descuento debe ser menor al total de la reserva.');
+      return;
+    }
+    if (!hideVendorSelect && (manualItems.length !== manualExtras.length || manualExtras.length > MAX_RESERVATION_ADDONS)) {
+      toast.error(`Completá el título y el precio de cada adicional. Podés sumar hasta ${MAX_RESERVATION_ADDONS}.`);
+      return;
+    }
+    if (availabilityError) {
+      toast.error(availabilityError);
+      return;
+    }
+    if (!hideVendorSelect && (pendingServices || rates.some(t => t.unavailable))) {
+      toast.error('Revisá los proveedores de los adicionales antes de continuar.');
+      return;
+    }
+    if (!hideVendorSelect) {
+      try {
+        for (const item of manualExtras) if (item.saveGlobal) manualGlobalAddon(item, currency);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : 'Revisá los adicionales.');
+        return;
+      }
+    }
     if (!hideVendorSelect && providerCatalog.status !== 'ready') {
       toast.error('Revisá que se hayan cargado los hoteles y proveedores de la excursión.');
       return;
@@ -592,7 +610,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
       toast.error('Elegí un hotel vendedor disponible para esta excursión.');
       return;
     }
-    if (!hideVendorSelect && providerCatalog.providers.length > 1 && !operations.providerId) {
+    if (!hideVendorSelect && providerCatalog.providers.length > 1 && !selectedProvider) {
       toast.error('Seleccioná un proveedor para esta excursión.');
       return;
     }
@@ -644,15 +662,20 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
           customerBirthDate: form.customerBirthDate || undefined,
           customerComments: form.customerComments || undefined,
           passengerDetails: sanitizedPassengerDetails,
-          ...(!hideVendorSelect ? { operations, initialStatus, ...(registerCourtesy ? { complimentary: true } : {}) } : {}),
+          ...(!hideVendorSelect ? { operations: { ...operations, providerId: selectedProvider?.id }, initialStatus,
+            ...(registerCourtesy ? { complimentary: true } : {}) } : {}),
           initialPayment,
+          ...(discount > 0 && { discount }),
           ...(depositPercentAdults.trim() ? { depositPercentAdults: Number(depositPercentAdults) } : {}),
           ...(depositPercentMinors.trim() ? { depositPercentMinors: Number(depositPercentMinors) } : {}),
           ...(selectedExtraCodes.length ? { selectedExtraCodes } : {}),
+          ...(!hideVendorSelect && manualExtras.length > 0 && { expectedAddonRates: addonRatesRevision(rates) }),
           ...(manualExtras.length
             ? {
                 manualExtras: manualExtras.map((item) => ({
-                  ...(/^(pkg|catalog):/.test(item.key) && { catalogKey: item.key }),
+                  ...(addonOrigin(item.key) && { catalogKey: item.key }),
+                  ...(!hideVendorSelect && item.saveGlobal && { saveGlobal: true }),
+                  ...(!hideVendorSelect && { choice: addonChoice(rates.find(rate => rate.index === indexOfService(item))) }),
                   title: item.title,
                   price: Math.max(0, Number(item.price) || 0),
                   scope: item.scope ?? 'per_person',
@@ -688,7 +711,6 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
     }
   };
 
-  const selectedSellerHotel = operationalHotels.find((hotel) => hotel.id === operations.sellerHotelId);
   const selectedPickupHotel = operationalHotels.find((hotel) => hotel.id === operations.pickupHotelId);
 
   if (savedReservation) {
@@ -764,7 +786,13 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                        onValueChange={(value) => {
                            setSelectedPackageId(value);
                            setChosenDate(undefined);
-                          setManualExtras((items) => items.filter((item) => item.key.startsWith('catalog:')));
+                           setManualExtras(items => items.flatMap(item => {
+                             const offer = globalOfferForSale(serviceId(item.key), value, directory.excursions, directory.globals);
+                             if (offer) return [{ ...item, ...offer, key: offer.catalogKey, packageTitle: undefined }];
+                             if (item.key.startsWith('pkg:')) return [];
+                             return [item.key.startsWith(`catalog:${value}:`) ? { ...item, key: item.key.replace(/^catalog:/, 'pkg:') } : item];
+                           }));
+                           setDiscountInput('');
                           if (!hideVendorSelect) {
                             setOperations((current) => ({ ...current, providerId: undefined }));
                            setInitialAmount('');
@@ -883,12 +911,12 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                 <div className="rounded-2xl bg-gray-50 p-4">
                   <Label className="text-xs text-gray-600">{hideVendorSelect ? 'Adicionales del paquete' : 'Adicionales de la excursión'}</Label>
                   <p className="mt-0.5 text-xs text-gray-500">
-                    Se cobran una sola vez por reserva, no por persona.
+                    {!hideVendorSelect && 'Podés cambiar la aplicación en cada servicio seleccionado.'}
                   </p>
                   <div className="mt-3 space-y-2">
                     {packageAddonOptions.map((addon) => {
                       const key = `pkg:${selectedPackageId}:${addon.id}`;
-                      const checked = manualExtras.some((item) => item.key === key);
+                      const checked = addedServices.has(serviceId(key));
                       return (
                         <label
                           key={addon.id}
@@ -907,13 +935,14 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                                         {
                                           key,
                                           title: addon.title,
+                                          scope: addon.scope ?? 'per_person',
                                           price: Math.max(0, Number(addon.price) || 0),
                                         },
                                       ]
-                                    : prev.filter((item) => item.key !== key)
+                                    : prev.filter((item) => serviceId(item.key) !== serviceId(key))
                                 )
                               }
-                              disabled={submitting}
+                              disabled={submitting || (!checked && manualExtras.length >= MAX_RESERVATION_ADDONS)}
                               aria-label={addon.title}
                             />
                             <span className="min-w-0">
@@ -924,7 +953,8 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                             </span>
                           </span>
                           <span className="shrink-0 text-sm font-semibold tabular-nums text-gray-900">
-                            ${Math.max(0, Number(addon.price) || 0).toLocaleString('es-AR')}
+                            {formatAmountCents(Math.round(addon.price * 100), currency)}
+                            <span className="block text-right text-xs font-normal">{addon.scope === 'per_booking' ? 'Por reserva' : 'Por pasajero'}</span>
                           </span>
                         </label>
                       );
@@ -936,82 +966,60 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
               <div className={hideVendorSelect ? 'hidden' : 'admin-reservation-addon-catalog rounded-2xl bg-gray-50 p-4'}>
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <Label className="text-xs text-gray-600">Adicionales de otras excursiones</Label>
+                    <Label className="text-xs text-gray-600">Catálogo de adicionales</Label>
                     <p className="mt-0.5 text-xs text-gray-500">
-                      Traé un adicional creado para otra excursión sin salir de acá.
+                      Buscá servicios globales o de otras excursiones.
                     </p>
                   </div>
-                  <AddonDisclosureButton open={showAddonCatalog} controls="reservation-addon-catalog" disabled={submitting || loadingCatalog} onToggle={() => setShowAddonCatalog((prev) => !prev)} closedLabel={loadingCatalog ? 'Cargando…' : 'Buscar adicionales'} />
+                  <AddonDisclosureButton open={showAddonCatalog} controls="reservation-addon-catalog" disabled={submitting} onToggle={() => setShowAddonCatalog((prev) => !prev)} closedLabel="Buscar adicionales" />
                 </div>
-                {manualExtras.length > 0 ? (
-                  <div className="mt-3 space-y-1.5">
-                    {manualExtras
-                      .filter((item) => item.key.startsWith('catalog:'))
-                      .map((item) => (
-                        <div
-                          key={item.key}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-white px-3 py-2"
-                        >
-                          <span className="min-w-0">
-                            <span className="block truncate text-sm font-medium text-gray-900">{item.title}</span>
-                            <span className="block truncate text-xs text-gray-500">{item.packageTitle}</span>
-                          </span>
-                          <span className="flex shrink-0 items-center gap-2">
-                            <span className="text-sm font-semibold tabular-nums text-gray-900">
-                              ${item.price.toLocaleString('es-AR')}
-                            </span>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              disabled={submitting}
-                              onClick={() => setManualExtras((prev) => prev.filter((row) => row.key !== item.key))}
-                              aria-label={`Quitar ${item.title}`}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </span>
-                        </div>
-                      ))}
-                  </div>
-                ) : null}
+                {needsDirectory && <AddonDirectoryStatus directory={directory} />}
                 {showAddonCatalog ? (
                   <div id="reservation-addon-catalog" className="mt-3">
+                    <div role="group" aria-label="Origen del adicional" className="mb-2 flex flex-wrap gap-1">
+                      {['Todos', 'Frecuentes', 'De esta excursión', 'Globales'].map(view => <button key={view} type="button"
+                        aria-pressed={catalogView === view} onClick={() => { setCatalogView(view); setCatalogLimit(30); }}
+                        className={`rounded-full px-3 py-2 text-xs font-medium ${catalogView === view ? 'bg-indigo-700 text-white' : 'bg-white text-slate-700'}`}>{view}</button>)}
+                    </div>
                     <Input
                       value={catalogQuery}
-                      onChange={(event) => setCatalogQuery(event.target.value)}
+                      onChange={(event) => { setCatalogQuery(event.target.value); setCatalogLimit(30); }}
                       placeholder="Buscar por adicional o excursión…"
+                      aria-label="Buscar por adicional, excursión, proveedor o precio"
                       disabled={submitting}
                     />
+                    <p className="mt-1 text-xs text-slate-600">También podés buscar por proveedor o precio.</p>
                     <div className="mt-2 max-h-64 space-y-1.5 overflow-y-auto pr-0.5">
                       {filteredCatalog.length === 0 ? (
                         <p className="rounded-xl bg-white px-3 py-2.5 text-xs text-gray-500">
                           {loadingCatalog
                             ? 'Cargando catálogo…'
-                            : 'Sin resultados. Ninguna otra excursión tiene adicionales que coincidan.'}
+                            : catalogView === 'Frecuentes' && !catalogQuery ? 'Acá aparecerán tus favoritos y los globales que uses en reservas.' : 'Sin resultados. Probá con otro nombre o precio.'}
                         </p>
                       ) : (
-                        filteredCatalog.slice(0, 30).map((entry) => {
-                          const key = `catalog:${entry.packageId}:${entry.addon.id}`;
-                          const added = manualExtras.some((item) => item.key === key);
+                        filteredCatalog.slice(0, catalogLimit).map((entry) => {
+                          const { key } = entry;
+                          const added = addedServices.has(serviceId(key));
                           return (
                             <div
                               key={key}
-                              className="flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2 ring-1 ring-black/[0.04]"
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 ring-1 ring-black/[0.04]"
                             >
                               <span className="min-w-0">
                                 <span className="block truncate text-sm font-medium text-gray-900">{entry.addon.title}</span>
-                                <span className="block truncate text-xs text-gray-500">{entry.packageTitle}</span>
+                                <span className="block text-xs text-gray-500">{entry.global?.favorite && '★ '}{entry.packageTitle}
+                                  {entry.global && ` · ${entry.addon.scope === 'per_booking' ? 'Por reserva' : 'Por pasajero'}`}</span>
+                                <span className="block break-words text-xs text-indigo-800">{entry.providerLabel}</span>
                               </span>
                               <span className="flex shrink-0 items-center gap-2">
                                 <span className="text-sm font-semibold tabular-nums text-gray-900">
-                                  ${entry.addon.price.toLocaleString('es-AR')}
+                                  {formatAmountCents(Math.round(entry.addon.price * 100), currency)}
                                 </span>
                                 <Button
                                   type="button"
                                   variant={added ? 'outline' : 'default'}
                                   size="sm"
-                                  disabled={submitting || added}
+                                  disabled={submitting || added || manualExtras.length >= MAX_RESERVATION_ADDONS}
                                   onClick={() =>
                                     setManualExtras((prev) =>
                                       added
@@ -1022,6 +1030,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                                               key,
                                               title: entry.addon.title,
                                               price: entry.addon.price,
+                                              scope: entry.addon.scope ?? 'per_person',
                                               packageTitle: entry.packageTitle,
                                             },
                                           ]
@@ -1035,10 +1044,64 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                           );
                         })
                       )}
+                      {filteredCatalog.length > catalogLimit && <Button type="button" size="sm" variant="outline"
+                        onClick={() => setCatalogLimit(limit => limit + 30)}>Ver más resultados ({filteredCatalog.length - catalogLimit})</Button>}
                     </div>
                   </div>
                 ) : null}
               </div>
+              {!hideVendorSelect && <div className="min-w-0 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-semibold">Servicios seleccionados ({manualExtras.length}) · {formatAmountCents(computedPricing?.extrasTotalAmount ?? 0, currency)}</p>
+                  <Button type="button" size="sm" variant="outline" disabled={submitting || manualExtras.length >= MAX_RESERVATION_ADDONS}
+                    onClick={() => setManualExtras(prev => [...prev, { key: crypto.randomUUID(), title: '', price: 0, scope: 'per_booking' }])}>
+                    + Agregar adicional manual
+                  </Button>
+                </div>
+                {manualExtras.length >= MAX_RESERVATION_ADDONS && <p className="text-xs text-slate-600">Llegaste al máximo de {MAX_RESERVATION_ADDONS} adicionales por reserva.</p>}
+                {availabilityError && <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">{availabilityError}</p>}
+                {manualExtras.map((item, position) => {
+                  const origin = addonOrigin(item.key);
+                  const change = (data: Partial<typeof item>) => setManualExtras(prev => prev.map((row, i) => i === position ? { ...row, ...data } : row));
+                  const line = manualItems.includes(item) && providerPreview?.allocation?.lines.find(l => l.term.index === indexOfService(item));
+                  const total = Math.round(item.price * 100) * (item.scope === 'per_booking' ? 1 : peopleTotal);
+                  const sourceName = item.packageTitle || (item.key.startsWith('global:') ? 'Catálogo global' : paquetes.find(p => p.id === origin?.packageId)?.titulo);
+                  return <fieldset key={`${item.key}:${position}`} disabled={submitting} className="min-w-0 space-y-3 rounded-xl border bg-white p-3 text-sm">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <strong className="break-words">{item.title || 'Adicional manual'}</strong>
+                        <p className="text-xs text-slate-600">{origin ? sourceName || origin.packageId : 'Manual'} · {formatAmountCents(total, currency)}</p>
+                      </div>
+                      <Button type="button" variant="ghost" size="icon-sm" aria-label={`Quitar ${item.title || 'adicional manual'}`}
+                        onClick={() => setManualExtras(prev => prev.filter((_, i) => i !== position))}><Trash2 className="h-4 w-4" /></Button>
+                    </div>
+                    {!origin && <div className="grid gap-2 sm:grid-cols-2">
+                      <label>Nombre del servicio<Input required maxLength={item.saveGlobal ? 80 : 120} value={item.title} onChange={e => change({ title: e.target.value })} /></label>
+                      <label>Precio unitario ({currency})<Input type="number" required min="0.01" step="0.01" value={item.price || ''}
+                        onChange={e => change({ price: Number(e.target.value) })} /></label>
+                    </div>}
+                    <label className="grid gap-1">Aplicación
+                      <select className="h-10 min-w-0 rounded-lg border bg-white px-2" value={item.scope ?? 'per_person'}
+                        onChange={e => change({ scope: e.target.value === 'per_booking' ? 'per_booking' : 'per_person' })}>
+                        <option value="per_booking">Una vez por reserva</option><option value="per_person">Por persona ({peopleTotal})</option>
+                      </select>
+                    </label>
+                    {(origin?.packageId === selectedPackageId ? providerCatalog.status === 'ready' : directory.ready) &&
+                      <ServiceProviderField directory={directory} local={providerCatalog.addonProviders} packageId={selectedPackageId}
+                        source={origin ? item.key : 'manualService'} title={item.title} choice={item.choice} mainName={main?.name}
+                        disabled={submitting} onChange={choice => change({ choice })} />}
+                    {!origin && <SaveGlobalOption checked={!!item.saveGlobal} disabled={submitting} choice={item.choice}
+                      onChange={saveGlobal => change({ saveGlobal })} />}
+                    {line && line.service.cost !== null && <p className="rounded-lg bg-indigo-50 p-2 text-xs tabular-nums text-indigo-950">
+                      {line.term.name} ({line.term.percent}%): {formatAmountCents(line.service.cost, currency)} · BAFT: {formatAmountCents(line.service.net - line.service.cost, currency)}
+                    </p>}
+                  </fieldset>;
+                })}
+                <label className="grid gap-1 text-sm">Descuento sobre la venta ({currency})
+                  <Input type="number" min="0" step="0.01" placeholder="0" value={discountInput} disabled={submitting || initialStatus === 'cancelled'}
+                    onChange={event => setDiscountInput(event.target.value)} />
+                </label>
+              </div>}
             </section>
 
             {seatsEnabled && date !== 'sin-fecha' ? (
@@ -1159,7 +1222,8 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                       <Label>Vendedor referido</Label>
                   <VendorCombobox
                     value={vendorId}
-                    onChange={(id) => {
+                    onChange={(id, vendor) => {
+                      setVendorTerms(vendor);
                       setVendorId(id);
                       setSelectedReferralCode('');
                       setManualReferralCode('');
@@ -1436,16 +1500,16 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                  <div className="px-4 py-2.5">
                    <p className="admin-eyebrow">Proveedor</p>
                     <p>{selectedProvider?.name || (providerCatalog.providers.length ? 'Por seleccionar' : 'Sin asignar')}</p>
-                    {imported && <p className="admin-caption">Los costos de servicios importados se calculan al guardar la reserva.</p>}
-                    {addonCosts.map(item => <p className="admin-caption" key={item.addonId}>
-                      {item.label} · {item.name} ({item.percent}%): {formatAmountCents(item.cost, currency)}
+                    {providerPreview?.allocation?.lines.map(({ term, service }) => <p className="admin-caption" key={term.index}>
+                      {term.label} · {term.name}{service.cost !== null && ` (${term.percent}%): ${formatAmountCents(service.cost, currency)}`}
                     </p>)}
-                   {providerPreview && (selectedProvider?.zeroCommissionUnconfirmed || providerPreview.issue
-                     ? <p className="admin-caption text-amber-900">{!selectedProvider?.rule ? `Por revisar: falta la tarifa en ${currency}.` : providerCostIssueLabels[providerPreview.issue ?? 'unconfirmed']}</p>
+                   {providerPreview && (providerPreview.providerCostIssue
+                     ? <p className="admin-caption text-amber-900">{rates.some(t => t.unavailable) ? 'Revisá los proveedores de los adicionales.' : providerCostIssueLabels[providerPreview.providerCostIssue]}</p>
                      : <>
-                       <p className="admin-caption">BAFT retiene: {formatAmountCents(providerPreview.commission + addonCosts.reduce((s, a) => s + a.amount - a.cost, 0), currency)}</p>
-                       <p className="admin-caption">Costo del proveedor: {formatAmountCents(providerPreview.amount + addonCosts.reduce((s, a) => s + a.cost, 0), currency)}</p>
+                       {providerPreview.grossProfit !== null && <p className="admin-caption">BAFT retiene: {formatAmountCents(providerPreview.grossProfit, currency)}</p>}
+                       <p className="admin-caption">{providerPreview.providers.length > 1 ? 'Costo de proveedores' : 'Costo del proveedor'}: {formatAmountCents(providerPreview.providerCost, currency)}</p>
                      </>)}
+                   {providerPreview && <FinancialDistribution finance={providerPreview} currency={currency} referralPending={!referral && (!!vendorId || !!manualReferralCode.trim())} />}
                  </div>
               </>}
             </div>
@@ -1465,7 +1529,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                   </span>
                 </p>
                 {selectedExtras.map((extra, index) => (
-                  <p key={`${extra.code}-${extra.source ?? index}`} className="flex items-center justify-between gap-3">
+                  <p key={`${extra.code}-${extra.source}-${index}`} className="flex items-center justify-between gap-3">
                     <span className="min-w-0 truncate text-gray-500">+ {extra.label}</span>
                     <span className="shrink-0 font-semibold tabular-nums text-gray-900">
                       {formatAmountCents(
@@ -1475,6 +1539,7 @@ export default function AdminReservaForm({ paquetes, loadAddonPackages = getAllP
                     </span>
                   </p>
                 ))}
+                {discount > 0 && <p className="flex justify-between gap-3">Descuento <span>−{formatAmountCents(discount, currency)}</span></p>}
                 {hideVendorSelect && computedPricing && computedPricing.extrasTotalAmount > 0 ? (
                   <p className="flex items-center justify-between gap-3 border-t border-gray-200 pt-2">
                     <span className="text-gray-500">Extras totales</span>

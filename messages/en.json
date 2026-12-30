@@ -257,7 +257,9 @@
     "mapDescription": "Explore the meeting point or the experience area directly on the map.",
     "mapIframeTitle": "Map of {title}",
     "galleryZoom": "Enlarge image {index} of {total}",
-    "addonsIntro": "Make your experience even better. Charged per passenger.",
+    "addonsIntro": "Choose the services you’d like to add to your experience.",
+    "addonPerBooking": "Per booking",
+    "addonPerPerson": "Per passenger",
     "addonAdded": "Added",
     "addonAdd": "Add"
   },

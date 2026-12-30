@@ -8,7 +8,7 @@ import {
   Wallet, FolderSimple, ImageSquare, Layout, Newspaper,
   ChatsCircle, EnvelopeSimple, PaperPlaneTilt, SlidersHorizontal, BookOpenText,
   SidebarSimple, MagnifyingGlass, ArrowUpRight, SignOut, X, CaretRight, CircleNotch,
-  Bell, CaretDown, type Icon,
+  Bell, CaretDown, Stack, type Icon,
 } from '@phosphor-icons/react';
 import { useAuth } from '@/hooks/useAuth';
 import { adminNavigation, isAdminNavigationActive } from '@/lib/admin/navigation';
@@ -18,7 +18,7 @@ import { toast } from 'sonner';
 import { operationsFetch } from '@/lib/operations/client';
 
 const icons: Record<string, Icon> = {
-  dashboard: SquaresFour, reservations: CalendarBlank, excursions: Compass, hotels: Buildings,
+  dashboard: SquaresFour, reservations: CalendarBlank, excursions: Compass, addons: Stack, hotels: Buildings,
   providers: Handshake, vendors: UsersThree, customers: Users, finance: Wallet,
   categories: FolderSimple, banners: ImageSquare, sections: Layout,
   blog: Newspaper, messages: ChatsCircle, emails: EnvelopeSimple, newsletter: PaperPlaneTilt,

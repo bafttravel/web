@@ -183,6 +183,16 @@ export async function financeTemplateWorkbook(
   return workbook.xlsx.writeBuffer();
 }
 
+function providerServiceRows(row: Pick<ProviderPaymentRow, 'reservationCode' | 'excursion' | 'name' | 'services'>, currency: string) {
+  return row.services?.map(service => ({
+    Reserva: row.reservationCode, Excursión: row.excursion, Proveedor: row.name, Moneda: currency,
+    Servicio: service.label, 'Incluye con tarifa habitual': service.includedExtras?.join(' · ') ?? '',
+    'Importe original': service.base, 'Venta neta': service.net,
+    'Porcentaje al proveedor': service.percent === null ? (service.cost === null ? 'Por revisar' : 'Tarifa fija') : `${service.percent}%`,
+    Costo: service.cost ?? 'Por revisar', 'Ganancia bruta BAFT': service.cost === null ? 'Por revisar' : service.net - service.cost,
+  })) ?? [];
+}
+
 export function baftravelLiquidationWorkbook(reservations: BaftravelLiquidationData['reservations'], { period, currency }: { period: string; currency: string }) {
   const review = (amount: number | null) => amount === null ? 'Por revisar' : amount;
   const major = (amount: number | null) => amount === null ? 'Por revisar' : amount / 100;
@@ -199,7 +209,7 @@ export function baftravelLiquidationWorkbook(reservations: BaftravelLiquidationD
     major(extras), vendor && major(vendor.baseCommission), vendor && `${vendor.bonusPercent}%`, vendor && major(vendor.bonusAmount),
     extraNames?.join(' · ') ?? '',
   ]);
-  const details = [
+  const details: ReportSection[] = [
     { title: 'Proveedores', rows: reservations.flatMap((row) => row.providers.map((provider) => ({
       Reserva: row.reservationCode, Excursión: row.excursion, Proveedor: provider.name, Moneda: currency,
       'Regla de comisión BAFT': provider.rule ? providerRuleLabel(provider.rule) : provider.services?.length ? 'Por adicional' : 'Por revisar', 'Comisión de BAFT': review(provider.commission), Costo: review(provider.amount),
@@ -232,6 +242,9 @@ export function baftravelLiquidationWorkbook(reservations: BaftravelLiquidationD
       'Plus BAFT': review(row.vendor.bonusAmount),
     }] : []) },
   ];
+  const services = reservations.flatMap(row => row.providers.flatMap(provider =>
+    providerServiceRows({ reservationCode: row.reservationCode, excursion: row.excursion, name: provider.name, services: provider.services }, currency)));
+  if (services.length) details.push({ title: 'Servicios por proveedor', rows: services });
   return financeTemplateWorkbook('liquidaciones', rows, { period, currency, details });
 }
 
@@ -305,6 +318,8 @@ export function providerPaymentsWorkbook(rows: readonly ProviderPaymentRow[], { 
     'Ganancia bruta BAFT': group.commission ?? 'Sin datos', 'Importes parciales': group.partial ? 'Sí' : '',
     Adicionales: [...new Set(group.items.flatMap(row => extraNames(row.reservationId)))].join(' · '),
   })) });
+  const services = rows.flatMap(row => providerServiceRows(row, currency));
+  if (services.length) sections.push({ title: 'Servicios por proveedor', rows: services });
   return excelWorkbook(sections, {
     Moneda: currency, Proveedor: provider, Excursión: excursion, Estado: state, Búsqueda: query,
     'Fecha de excursión': period || 'Todos los períodos',
@@ -337,7 +352,7 @@ function addReportSheets(book: ExcelJS.Workbook, sections: ReportSection[], omit
     for (const row of section.rows) {
       const excelRow = sheet.addRow(Object.fromEntries(Object.entries(row).map(([key, value]) => [key, adminReportDate(key, value)])));
       keys.forEach((key, i) => {
-        if (typeof row[key] === 'number' && /Importe|Margen$|Adicionales|Ganancia bruta|Plus BAFT|Cobrado|A cobrar|Pagado|Venta|Costo|Comisión|Ventas|Saldo|Monto|Total|Debe|debe|Gastos|^Retenido$|^Entregado|^Compensado|^Por pagar|^Por cobrar/.test(key)) {
+        if (typeof row[key] === 'number' && /Importe|Margen$|Adicionales|Ganancia bruta|Plus BAFT|Cobrado|A cobrar|Pagado|Venta|Costo|Comisión|Ventas|Saldo|Monto|Total|Debe|debe|Gastos|^Retenido$|^Entregado|^Compensado|^Por pagar|^Por cobrar|excedente por revisar/.test(key)) {
           const value = Number(row[key]) / 100;
           excelRow.getCell(i + 1).value = value;
           excelRow.getCell(i + 1).numFmt = omitWholeCents ? paymentNumberFormat(value) : '#,##0.00;[Red]-#,##0.00';

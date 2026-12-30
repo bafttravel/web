@@ -3,7 +3,8 @@ import { argentinaDateKey } from '../lib/admin/dates';
 import { shiftDay } from '../lib/admin/mailbox';
 
 test('new administrative reads never disclose business data without authentication', async ({ request }) => {
-  for (const path of ['/api/admin/reportes', '/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/detalle?reserva=test', '/api/cron/commercial-sync', '/api/admin/counterparties', '/api/admin/package-operations?id=test', '/api/admin/emails?view=queue', '/api/admin/emails/monitor', '/api/admin/auditoria', '/api/admin/auditoria?archive=test']) {
+  for (const path of ['/api/admin/reservation-addons', '/api/admin/reservation-operations?packageId=test', '/api/admin/reservas/test?payments=1',
+    '/api/admin/reportes', '/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/detalle?reserva=test', '/api/cron/commercial-sync', '/api/admin/counterparties', '/api/admin/package-operations?id=test', '/api/admin/emails?view=queue', '/api/admin/emails/monitor', '/api/admin/auditoria', '/api/admin/auditoria?archive=test']) {
     const response = await request.get(path);
     expect([401, 403, 500]).toContain(response.status());
     const body = await response.json();
@@ -12,17 +13,22 @@ test('new administrative reads never disclose business data without authenticati
     expect(body).not.toHaveProperty('reservation');
     expect(body).not.toHaveProperty('summary');
     expect(body).not.toHaveProperty('counterparties');
+    expect(body).not.toHaveProperty('providers');
+    expect(body).not.toHaveProperty('excursions');
+    expect(body).not.toHaveProperty('entries');
+    expect(body).not.toHaveProperty('globals');
+    expect(body).not.toHaveProperty('serviceInfo');
     expect(body).not.toHaveProperty('jobs');
     expect(body).not.toHaveProperty('rows');
   }
 });
 test('administrative writes reject unauthenticated requests before executing mutations', async ({ request }) => {
-  for (const path of ['/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/pagos-proveedores', '/api/admin/finanzas/pagos-hoteles', '/api/cron/commercial-sync', '/api/admin/reservation-payments', '/api/admin/counterparties', '/api/admin/package-operations', '/api/admin/comprobantes', '/api/admin/emails', '/api/admin/emails/monitor', '/api/admin/auditoria', '/api/admin/auditoria/sesion', '/api/admin/catalogos']) {
+  for (const path of ['/api/admin/reservation-addons', '/api/admin/reservas', '/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/pagos-proveedores', '/api/admin/finanzas/pagos-hoteles', '/api/cron/commercial-sync', '/api/admin/reservation-payments', '/api/admin/counterparties', '/api/admin/package-operations', '/api/admin/comprobantes', '/api/admin/emails', '/api/admin/emails/monitor', '/api/admin/auditoria', '/api/admin/auditoria/sesion', '/api/admin/catalogos']) {
     const response = await request.post(path, { data: {} });
     expect([401, 403, 500]).toContain(response.status());
     expect((await response.json()).error).toBeTruthy();
   }
-  for (const path of ['/api/admin/reservation-operations', '/api/admin/finanzas/detalle']) {
+  for (const path of ['/api/admin/reservas', '/api/admin/reservation-operations', '/api/admin/finanzas/detalle']) {
     const response = await request.patch(path, { data: {} });
     expect([401, 403, 500]).toContain(response.status());
   }

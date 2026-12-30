@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { createPortal } from 'react-dom';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { AnimatePresence, motion } from 'framer-motion';
 import type { Paquete } from '@/types';
@@ -97,6 +97,13 @@ function isWithin48Hours(isoDate: string): boolean {
   return diffHours > -24 && diffHours <= 48;
 }
 
+const subscribeHydration = () => () => {};
+function currentReferral() {
+  const params = new URL(window.location.href).searchParams;
+  const code = (params.get('ref') || params.get('referral') || params.get('code') || '').trim();
+  try { return code || sessionStorage.getItem('referral_code') || ''; } catch { return code; }
+}
+
 export default function PaqueteSidebar({ paquete, bookingDates = [] }: PaqueteSidebarProps) {
   const locale = useLocale();
   const t = useTranslations('checkout');
@@ -146,10 +153,12 @@ export default function PaqueteSidebar({ paquete, bookingDates = [] }: PaqueteSi
   const [monthDirection, setMonthDirection] = useState<1 | -1>(1);
   const [selectedAddonIds, setSelectedAddonIds] = useState<string[]>([]);
   const [tooltipInfo, setTooltipInfo] = useState<{ visible: boolean; x: number; y: number; date: string }>({ visible: false, x: 0, y: 0, date: '' });
-  const [mounted, setMounted] = useState(false);
-  const [pax, setPax] = useState<PeopleBreakdown>(() =>
-    normalizePeopleBreakdown({ breakdown: null, categories: peopleCategories })
-  );
+  const mounted = useSyncExternalStore(subscribeHydration, () => true, () => false);
+  const [requested, setPax] = useState<PeopleBreakdown | null>(null);
+  const pax = useMemo(() => clampPeopleBreakdownToMax({
+    breakdown: normalizePeopleBreakdown({ breakdown: requested, categories: peopleCategories }),
+    categories: peopleCategories, maxPeoplePerBooking,
+  }), [requested, peopleCategories, maxPeoplePerBooking]);
   const people = Math.max(1, Math.floor(getPeopleBreakdownTotal(pax)));
   const whatsappMessage = s('whatsappMessage', { title: paquete.titulo });
   const whatsappHref = useMemo(() => getWhatsAppLink(whatsappMessage), [whatsappMessage]);
@@ -188,7 +197,7 @@ export default function PaqueteSidebar({ paquete, bookingDates = [] }: PaqueteSi
     () =>
       addonOptions
         .filter((addon) => selectedAddonIds.includes(addon.id))
-        .reduce((sum, addon) => sum + Math.max(0, Number(addon.price) || 0) * people, 0),
+        .reduce((sum, addon) => sum + Math.max(0, Number(addon.price) || 0) * (addon.scope === 'per_booking' ? 1 : people), 0),
     [addonOptions, selectedAddonIds, people]
   );
 
@@ -234,19 +243,11 @@ export default function PaqueteSidebar({ paquete, bookingDates = [] }: PaqueteSi
 
   const closeModal = () => setStep('people');
 
-  useEffect(() => setMounted(true), []);
-
-  const [referralCode, setReferralCode] = useState('');
+  const referralCode = useSyncExternalStore(subscribeHydration, currentReferral, () => '');
   useEffect(() => {
-    try {
-      const url = new URL(window.location.href);
-      const fromUrl = (url.searchParams.get('ref') || url.searchParams.get('referral') || url.searchParams.get('code') || '').trim();
-      if (fromUrl) sessionStorage.setItem('referral_code', fromUrl);
-      setReferralCode(fromUrl || sessionStorage.getItem('referral_code') || '');
-    } catch {
-      setReferralCode('');
-    }
-  }, []);
+    if (!referralCode) return;
+    try { sessionStorage.setItem('referral_code', referralCode); } catch { /* Private browsing may block storage. */ }
+  }, [referralCode]);
 
   useEffect(() => {
     if (!tooltipInfo.visible) return;
@@ -254,36 +255,6 @@ export default function PaqueteSidebar({ paquete, bookingDates = [] }: PaqueteSi
     document.addEventListener('click', handler);
     return () => document.removeEventListener('click', handler);
   }, [tooltipInfo.visible]);
-
-  const maxSelectablePeopleForDate = maxPeoplePerBooking;
-
-  useEffect(() => {
-    const safeMax = Math.max(1, Math.floor(Number(maxPeoplePerBooking) || 1));
-    const normalizedCategories = normalizePeopleCategories((paquete.bookingConfig as any)?.peopleCategories, safeMax);
-    const normalized = normalizePeopleBreakdown({ breakdown: pax, categories: normalizedCategories });
-    const clamped = clampPeopleBreakdownToMax({
-      breakdown: normalized,
-      categories: normalizedCategories,
-      maxPeoplePerBooking: safeMax,
-    });
-    setPax((current) => (JSON.stringify(current) === JSON.stringify(clamped) ? current : clamped));
-  }, [maxPeoplePerBooking, paquete.bookingConfig, pax]);
-
-  useEffect(() => {
-    if (!selectedDate || !selectedAvailability) return;
-    if (maxSelectablePeopleForDate <= 0) {
-      setSelectedDate('');
-      return;
-    }
-    if (people <= maxSelectablePeopleForDate) return;
-    setPax((current) =>
-      clampPeopleBreakdownToMax({
-        breakdown: current,
-        categories: peopleCategories,
-        maxPeoplePerBooking: maxSelectablePeopleForDate,
-      })
-    );
-  }, [maxSelectablePeopleForDate, people, peopleCategories, selectedAvailability, selectedDate]);
 
   // Cursor de mes acotado a los meses con salidas disponibles (navegación única).
   const activeMonthIndex = Math.min(Math.max(0, monthCursor), Math.max(0, months.length - 1));
@@ -427,10 +398,7 @@ export default function PaqueteSidebar({ paquete, bookingDates = [] }: PaqueteSi
                         <button
                           type="button"
                           onClick={() =>
-                            setPax((current) => ({
-                              ...current,
-                              [category.key]: Math.max(category.min, (Number(current[category.key] ?? 0) || 0) - 1),
-                            }))
+                            setPax({ ...pax, [category.key]: Math.max(category.min, value - 1) })
                           }
                           className="flex h-9 w-9 items-center justify-center rounded-full border border-gray-300 bg-white text-lg font-bold text-black transition hover:bg-gray-50 disabled:opacity-40"
                           aria-label={s('subtract', { label: category.label })}
@@ -443,10 +411,7 @@ export default function PaqueteSidebar({ paquete, bookingDates = [] }: PaqueteSi
                           type="button"
                           onClick={() => {
                             if (!canIncrement) return;
-                            setPax((current) => ({
-                              ...current,
-                              [category.key]: Math.min(category.max, (Number(current[category.key] ?? 0) || 0) + 1),
-                            }));
+                            setPax({ ...pax, [category.key]: Math.min(category.max, value + 1) });
                           }}
                           className="flex h-9 w-9 items-center justify-center rounded-full border border-gray-300 bg-white text-lg font-bold text-black transition hover:bg-gray-50 disabled:opacity-40"
                           aria-label={s('add', { label: category.label })}

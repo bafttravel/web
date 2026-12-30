@@ -169,6 +169,7 @@ export default async function CheckoutPage({
         id: addon.id,
         title: addon.title,
         amount: Math.round(Number(addon.price) * 100),
+        scope: addon.scope ?? 'per_person',
       }))}
     />
   );

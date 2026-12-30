@@ -26,7 +26,7 @@ function balances(records: FinancialRecords, finance: FinanceState, providerId?:
     hotelPayable: finance.hotelPaymentProvisional ? null : finance.hotelPayable,
     hotelReceivable: finance.hotelReceiptReview ? null : finance.hotelReceivable,
     commission: finance.commissionComplete ? finance.hotelCommission : null,
-    provider: provider && provider.amount !== null && finance.moneyComplete
+    provider: provider && provider.amount !== null && finance.providerBalancesComplete
       ? Math.max(0, provider.amount - providerPaymentsTotal(effectiveLedger(ledger), reservation.id, provider.providerId, currencyCode(reservation.currency))) : null,
   };
 }
@@ -108,7 +108,7 @@ export function planFinancialCorrection(records: FinancialRecords, input: Financ
       // A provider movement already exists; removing it for this calculation must not erase its evidence of service.
       const provider = available.providers.find(({ providerId }) => providerId === original.counterpartyId);
       const limit = original.kind === 'provider_payment'
-        ? provider?.amount == null || !available.moneyComplete || available.providerCostIssue === 'reconciliation' ? null
+        ? provider?.amount == null || !available.providerBalancesComplete ? null
           : provider.amount - providerPaymentsTotal(effectiveLedger(restored), reservation.id, original.counterpartyId, currency)
         : hotelMovementLimit(reservation, available, original.kind === 'hotel_receipt' ? 'hotel_receipt' : 'hotel_payment', original.counterpartyId, currency);
       if (limit === null || newAmount > Math.max(original.amount, limit)) throw new Error('El nuevo importe supera el saldo disponible o el saldo está por revisar.');

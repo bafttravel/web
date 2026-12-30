@@ -35,10 +35,12 @@ function currentHotelRates(hotelId: string, catalog: CommercialCatalog) {
   return Object.keys(rates).length ? rates : null;
 }
 
-function currentProviders(reservation: BusinessReservation, ledger: LedgerEntry[], { excursion, parties }: CommercialCatalog): ReservationOperations['providers'] {
+function currentProviders(reservation: BusinessReservation, ledger: LedgerEntry[], { excursion, parties }: CommercialCatalog, independent: Set<string>): ReservationOperations['providers'] {
   const previous = reservation.operations?.providers ?? [];
   const configured = new Map(excursion?.providers?.map(terms => [terms.providerId, terms]));
-  const payments = effectiveLedger(ledger).filter((entry) => entry.reservationId === reservation.id && entry.kind === 'provider_payment');
+  const payments = effectiveLedger(ledger).filter((entry) => entry.reservationId === reservation.id && entry.kind === 'provider_payment' &&
+    (!independent.has(entry.counterpartyId) || currencyCode(entry.currency) !== currencyCode(reservation.currency) ||
+      previous.length === 1 && previous[0].providerId === entry.counterpartyId));
   const paidIds = new Set(payments.map((entry) => entry.counterpartyId));
   const selected = previous.length === 1 && configured.has(previous[0].providerId) ? previous[0].providerId : null;
   // Alternatives are not cumulative costs. Keep an explicit selection while it is available.
@@ -64,11 +66,14 @@ export function liveCommercialRates<T extends BusinessReservation>(reservation: 
     const bonus = catalog.vendorBonuses.get(reservation.referredBy.vendorId);
     reservation = { ...reservation, vendorBonusPercent: bonus ?? 0, vendorUnavailable: bonus === undefined };
   }
-  const providers = currentProviders(reservation, ledger, catalog);
+  const resolve = (provider?: { providerId: string; name: string; unavailable?: boolean }) =>
+    selectedAddonRates(reservation.selectedExtras, commercialPackageId(reservation), provider, catalog.excursion?.addonProviders,
+      catalog.excursions, { previous: reservation.operations?.addonProviders, parties: catalog.parties });
+  const independent = resolve();
+  const providers = currentProviders(reservation, ledger, catalog, new Set(independent.map(t => t.providerId).filter(Boolean)));
   const selected = providers.length === 1 && !providers[0].needsReconciliation ? providers[0] : undefined;
   const party = selected && catalog.parties.get(selected.providerId);
-  const addonProviders = selected ? selectedAddonRates(reservation.selectedExtras, commercialPackageId(reservation),
-    { ...selected, unavailable: party?.kind !== 'provider' || !party.active }, catalog.excursion?.addonProviders, catalog.excursions) : [];
+  const addonProviders = selected ? resolve({ ...selected, unavailable: party?.kind !== 'provider' || !party.active }) : independent;
   if (!reservation.operations && !providers.length && !addonProviders.length) return reservation;
   const previous: ReservationOperations = reservation.operations ?? {
     ...EMPTY_RESERVATION_OPERATIONS, channel: reservation.createdByAdmin ? 'front' : 'web',
@@ -97,10 +102,13 @@ export function liveCommercialRates<T extends BusinessReservation>(reservation: 
   return { ...reservation, operations };
 }
 
-export function commercialRateOrigins({ operations }: BusinessReservation) {
+export function commercialRateOrigins({ operations, selectedExtras }: BusinessReservation) {
   const hotel = operations?.sellerHotelId ? 'Catálogo vigente de la excursión y del hotel' : undefined;
   const providers = new Map((operations?.providers ?? []).map(provider => [provider.providerId,
     provider.needsReconciliation ? 'Pago por conciliar' : provider.rule ? 'Tarifa vigente de la excursión' : 'Sin tarifa vigente',
   ]));
+  for (const rate of operations?.addonProviders ?? []) if (rate.independent && !providers.has(rate.providerId))
+    providers.set(rate.providerId, rate.manual ? 'Tarifa manual del adicional' : selectedExtras?.[rate.index]?.source?.startsWith('global:')
+      ? 'Tarifa del catálogo global' : 'Tarifa de la excursión de origen');
   return { hotel, providers };
 }

@@ -15,6 +15,8 @@ import AdminTimePicker from '../AdminTimePicker';
 import { toast } from 'sonner';
 import { reservationExtraLineAmount } from '@/lib/reservas/extra-pricing';
 import { formatSaleAmount as formatAmount } from '@/lib/utils/currency';
+import { addonOrigin, MAX_RESERVATION_ADDONS } from '@/lib/operations/addon-rates';
+import { AddonDirectoryStatus, FinancialDistribution, ProviderBalance, SaveGlobalOption, ServiceProviderField } from '../ReservationAddonServices';
 import { formatDate } from './model';
 import type { ReservationController } from './reservationActions';
 export function ReservationOverview({ controller }: { controller: ReservationController }) {
@@ -29,6 +31,7 @@ export function ReservationOverview({ controller }: { controller: ReservationCon
     savingChanges,
     form,
     showAddonForm,
+    saveGlobal, setSaveGlobal,
     setShowAddonForm,
     editingAddonIndex,
     setEditingAddonIndex,
@@ -39,6 +42,7 @@ export function ReservationOverview({ controller }: { controller: ReservationCon
     setPendingAddonRemoval,
     loadingAddons,
     addonPickedKey,
+    pickAddon,
     setAddonPickedKey,
     addonTitle,
     setAddonTitle,
@@ -55,6 +59,7 @@ export function ReservationOverview({ controller }: { controller: ReservationCon
     addonDirty,
     addonEditDirty,
     addonAddDirty,
+    choice, setChoice, serviceInfo, savedFinance, servicePreview, directory, serviceSource, serviceIndex, movementPreview,
   } = controller;
   const r = reserva as Reservation & Record<string, unknown>;
   const seats: string[] = Array.isArray(r.selectedSeats) ? r.selectedSeats.map(String) : [];
@@ -64,6 +69,20 @@ export function ReservationOverview({ controller }: { controller: ReservationCon
   const extrasTotalForDisplay = extras.reduce((sum, { extra }) => sum + reservationExtraLineAmount(extra, reserva.people), 0);
   const baseSubtotal = Number(r.baseSubtotalAmount ?? Math.max(0, Number(r.amountTotal ?? 0) - extrasTotalForDisplay));
   const operation = reservationOperationLabels(reserva);
+  const packageId = reserva.packageId || reserva.experienceId;
+  const atLimit = (reserva.selectedExtras ?? []).filter(item => item.source !== 'seatLayout').length >= MAX_RESERVATION_ADDONS;
+  const serviceLabel = (index: number) => {
+    const origin = addonOrigin(reserva.selectedExtras?.[index]?.source);
+    const rate = reserva.operations?.addonProviders?.find(t => t.index === index);
+    const provider = rate?.name || (reserva.operations?.providers.length === 1 ? reserva.operations.providers[0].name : '');
+    const source = origin && origin.packageId !== packageId ? serviceInfo?.titles[origin.packageId] || origin.packageId : '';
+    const line = savedFinance.allocation?.lines.find(l => l.term.index === index);
+    return <span className={`block text-xs ${rate?.unavailable ? 'text-amber-900' : 'text-slate-600'}`}>
+      {[source, provider, rate?.unavailable ? 'Revisar proveedor' : rate ? `${rate.percent}%` : 'Tarifa habitual',
+        line?.service.cost != null ? `Costo: ${formatAmount(line.service.cost, finance.currency)}` : ''].filter(Boolean).join(' · ')}
+    </span>;
+  };
+  const proposedLine = servicePreview.after?.allocation?.lines.find(l => l.term.index === serviceIndex);
   const canEditTrip = !serviceExecuted && reserva.status !== 'cancelled' && !savingChanges && !hasUnsavedChanges;
   return (
     <>
@@ -137,7 +156,7 @@ export function ReservationOverview({ controller }: { controller: ReservationCon
             )}
             {extras.map(({ extra, index }) => (
               <div className="rd-row" key={index}>
-                {String(extra.label)}
+                <span>{String(extra.label)}{serviceLabel(index)}</span>
                 <strong>{formatAmount(reservationExtraLineAmount(extra, reserva.people), finance.currency)}</strong>
               </div>
             ))}
@@ -172,6 +191,7 @@ export function ReservationOverview({ controller }: { controller: ReservationCon
                 >
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium text-slate-800">{String(rec.label ?? 'Adicional')}</p>
+                    {serviceLabel(index)}
                     <p className="text-[11px] text-slate-500">
                       {String(rec.scope ?? 'per_booking') === 'per_person'
                         ? `Por persona · ${reserva.people} pasajero${reserva.people === 1 ? '' : 's'}`
@@ -209,7 +229,7 @@ export function ReservationOverview({ controller }: { controller: ReservationCon
               <div>
                 <p className="text-xs text-slate-500">Total actualizado</p>
                 <p className="mt-0.5 text-lg font-bold tabular-nums text-slate-950">
-                  {formatAmount(finance.billedTotal, finance.currency)}
+                  {formatAmount((servicePreview.after ?? movementPreview)?.sale.billedTotal ?? finance.billedTotal, finance.currency)}
                 </p>
               </div>
               <AddonDisclosureButton
@@ -220,6 +240,8 @@ export function ReservationOverview({ controller }: { controller: ReservationCon
                     toast.info('Usá Cancelar para descartar el cambio del adicional');
                     return;
                   }
+                  setChoice(null);
+                  setSaveGlobal(false);
                   if (showAddonForm) {
                     setEditingAddonIndex(null);
                     setAddonTitle('');
@@ -233,8 +255,9 @@ export function ReservationOverview({ controller }: { controller: ReservationCon
                   }
                   setShowAddonForm((v) => !v);
                 }}
-                disabled={savingChanges || Boolean(pendingAddonRemoval)}
+                disabled={savingChanges || Boolean(pendingAddonRemoval) || (atLimit && !showAddonForm)}
               />
+              {atLimit && <p className="text-xs text-slate-600">Máximo de {MAX_RESERVATION_ADDONS} adicionales por reserva.</p>}
               {pendingAddonRemoval && (
                 <span className="admin-sale-pending-removal">Se quitará “{pendingAddonRemoval.label}” al guardar.</span>
               )}
@@ -244,6 +267,9 @@ export function ReservationOverview({ controller }: { controller: ReservationCon
                 </Button>
               )}
             </div>
+            {pendingAddonRemoval && servicePreview.error && <p role="alert" className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900">
+              {servicePreview.error}
+            </p>}
             {showAddonForm && (
               <div id="sale-addon-form" className="mt-3 rounded-xl bg-slate-50 p-4 ring-1 ring-slate-200">
                 <p className="text-sm font-semibold text-slate-900">
@@ -252,7 +278,7 @@ export function ReservationOverview({ controller }: { controller: ReservationCon
                 <p className="mt-1 text-xs text-slate-500">
                   {editingAddonIndex === null
                     ? 'Elegí un concepto del catálogo o escribí uno propio.'
-                    : 'El cambio ajustará el total de la venta y quedará asentado en el historial.'}
+                    : 'Cambiar el proveedor conserva el precio de venta. El cambio quedará asentado en el historial.'}
                 </p>
                 <div className="mt-2 grid gap-2 sm:grid-cols-2">
                   {editingAddonIndex === null && (
@@ -262,13 +288,16 @@ export function ReservationOverview({ controller }: { controller: ReservationCon
                         id="reservation-addon"
                         label="Buscar adicional"
                         value={addonPickedKey}
-                        onValueChange={setAddonPickedKey}
+                        onValueChange={pickAddon}
                         disabled={savingChanges || loadingAddons || Boolean(pendingAddonRemoval)}
                         placeholder={loadingAddons ? 'Cargando adicionales…' : 'Ej. almuerzo, traslado, fotos…'}
                         options={availableAddons.map((entry) => ({
                           value: entry.key,
                           label: entry.addon.title,
-                          detail: `${entry.packageTitle} · $${entry.addon.price.toLocaleString('es-AR')}`,
+                          detail: [entry.global?.favorite ? '★ Favorito' : entry.frequent ? 'Frecuente' : '', entry.packageTitle, entry.providerLabel,
+                            entry.global && (entry.addon.scope === 'per_booking' ? 'Por reserva' : 'Por pasajero'),
+                            formatAmount(Math.round(entry.addon.price * 100), finance.currency)].filter(Boolean).join(' · '),
+                          keywords: entry.keywords,
                         }))}
                       />
                     </div>
@@ -307,6 +336,19 @@ export function ReservationOverview({ controller }: { controller: ReservationCon
                       </option>
                     </select>
                   </label>
+                  <div className="space-y-2 sm:col-span-2">
+                    <AddonDirectoryStatus directory={directory} />
+                    {directory.ready && <ServiceProviderField directory={directory} source={serviceSource} title={addonTitle}
+                      packageId={packageId} mainName={reserva.operations?.providers[0]?.name}
+                      choice={choice} onChange={setChoice} disabled={savingChanges} />}
+                    {editingAddonIndex === null && !addonPickedKey && <SaveGlobalOption checked={saveGlobal}
+                      disabled={savingChanges} choice={choice} onChange={setSaveGlobal} />}
+                    {servicePreview.error && directory.ready && <p role="alert" className="rounded-lg bg-amber-50 p-2 text-xs text-amber-900">{servicePreview.error}</p>}
+                    {proposedLine && proposedLine.service.cost !== null && <p className="text-xs text-indigo-900">
+                      {proposedLine.term.name} ({proposedLine.term.percent}%): {formatAmount(proposedLine.service.cost, finance.currency)}
+                      {' · '}BAFT: {formatAmount(proposedLine.service.net - proposedLine.service.cost, finance.currency)}
+                    </p>}
+                  </div>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <p className="text-xs text-slate-500">
@@ -334,6 +376,29 @@ export function ReservationOverview({ controller }: { controller: ReservationCon
             )}
           </>
         )}
+      </Panel>
+      <Panel icon={Layers} title="Servicios y proveedores" hint="Los pagos y saldos se agrupan por proveedor.">
+        <div className="space-y-3">
+          {savedFinance.providers.length === 0 && <p className="text-sm text-slate-600">Sin proveedores asignados.</p>}
+          {savedFinance.providers.map((provider, index) => {
+            const cost = reserva.status === 'cancelled' && !savedFinance.serviceExecuted ? 0 : provider.amount;
+            return <div key={provider.providerId || `pending-${index}`} className="space-y-1 rounded-xl border p-3 text-sm">
+              <div className="flex flex-wrap justify-between gap-2">
+                <strong>{provider.name}</strong>
+                <span>{cost === null ? 'Por revisar' : `Costo: ${formatAmount(cost, finance.currency)}`}</span>
+              </div>
+              {provider.services.map((service, i) => <p key={i} className="text-xs text-slate-600">
+                {service.label}{service.percent !== null && service.cost !== null && ` · ${service.percent}%`}
+                {service.cost !== null && ` · ${formatAmount(service.cost, finance.currency)}`}
+              </p>)}
+              <ProviderBalance ledger={serviceInfo?.ledger} reservationId={reserva.id} providerId={provider.providerId}
+                finance={savedFinance} cost={cost} currency={finance.currency} />
+            </div>;
+          })}
+          {editing && <Button type="button" variant="outline" size="sm" onClick={() => navigate('Operación')}>Editar proveedor principal</Button>}
+          {(servicePreview.after || movementPreview) && <p className="text-xs font-medium text-indigo-800">Vista previa con cambios pendientes</p>}
+          <FinancialDistribution finance={servicePreview.after ?? movementPreview ?? savedFinance} currency={finance.currency} />
+        </div>
       </Panel>
       {!editing && <CustomerSummary r={reserva} />}
     </>

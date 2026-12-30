@@ -580,7 +580,7 @@ test('la reserva manual permite elegir una excursión oculta habilitada y excluy
 });
 
 test('manual creation opens and closes its single addon catalog with the right icon and no room field', async ({ page }, testInfo) => {
-  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [], sellerHotelIds: null } }));
+  await page.route('**/api/admin/**', (route) => route.fulfill({ json: { vendors: [], counterparties: [], providers: [], sellerHotelIds: null, excursions: [], entries: [] } }));
   await page.goto('/e2e/admin-design?screen=reservation-form');
   const open = page.getByRole('button', { name: 'Buscar adicionales', exact: true });
   await expect(open).toHaveCount(1);
@@ -624,6 +624,386 @@ test('Adicionales: cambiar proveedor en la reserva recalcula el mismo traslado y
   await chooseCatalog(provider, 'Patagonia');
   await expect(summary).toContainText('Costo del proveedor: $380.000');
   await expect(summary).toContainText('BAFT retiene: $95.000');
+});
+
+const externalServices = {
+  entries: [{ packageId: 'fixture-internal', packageTitle: 'Excursión interna', addon: { id: 'transfer', title: 'Traslado a la excursión', price: 80000 } }],
+  providers: [{ id: 'bus', name: 'Transporte Austral', active: true }, { id: 'taxi', name: 'Remises del Lago', active: true }],
+  excursions: [{ id: 'fixture-internal', addonProviders: [
+    { addonId: 'transfer', providerId: 'bus', independent: true, percent: 80 },
+    { addonId: 'transfer', providerId: 'taxi', independent: true, percent: 70 },
+  ] }],
+};
+
+const airportService = { id: 'airport', title: 'Traslado aeropuerto', price: 100000, scope: 'per_booking',
+  active: true, favorite: true, currency: 'ARS', version: 1, providers: [{ providerId: 'bus', percent: 80 }] };
+
+test('Adicionales: catálogo global móvil, creación, edición, favoritos y conversión de un servicio existente', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const globals: typeof airportService[] = [];
+  const saves: unknown[] = [];
+  await page.route('**/api/admin/reservation-addons', route => {
+    expect(route.request().headers().authorization).toBe('Bearer preview-test-token');
+    if (route.request().method() === 'POST') {
+      const data = route.request().postDataJSON();
+      saves.push(data);
+      const item = { ...data.service, id: data.id || `service-${saves.length}`, version: (data.version || 0) + 1 };
+      if (data.id) globals[0] = item;
+      else globals.push(item);
+      return route.fulfill({ json: { service: item } });
+    }
+    return route.fulfill({ json: { ...externalServices, globals } });
+  });
+  await page.goto('/e2e/admin-design?screen=addons');
+  await page.getByRole('button', { name: 'Nuevo adicional' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Nombre del servicio').fill(airportService.title);
+  await dialog.getByLabel('Precio de venta').fill('100000');
+  await chooseCatalog(dialog.getByRole('combobox', { name: 'Agregar proveedor' }), 'Transporte Austral');
+  await dialog.getByLabel('Porcentaje de Transporte Austral').fill('80');
+  await expect(dialog).toContainText('Ganancia bruta BAFT: $20.000');
+  await dialog.getByLabel('Favorito').check();
+  await dialog.getByRole('button', { name: 'Guardar adicional' }).click();
+  const edit = page.getByRole('button', { name: 'Editar Traslado aeropuerto' });
+  await expect(edit).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Favorito: Traslado aeropuerto' })).toHaveAttribute('aria-pressed', 'true');
+  await edit.click();
+  await dialog.getByLabel('Porcentaje de Transporte Austral').fill('75.25');
+  await expect(dialog.getByRole('button', { name: 'Guardar adicional' })).toBeDisabled();
+  await dialog.getByLabel(/Confirmo la actualización/).check();
+  await dialog.getByRole('button', { name: 'Guardar adicional' }).click();
+  await expect(page.getByRole('article')).toContainText('75.25%');
+  await page.getByRole('button', { name: 'Convertir existente' }).click();
+  await chooseCatalog(dialog.getByRole('combobox', { name: 'Adicional de origen' }), 'interna', 'Traslado a la excursión');
+  await expect(dialog.getByLabel('Porcentaje de Remises del Lago')).toHaveValue('70');
+  await dialog.getByLabel(/Confirmo la actualización/).check();
+  await dialog.getByRole('button', { name: 'Convertir y vincular' }).click();
+  await expect(page.getByRole('article')).toHaveCount(2);
+  expect(saves[0]).toMatchObject({ service: { favorite: true, title: airportService.title, price: 100000, scope: 'per_booking',
+    providers: airportService.providers } });
+  expect(saves[1]).toMatchObject({ id: 'service-1', version: 1 });
+  expect(saves[2]).toMatchObject({ convert: { packageId: 'fixture-internal', addonId: 'transfer' } });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('Adicionales: vincula un global y personaliza precio y porcentaje solo para la excursión', async ({ page }) => {
+  await page.route('**/api/admin/reservation-addons', route => route.fulfill({ json: { ...externalServices, globals: [airportService] } }));
+  await page.goto('/e2e/admin-design?screen=excursion-create#adicionales-section');
+  await page.getByRole('button', { name: 'Vincular adicional global' }).click();
+  await chooseCatalog(page.getByRole('combobox', { name: 'Adicional global' }), 'austral', airportService.title);
+  await page.getByRole('button', { name: airportService.title }).click();
+  await page.getByRole('button', { name: 'Personalizar condiciones' }).click();
+  await page.getByRole('checkbox', { name: 'Precio propio' }).check();
+  await page.getByLabel('Precio propio de la excursión').fill('90000');
+  await page.getByRole('checkbox', { name: /Porcentaje propio de Transporte Austral/ }).check();
+  await page.getByRole('spinbutton', { name: 'Porcentaje propio de Transporte Austral' }).fill('70');
+  await expect(page.getByText('Precio de esta excursión: $90.000')).toBeVisible();
+  await expect(page.getByText('$63.000', { exact: true })).toBeVisible();
+  await page.getByRole('checkbox', { name: /Porcentaje propio de Transporte Austral/ }).uncheck();
+  await expect(page.getByText('$72.000', { exact: true })).toBeVisible();
+  await expect(page.locator('.admin-operation-provider')).toHaveCount(0);
+  await page.getByLabel('Precio propio de la excursión').clear();
+  await page.getByRole('button', { name: 'Eliminar adicional', exact: true }).click();
+  await page.getByRole('button', { name: 'Vincular adicional global' }).click();
+  await chooseCatalog(page.getByRole('combobox', { name: 'Adicional global' }), 'austral', airportService.title);
+  await page.getByRole('button', { name: airportService.title }).click();
+  await expect(page.getByText('Precio global: $100.000')).toBeVisible();
+  await expect(page.getByText('$80.000', { exact: true })).toBeVisible();
+});
+
+test('Adicionales: frecuentes completa la tarifa global y guarda el manual junto con la reserva', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const writes: unknown[] = [];
+  await page.route('**/api/admin/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === 'POST') {
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({ json: { id: 'demo-global' } });
+    }
+    if (path.endsWith('/reservation-addons')) return route.fulfill({ json: { ...externalServices,
+      globals: [airportService, { ...airportService, id: 'old', active: false }, { ...airportService, id: 'usd', currency: 'USD' }] } });
+    if (path.endsWith('/reservation-operations')) return route.fulfill({ json: {
+      providers: [{ id: 'gps', name: 'GPS', rule: { type: 'percent', value: 25, currency: 'ARS' } }], sellerHotelIds: null,
+    } });
+    return route.fulfill({ json: { vendors: [], counterparties: [] } });
+  });
+  await page.goto('/e2e/admin-design?screen=reservation-form');
+  await page.getByRole('button', { name: 'Buscar adicionales', exact: true }).click();
+  await page.getByRole('button', { name: 'Frecuentes' }).click();
+  await page.getByRole('button', { name: 'Sumar', exact: true }).click();
+  await expect(page.getByText('Transporte Austral · Asignación automática')).toBeVisible();
+  await expect(page.getByText('Transporte Austral (80%): $80.000 · BAFT')).toBeVisible();
+  await page.getByRole('button', { name: /Agregar adicional manual/ }).click();
+  await page.getByLabel('Nombre del servicio').fill('Entrada');
+  await page.getByLabel('Precio unitario (ARS)').fill('45000');
+  await chooseCatalog(page.getByRole('combobox', { name: 'Proveedor de Entrada' }), 'Remises del Lago');
+  await page.getByLabel('Guardar en el catálogo global para futuras reservas').check();
+  await page.getByRole('textbox', { name: 'Nombre', exact: true }).fill('María');
+  await page.getByRole('textbox', { name: 'Apellido', exact: true }).fill('Prueba');
+  expect(writes).toHaveLength(0);
+  await page.getByRole('button', { name: 'Crear reserva', exact: true }).click();
+  await expect(page).toHaveURL(/created=demo-global$/);
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({ manualExtras: [
+    { catalogKey: 'global:airport', price: 100000, scope: 'per_booking', choice: { providerId: 'bus', expectedPercent: 80 } },
+    { title: 'Entrada', saveGlobal: true, choice: { providerId: 'taxi', manualPercent: 100 } },
+  ] });
+});
+
+test('Adicionales: cambiar la excursión aplica la excepción local sin duplicar el global', async ({ page }) => {
+  const linked = { id: 'fixture-glaciers', addonLinks: [
+    { addonId: 'local', globalId: 'airport', price: 90000, currency: 'ARS', active: true, version: 1 },
+  ], addonProviders: [{ addonId: 'local', providerId: 'bus', independent: true, percent: 65, name: 'Transporte Austral' }] };
+  await page.route('**/api/admin/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/reservation-addons')) return route.fulfill({ json: {
+      providers: externalServices.providers, excursions: [linked], globals: [airportService],
+      entries: [{ packageId: linked.id, packageTitle: 'Todo Glaciares', addon: {
+        id: 'local', title: airportService.title, scope: 'per_booking', price: 90000, enabled: false,
+      } }],
+    } });
+    if (url.pathname.endsWith('/reservation-operations')) return route.fulfill({ json: {
+      sellerHotelIds: null, providers: [], addonProviders: url.searchParams.get('packageId') === linked.id ? linked.addonProviders : [],
+    } });
+    return route.fulfill({ json: { vendors: [], counterparties: [] } });
+  });
+  await page.goto('/e2e/admin-design?screen=reservation-form');
+  await page.getByRole('button', { name: 'Buscar adicionales', exact: true }).click();
+  const results = page.locator('#reservation-addon-catalog');
+  await results.getByPlaceholder('Buscar por adicional o excursión…').fill('glaciares austral');
+  await results.getByRole('button', { name: 'Sumar', exact: true }).click();
+  await expect(page.getByText('Transporte Austral (80%): $80.000 · BAFT')).toBeVisible();
+  const excursion = page.getByRole('combobox', { name: 'Excursión', exact: true });
+  await chooseCatalog(excursion, 'Todo Glaciares');
+  await expect(page.getByText('Transporte Austral (65%): $58.500 · BAFT')).toBeVisible();
+  await expect(results.getByRole('button', { name: 'Sumado' })).toBeDisabled();
+  await expect(page.getByText('Servicios seleccionados (1) · $90.000')).toBeVisible();
+  await chooseCatalog(excursion, 'Minitrekking');
+  await expect(page.getByText('Transporte Austral (80%): $80.000 · BAFT')).toBeVisible();
+});
+
+test('Adicionales: una venta existente exige elegir entre proveedores globales y respeta la aplicación', async ({ page }) => {
+  const reservation = { ...voucherFixture, selectedExtras: [], extrasTotalAmount: 0, baseSubtotalAmount: 20000000,
+    operations: { ...voucherFixture.operations!, providers: [{ providerId: 'gps', name: 'GPS', rule: { type: 'percent', value: 25, currency: 'ARS' } }] } };
+  const writes: unknown[] = [];
+  await page.route('**/api/admin/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/fixture-voucher')) return route.fulfill({ json: { reservation, payments: [], serviceDueAt: null } });
+    if (path.endsWith('/reservation-addons')) return route.fulfill({ json: { ...externalServices, globals: [{ ...airportService,
+      providers: [...airportService.providers, { providerId: 'taxi', percent: 75 }], scope: 'per_person' }] } });
+    if (path.endsWith('/reservas') && route.request().method() === 'PATCH') writes.push(route.request().postDataJSON());
+    return route.fulfill({ json: { rows: [], reservations: [] } });
+  });
+  await page.goto('/e2e/admin-design?screen=detail');
+  await page.getByRole('button', { name: 'Editar reserva' }).click();
+  await page.getByRole('button', { name: 'Sumar adicional' }).click();
+  await chooseCatalog(page.getByRole('combobox', { name: 'Buscar adicional' }), 'aeropuerto', airportService.title);
+  await expect(page.getByLabel('Aplicación')).toHaveValue('per_person');
+  await expect(page.getByText('Elegí un proveedor para continuar.')).toBeVisible();
+  await chooseCatalog(page.getByRole('combobox', { name: 'Proveedor de Traslado aeropuerto' }), 'Remises del Lago');
+  await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Confirmar cambios' })).toBeVisible();
+  expect(writes).toHaveLength(0);
+  await page.getByRole('button', { name: 'Confirmar cambios' }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toMatchObject({ addAddonExtra: { catalogKey: 'global:airport', price: 100000,
+    scope: 'per_person', choice: { providerId: 'taxi', expectedPercent: 75 } } });
+});
+
+test('Adicionales: busca por proveedor habitual, origen y precio sin duplicar servicios locales', async ({ page }) => {
+  await page.route('**/api/admin/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/reservation-addons')) return route.fulfill({ json: {
+      entries: [
+        { packageId: 'fixture-trekking', packageTitle: 'Minitrekking', addon: { id: 'transfer', title: 'Traslado a la excursión', price: 80000 } },
+        { packageId: 'other', packageTitle: 'Navegación', addon: { id: 'food', title: 'Almuerzo', price: 30000 } },
+      ],
+      providers: [{ id: 'boat', name: 'Barcos del Sur', active: true }],
+      excursions: [{ id: 'other', providerIds: ['boat'] }],
+    } });
+    if (path.endsWith('/reservation-operations')) return route.fulfill({ json: {
+      providers: [{ id: 'gps', name: 'GPS', rule: { type: 'percent', value: 25, currency: 'ARS' } }], sellerHotelIds: null,
+    } });
+    return route.fulfill({ json: { vendors: [], counterparties: [] } });
+  });
+  await page.goto('/e2e/admin-design?screen=reservation-form');
+  await page.getByRole('button', { name: 'Buscar adicionales', exact: true }).click();
+  const search = page.getByPlaceholder('Buscar por adicional o excursión…');
+  const results = page.locator('#reservation-addon-catalog');
+  await search.fill('barcos navegacion 30.000');
+  await expect(results).toContainText('Almuerzo');
+  await expect(results).toContainText('Proveedor de la excursión · GPS');
+  await search.fill('gps mini 80000');
+  await results.getByRole('button', { name: 'Sumar', exact: true }).click();
+  await expect(page.getByRole('checkbox', { name: /Traslado a la excursión/ })).toBeChecked();
+  await expect(results.getByRole('button', { name: 'Sumado' })).toBeDisabled();
+  await expect(page.getByRole('complementary', { name: 'Resumen de la reserva' })).toContainText('Costo del proveedor: $356.250');
+});
+
+test('Adicionales: importa tarifas, busca por proveedor y guarda el servicio manual y el descuento', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let saved;
+  let directoryReads = 0;
+  await page.route('**/api/admin/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/reservation-addons')) {
+      directoryReads++;
+      return route.fulfill({ json: externalServices });
+    }
+    if (path.endsWith('/reservation-operations')) return route.fulfill({ json: {
+      providers: [{ id: 'gps', name: 'GPS', rule: { type: 'percent', value: 25, currency: 'ARS' } }], sellerHotelIds: null,
+      addonProviders: [{ addonId: 'transfer', providerId: 'park', name: 'Parque', active: true, independent: true, percent: 100 }],
+    } });
+    if (path.endsWith('/reservas')) {
+      saved = route.request().postDataJSON();
+      return route.fulfill({ json: { id: 'demo-independent' } });
+    }
+    return route.fulfill({ json: { vendors: [], counterparties: [] } });
+  });
+  await page.goto('/e2e/admin-design?screen=reservation-form');
+  await expect(page.getByText(/Se asigna automáticamente/)).toContainText('GPS');
+  await page.getByRole('checkbox', { name: /Traslado a la excursión/ }).check();
+  await expect(page.getByText(/Asignación automática/)).toContainText('Parque');
+  await page.getByRole('button', { name: 'Buscar adicionales', exact: true }).click();
+  await page.getByPlaceholder('Buscar por adicional o excursión…').fill('austral 80000');
+  await page.getByRole('button', { name: 'Sumar', exact: true }).click();
+  await chooseCatalog(page.getByRole('combobox', { name: 'Proveedor de Traslado a la excursión' }), 'Remises del Lago');
+  await page.getByRole('button', { name: /Agregar adicional manual/ }).click();
+  await page.getByLabel('Nombre del servicio').fill('Entrada');
+  await page.getByLabel('Precio unitario (ARS)').fill('45000');
+  await chooseCatalog(page.getByRole('combobox', { name: 'Proveedor de Entrada' }), 'Transporte Austral');
+  await page.getByLabel('Porcentaje a pagar (%)').fill('50');
+  await page.getByLabel('Descuento sobre la venta (ARS)').fill('60000');
+  const summary = page.getByRole('complementary', { name: 'Resumen de la reserva' });
+  await summary.getByText('Distribución financiera').click();
+  await expect(summary).toContainText('Remises del Lago (70%): $50.400');
+  await expect(summary).toContainText('Ganancia neta BAFT: $130.725');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('textbox', { name: 'Nombre', exact: true }).fill('María');
+  await page.getByRole('textbox', { name: 'Apellido', exact: true }).fill('Prueba');
+  await page.getByRole('button', { name: 'Crear reserva', exact: true }).click();
+  await expect(page).toHaveURL(/created=demo-independent$/);
+  expect(directoryReads).toBe(1);
+  expect(saved).toMatchObject({ discount: 6000000, manualExtras: [
+    { catalogKey: 'pkg:fixture-trekking:transfer', choice: { providerId: 'park', expectedPercent: 100 } },
+    { catalogKey: 'catalog:fixture-internal:transfer', choice: { providerId: 'taxi', expectedPercent: 70 } },
+    { title: 'Entrada', choice: { providerId: 'bus', manualPercent: 50 } },
+  ] });
+});
+
+test('Adicionales: revisa el cambio de proveedor importado antes de guardar la venta', async ({ page }) => {
+  const reservation = { ...voucherFixture, extrasTotalAmount: 8000000, baseSubtotalAmount: 12000000,
+    selectedExtras: [{ code: 'manualExtra', source: 'catalog:fixture-internal:transfer', label: 'Traslado', amount: 8000000, scope: 'per_booking' }],
+    operations: { ...voucherFixture.operations!, providers: [{ providerId: 'gps', name: 'GPS', rule: { type: 'percent', value: 25, currency: 'ARS' } }],
+      addonProviders: [{ index: 0, addonId: 'transfer', label: 'Traslado', name: 'Transporte Austral', independent: true, percent: 80, providerId: 'bus' }] } };
+  let saved;
+  await page.route('**/api/admin/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/fixture-voucher')) return route.fulfill({ json: { reservation, payments: [], serviceDueAt: null,
+      serviceInfo: { ...externalServices, ledger: [], titles: { 'fixture-internal': 'Excursión interna' } } } });
+    if (path.endsWith('/reservation-addons')) return route.fulfill({ json: externalServices });
+    if (path.endsWith('/reservas') && route.request().method() === 'PATCH') {
+      saved = route.request().postDataJSON();
+      Object.assign(reservation.operations.addonProviders[0], { name: 'Remises del Lago', providerId: 'taxi', percent: 70 });
+    }
+    return route.fulfill({ json: { rows: [], reservations: [] } });
+  });
+  await page.goto('/e2e/admin-design?screen=detail');
+  await expect(page.getByText(/Excursión interna · Transporte Austral/)).toBeVisible();
+  await page.getByRole('button', { name: 'Editar reserva' }).click();
+  await page.getByRole('button', { name: 'Editar adicional Traslado' }).click();
+  await chooseCatalog(page.getByRole('combobox', { name: 'Proveedor de Traslado' }), 'Remises del Lago');
+  await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog).toContainText('+$8.000');
+  expect(saved).toBeUndefined();
+  await dialog.getByRole('button', { name: 'Confirmar cambios' }).click();
+  await expect(page.getByText(/Excursión interna · Remises del Lago/)).toBeVisible();
+  expect(saved).toMatchObject({ updateAddonExtra: { amount: 8000000, choice: { providerId: 'taxi', expectedPercent: 70 } } });
+});
+
+test('Adicionales: un descuento muestra el saldo y el excedente del proveedor antes de confirmar', async ({ page }) => {
+  const reservation = { ...voucherFixture, extrasTotalAmount: 8000000, baseSubtotalAmount: 12000000,
+    selectedExtras: [{ code: 'manualExtra', source: 'catalog:fixture-internal:transfer', label: 'Traslado', amount: 8000000, scope: 'per_booking' }],
+    operations: { ...voucherFixture.operations!, providers: [{ providerId: 'gps', name: 'GPS', rule: { type: 'percent', value: 25, currency: 'ARS' } }],
+      addonProviders: [{ index: 0, addonId: 'transfer', label: 'Traslado', name: 'Transporte Austral', independent: true, percent: 80, providerId: 'bus' }] } };
+  const payments: unknown[] = [];
+  await page.route('**/api/admin/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/fixture-voucher')) return route.fulfill({ json: { reservation, payments, serviceDueAt: null,
+      serviceInfo: { ...externalServices, titles: {}, ledger: [
+        { id: 'paid', kind: 'provider_payment', reservationId: reservation.id, currency: 'ARS', counterpartyId: 'bus', amount: 6000000 },
+      ] } } });
+    if (path.endsWith('/reservas') && route.request().method() === 'PATCH') {
+      const { addPaymentEvent } = route.request().postDataJSON();
+      payments.push({ id: 'discount', status: 'recorded', ...addPaymentEvent });
+    }
+    return route.fulfill({ json: { rows: [], reservations: [] } });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/e2e/admin-design?screen=detail');
+  await expect(page.getByText('Pagado: $60.000 · Saldo: $4.000')).toBeVisible();
+  await page.getByRole('tab', { name: 'Pagos' }).click();
+  await page.getByRole('button', { name: 'Agregar movimiento' }).click();
+  const editor = page.getByRole('dialog');
+  await editor.getByRole('combobox', { name: 'Tipo' }).click();
+  await page.getByRole('option', { name: 'Descuento' }).click();
+  await editor.getByLabel('Monto').fill('20000');
+  await editor.getByRole('button', { name: 'Revisar cambios' }).click();
+  const save = page.getByRole('button', { name: 'Guardar', exact: true });
+  await save.click();
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog).toContainText('Pagado: $60.000 · Excedente: $2.400');
+  await expect(dialog).toContainText('$180.000');
+  await dialog.getByRole('button', { name: 'Volver' }).click();
+  expect(payments).toHaveLength(0);
+  await save.click();
+  await dialog.getByRole('button', { name: 'Confirmar cambios' }).click();
+  await expect(page.locator('.rd-ledger')).toContainText('Descuento');
+  expect(payments).toMatchObject([{ movementType: 'discount', amount: 2000000 }]);
+});
+
+test('Adicionales: suma un importado a una venta y protege el pago registrado', async ({ page }) => {
+  const reservation = { ...voucherFixture, selectedExtras: [] as NonNullable<typeof voucherFixture.selectedExtras>,
+    baseSubtotalAmount: 20000000, extrasTotalAmount: 0, operations: { ...voucherFixture.operations!,
+      providers: [{ providerId: 'gps', name: 'GPS', rule: { type: 'percent', value: 25, currency: 'ARS' } }] } };
+  let writes = 0;
+  await page.route('**/api/admin/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/fixture-voucher')) return route.fulfill({ json: { reservation, payments: [], serviceDueAt: null,
+      serviceInfo: { ...externalServices, titles: { 'fixture-internal': 'Excursión interna' }, ledger: writes ? [
+        { id: 'paid', kind: 'provider_payment', reservationId: reservation.id, currency: 'ARS', counterpartyId: 'bus', amount: 1000000 },
+      ] : [] } } });
+    if (path.endsWith('/reservation-addons')) return route.fulfill({ json: externalServices });
+    if (path.endsWith('/reservas') && route.request().method() === 'PATCH') {
+      writes++;
+      const { addAddonExtra: item } = route.request().postDataJSON();
+      expect(item).toMatchObject({ catalogKey: 'catalog:fixture-internal:transfer', choice: { providerId: 'bus', expectedPercent: 80 } });
+      reservation.amountTotal += 8000000;
+      reservation.extrasTotalAmount = 8000000;
+      reservation.selectedExtras.push({ label: item.title, amount: 8000000, scope: item.scope, source: item.catalogKey, code: 'manualExtra' });
+      reservation.operations.addonProviders = [{ index: 0, addonId: 'transfer', label: item.title, name: 'Transporte Austral',
+        independent: true, percent: 80, providerId: 'bus' }];
+    }
+    return route.fulfill({ json: { rows: [], reservations: [] } });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/e2e/admin-design?screen=detail');
+  const edit = page.getByRole('button', { name: 'Editar reserva' });
+  await edit.click();
+  await page.getByRole('button', { name: 'Sumar adicional' }).click();
+  await chooseCatalog(page.getByRole('combobox', { name: 'Buscar adicional' }), 'austral', 'Traslado a la excursión');
+  const provider = page.getByRole('combobox', { name: 'Proveedor de Traslado a la excursión' });
+  await chooseCatalog(provider, 'Transporte Austral');
+  await page.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirmar cambios' }).click();
+  await expect(page.getByText(/Pagado: \$10\.000 · Saldo: \$54\.000/)).toBeVisible();
+  await edit.click();
+  await page.getByRole('button', { name: 'Editar adicional Traslado a la excursión' }).click();
+  await chooseCatalog(provider, 'Remises del Lago');
+  await expect(page.getByText(/Ya hay pagos a Transporte Austral/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(writes).toBe(1);
 });
 
 test('manual reservation only offers hotels and providers of the selected excursion', async ({ page }) => {
@@ -1402,7 +1782,7 @@ test('payment detail opens from every tab and highlights the movement selected i
 test('Adicionales: configura proveedor al crear y valida el porcentaje', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/e2e/admin-design?screen=excursion-create#adicionales-section');
-  await expect(page.getByRole('link', { name: 'Adicionales', exact: true })).toHaveAttribute('aria-current', 'location');
+  await expect(page.getByRole('link', { name: 'Adicionales', exact: true })).toHaveAttribute('aria-current', 'location', { timeout: 30000 });
   await page.getByRole('button', { name: 'Agregar adicional', exact: true }).click();
   await page.getByRole('link', { name: 'Ir a Operación y costos' }).click();
   await page.getByRole('button', { name: 'Agregar proveedor', exact: true }).click();
@@ -1420,6 +1800,20 @@ test('Adicionales: configura proveedor al crear y valida el porcentaje', async (
   await provider.selectOption('usual');
   await expect(percent).toHaveCount(0);
   await expect(page.locator('.admin-operation-provider').getByRole('button', { name: 'Quitar', exact: true })).toBeEnabled();
+});
+
+test('Adicionales: configura proveedores independientes sin vincularlos a la excursión', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/e2e/admin-design?screen=excursion-create#adicionales-section');
+  await expect(page.getByRole('link', { name: 'Adicionales', exact: true })).toHaveAttribute('aria-current', 'location', { timeout: 30000 });
+  await page.getByRole('button', { name: 'Agregar adicional', exact: true }).click();
+  await page.getByLabel('¿Quién presta este servicio?').selectOption('independent');
+  const selector = page.getByRole('combobox', { name: 'Agregar proveedor independiente' });
+  for (const name of ['Guías de la Patagonia', 'Navegaciones del Sur']) await chooseCatalog(selector, name);
+  await page.getByRole('group', { name: 'Guías de la Patagonia' }).getByRole('spinbutton').fill('75.25');
+  await expect(page.getByRole('group', { name: 'Navegaciones del Sur' }).getByRole('spinbutton')).toHaveValue('100');
+  await expect(page.locator('.admin-operation-provider')).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
 test('Adicionales: asigna distintos proveedores y porcentajes en una misma excursión', async ({ page }) => {

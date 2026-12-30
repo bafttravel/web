@@ -1,9 +1,10 @@
 import type { z } from 'zod';
 import type { reservationProviderRateSchema } from './schemas';
 import type { CommissionRule, ReservationOperations, ReservationOperationsInput } from './types';
+import { addonRatesRevision } from './addon-rates.ts';
 
 export type ReservationProviderRateEdit = z.infer<typeof reservationProviderRateSchema>;
-export type ReservationOperationDraft = ReservationOperationsInput & { providerRate?: ReservationProviderRateEdit };
+export type ReservationOperationDraft = ReservationOperationsInput & { providerRate?: ReservationProviderRateEdit; providerName?: string };
 
 export function sameProviderRule(saved: CommissionRule | null | undefined, proposed: CommissionRule) {
   return saved?.type === proposed.type && saved.value === proposed.value && saved.currency === proposed.currency;
@@ -19,7 +20,7 @@ export function providerRuleLabel(rule: (Pick<CommissionRule, 'type' | 'value'> 
 export function providerRatesRevision(operations: ReservationOperations | undefined) {
   return JSON.stringify([
     operations?.costsComplete === true,
-    ...(operations?.addonProviders ?? []).map(({ addonId, providerId, percent }) => [addonId, providerId, percent]),
+    addonRatesRevision(operations?.addonProviders),
     ...(operations?.providers ?? []).map(({ providerId, rule, zeroCostConfirmed, rateSource, rateBasis }) =>
       [providerId, rule?.type, rule?.value, rule?.currency, zeroCostConfirmed === true, rateSource ?? null, rateBasis ?? null]),
   ]);

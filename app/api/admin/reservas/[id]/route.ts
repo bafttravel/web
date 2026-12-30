@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { globalIdFromSource } from '@/lib/operations/global-addons';
 import { guardAdmin } from '@/lib/vendor-admin';
 import { archiveReservation, ReservationArchiveConflict } from '@/lib/admin/reservation-deletion';
 import { auditActor } from '@/lib/admin/audit-server';
@@ -7,8 +8,10 @@ import { canReviewService, serviceForCompletion } from '@/lib/operations/complet
 import { shortReservationStatusUrl } from '@/lib/reservas/status-link';
 import { legacyBaseUnitAmountAt, reservationPaymentsAt } from '@/lib/sales/reservation-payments-server';
 import { serializeFirestoreData } from '@/lib/utils/serialize';
-import type { PackageOperations } from '@/lib/operations/types';
-import { currentSales } from '@/lib/operations/server';
+import { readCommercialPage } from '@/lib/operations/server';
+import { importedPackageIds } from '@/lib/operations/addon-rates';
+import type { BusinessReservation } from '@/lib/operations/calculations';
+import { effectiveLedger } from '@/lib/operations/finance';
 
 export const runtime = 'nodejs';
 
@@ -40,21 +43,30 @@ export async function GET(request: Request, { params }: RouteContext) {
         return null;
       })
       : null;
-    const [payments, settings, statusLink, legacyBaseUnitAmount, [priced]] = await Promise.all([
+    const stored = { ...reservation, id: snapshot.id } as BusinessReservation;
+    const sources = importedPackageIds(stored.selectedExtras ?? [], packageId).filter(id => !globalIdFromSource(id));
+    const [payments, titles, statusLink, legacyBaseUnitAmount, [{ current: priced, ledger, catalog }]] = await Promise.all([
       includePayments ? reservationPaymentsAt(snapshot) : null,
-      checkSchedule && typeof packageId === 'string' && packageId && !packageId.includes('/')
-        ? guard.db.collection('packageOperations').doc(packageId).get() : null,
+      includePayments && sources.length ? guard.db.getAll(...sources.map(id => guard.db.collection('paquetes').doc(id)), { fieldMask: ['titulo'] }) : [],
       shareLink,
       includePayments ? legacyBaseUnitAmountAt(snapshot) : null,
-      currentSales(guard.db, [{ ...reservation, id: snapshot.id }]),
+      guard.db.runTransaction(tx => readCommercialPage(guard.db, tx, [stored]), { readOnly: true }),
     ]);
     const service = checkSchedule ? serviceForCompletion(candidate, payments) : null;
     const serviceDueAt = service
-      ? serviceCompletionDueAt(service, settings?.data() as PackageOperations | undefined)
+      ? serviceCompletionDueAt(service, catalog.excursion)
       : null;
+    const serviceInfo = {
+      titles: Object.fromEntries([...titles.map(doc => [doc.id, doc.get('titulo') || doc.id]),
+        ...[...catalog.excursions.keys()].filter(id => globalIdFromSource(id)).map(id => [id, 'Catálogo global'])]),
+      providers: [...catalog.parties.values()].filter(p => p.kind === 'provider').map(({ id, name, active }) => ({ id, name, active })),
+      excursions: Array.from(catalog.excursions, ([id, config]) => ({ id, addonProviders: config.addonProviders ?? [] })),
+      ledger: effectiveLedger(ledger).filter(row => row.kind === 'provider_payment')
+        .map(({ id, kind, counterpartyId, currency, amount, reservationId }) => ({ id, kind, counterpartyId, currency, amount, reservationId })),
+    };
     return NextResponse.json(
       { reservation: serializeFirestoreData({ ...priced, ...(legacyBaseUnitAmount !== null && { legacyBaseUnitAmount }) }),
-        ...(payments ? { payments: serializeFirestoreData(payments.docs.map((doc) => ({ ...doc.data(), id: doc.id }))), serviceDueAt, statusLink } : {}) },
+        ...(payments ? { payments: serializeFirestoreData(payments.docs.map((doc) => ({ ...doc.data(), id: doc.id }))), serviceDueAt, serviceInfo, statusLink } : {}) },
       { headers: { 'Cache-Control': 'private, no-store' } },
     );
   } catch (error) {

@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { AdminWorkspace } from '@/components/admin/AdminLayout';
 import BusinessReports, { initialDashboardFilters, type DashboardData } from '@/components/admin/BusinessReports';
 import CounterpartiesManager from '@/components/admin/CounterpartiesManager';
+import GlobalAddonsManager from '@/components/admin/GlobalAddonsManager';
 import FinanceManager from '@/components/admin/FinanceManager';
 import PackageHotelCommissions from '@/components/admin/PackageHotelCommissions';
 import { buildReport, type ReportData, type ReportFilters } from '@/lib/operations/reports';
@@ -76,7 +77,8 @@ function ExcursionHotelsPreview({ hotels }: { hotels: Counterparty[] }) {
   </form>;
 }
 
-export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashboard' | 'hotels' | 'providers' | 'finance' | 'commissions' | 'datepickers' | 'uploads' | 'manual-reservation' | 'reservation-form' | 'voucher' | 'emails' | 'communication' | 'excursion-hotels' | 'excursion-create' | 'excursion-edit'; legacy?: 'referral' | 'currencies' | 'extras' | 'addon-providers' | 'large-batch' }) {
+const getAddonToken = async () => 'preview-test-token';
+export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashboard' | 'addons' | 'hotels' | 'providers' | 'finance' | 'commissions' | 'datepickers' | 'uploads' | 'manual-reservation' | 'reservation-form' | 'voucher' | 'emails' | 'communication' | 'excursion-hotels' | 'excursion-create' | 'excursion-edit'; legacy?: 'referral' | 'currencies' | 'extras' | 'addon-providers' | 'large-batch' }) {
   const [selected, setSelected] = useState<string[]>([]);
   const data = useMemo(() => {
     const fixture = fixtureData();
@@ -181,6 +183,7 @@ export default function AdminDesignPreview({ screen, legacy }: { screen: 'dashbo
     });
   };
   const pathname = screen === 'dashboard' ? '/admin' : screen === 'hotels' ? '/admin/hoteles' : screen === 'providers' ? '/admin/proveedores' : screen === 'commissions' ? '/admin/referidos' : '/admin/pagos';
+  if (screen === 'addons') return <div className="admin-scope"><AdminWorkspace pathname="/admin/adicionales" email="demo@example.test" preview><GlobalAddonsManager getToken={getAddonToken} /></AdminWorkspace></div>;
   if (screen === 'datepickers') return <div className="admin-scope"><AdminWorkspace pathname="/admin" email="demo@example.test" preview><DatePickersPreview /></AdminWorkspace></div>;
   if (screen === 'uploads') return <div className="admin-scope"><AdminWorkspace pathname="/admin" email="demo@example.test" preview><UploadsPreview /></AdminWorkspace></div>;
   if (screen === 'manual-reservation') return <div className="admin-scope"><AdminWorkspace pathname="/admin/ventas/nueva" email="demo@example.test" preview><ManualReservationPreview /></AdminWorkspace></div>;

@@ -40,7 +40,7 @@ export function addonAllocation(row: BusinessReservation, total: number | null, 
     const points = Math.round(term.percent * 100);
     const valid = !term.unavailable && extras[term.index] && points >= 0 && points <= 10000 && points / 100 === term.percent;
     const cost = valid ? Math.floor(value / 10000) * points + Math.round((value % 10000) * points / 10000) : null;
-    const service: ProviderService = { label: term.label, addon: true, base: prices[term.index], net: value, cost, percent: term.percent };
+    const service: ProviderService = { label: term.label, addon: true, base: prices[term.index], net: value, cost, percent: valid ? term.percent : null };
     return { term, service };
   });
   const includedExtras = extras.flatMap((item, index) => terms.some(term => term.index === index)

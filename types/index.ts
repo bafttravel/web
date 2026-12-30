@@ -92,10 +92,14 @@ export interface PaqueteCondicion {
  * Precio en moneda mayor (ej. 15000 = $15.000 ARS); la imagen es URL pública o dataURL en edición.
  */
 export interface PackageAddon {
+  scope?: 'per_person' | 'per_booking';
+  exclusive?: boolean;
+  globalInactive?: boolean;
+  globalCurrency?: 'ARS' | 'USD' | 'BRL' | 'EUR';
   id: string;
   title: string;
   description: string;
-  /** Precio total por reserva (una sola vez, no por persona). */
+  /** Precio unitario. Los adicionales históricos sin modalidad se cobran por pasajero. */
   price: number;
   /** URL pública de la imagen de tarjeta. */
   image?: string;

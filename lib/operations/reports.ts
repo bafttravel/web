@@ -1,4 +1,5 @@
-import { ageAt, ageBand, dateKey, isCashPayment, providerCostIssueLabels, reservationFinancials, signedPayment, type BusinessReservation } from './calculations.ts';
+import { ageAt, ageBand, dateKey, isCashPayment, providerCostIssueLabels, signedPayment, type BusinessReservation } from './calculations.ts';
+import { paymentCalculations } from './finance.ts';
 import type { Counterparty, LedgerEntry, PaymentRecord } from './types';
 import { currencyCode, currencyIssues } from './currency.ts';
 import { directReservationSeller } from '../reservas/seller.ts';
@@ -68,7 +69,8 @@ function groupRows(rows: Array<{ key: string; name: string; amount: number; peop
 export function buildReport(data: ReportData, filters: ReportFilters) {
   const selected = filterReservations(data, filters);
   const statuses = reportStatuses(data);
-  const facts = selected.map((r) => ({ r, f: reservationFinancials(r, data.payments, data.ledger) }));
+  const calculations = paymentCalculations(data);
+  const facts = selected.map((r) => ({ r, f: calculations.forReservation(r) }));
   const ids = new Set(selected.map((r) => r.id));
   const payments = data.payments.filter((p) => ids.has(p.reservationId) && isCashPayment(p) && paymentIsInScope(p, filters));
   const matchingPeople = selected.filter((r) => r.status !== 'cancelled').flatMap((r) => travelers(r).filter((p) => (!filters.nationality || filters.nationality === p.nationality) && (!filters.age || filters.age === p.band)));
@@ -117,7 +119,8 @@ export function buildReport(data: ReportData, filters: ReportFilters) {
       Adicionales: r.status === 'cancelled' ? 0 : f.extras,
       Cobrado: f.netPaid,
       'Comisión bruta de BAFT': r.status === 'cancelled' ? 0 : f.providers.length ? f.grossProfit : null,
-      'Proveedores de adicionales': f.allocation?.lines.map(({ term }) => `${term.label}: ${term.name} (${term.percent}%)`).join(' · ') ?? '',
+      'Proveedores de adicionales': f.allocation?.lines.map(({ term, service }) =>
+        `${term.label}: ${term.name} (${service.percent === null ? 'Por revisar' : `${service.percent}%`})`).join(' · ') ?? '',
       'Costo proveedores': f.providerCostIssue ? providerCostIssueLabels[f.providerCostIssue] : f.providerCost,
       'Gastos asignados': f.allocatedExpenses,
       'Comisión efectivo hotel': f.hotelCashCommission,
@@ -141,7 +144,7 @@ export function buildReport(data: ReportData, filters: ReportFilters) {
     missingAge: matchingPeople.filter((p) => p.age === null).length,
   };
   const previous = previousPeriod(filters);
-  const previousFacts = previous ? filterReservations(data, previous).map((r) => reservationFinancials(r, data.payments, data.ledger)) : [];
+  const previousFacts = previous ? filterReservations(data, previous).map(calculations.forReservation) : [];
   const previousSales = previousFacts.reduce((s, f) => s + f.gross, 0);
   return { filters, summary, sections, currencyIssues: currencyIssues(data), previous: previous ? { from: previous.from, to: previous.to, sales: previousSales, changePercent: previousSales ? (summary.sales - previousSales) / previousSales * 100 : null } : null, generatedAt: new Date().toISOString() };
 }

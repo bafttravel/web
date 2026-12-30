@@ -15,6 +15,7 @@ const category = {
 };
 const excursionType = { id: 'naturaleza', value: 'naturaleza', label: 'Naturaleza' };
 const defaultCondiciones = DEFAULT_CONDICIONES.map((condition) => ({ ...condition }));
+const getAddonToken = async () => 'preview-test-token';
 
 export default function ExcursionEditorPreview({ mode,directory }: { mode: 'create' | 'edit';directory:import('@/lib/operations/types').Counterparty[] }) {
   const editor = usePackageEditorState({ defaultCondiciones });
@@ -40,7 +41,7 @@ export default function ExcursionEditorPreview({ mode,directory }: { mode: 'crea
 
   return <form onSubmit={handleSubmit(({ titulo }) => setResult(`Formulario enviado: ${titulo}`), () => setResult('Formulario inválido'))}>
     <PackageForm mode={mode} onDiscard={()=>{reset();editor.setAddons([]);setSalidas(season);editor.setIncludeItems([])}} categorias={[category]} excursionTypes={[excursionType]} onCreateExcursionType={async () => null}
-      directory={directory} register={register} control={control} watch={watch} setValue={setValue} errors={errors}
+      directory={directory} getAddonToken={getAddonToken} register={register} control={control} watch={watch} setValue={setValue} errors={errors}
       includeItems={editor.includeItems} onIncludeItemsChange={editor.setIncludeItems}
       selectedTransportes={editor.selectedTransportes} onSelectedTransportesChange={editor.setSelectedTransportes}
       noIncludeItems={editor.noIncludeItems} onNoIncludeItemsChange={editor.setNoIncludeItems}

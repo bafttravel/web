@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mercadoPagoCheckoutItems, mercadoPagoItemsAmount } from '../lib/mercadopago-items.ts';
 import { extractGoogleMapsEmbedUrl, isGoogleMapsEmbedUrl } from '../lib/packages/google-maps.ts';
-import { isManualBookingEnabled, resolveDepartureConfig } from '../lib/packages/resolve-departure.ts';
+import { getPackageAddonExtraSelections, getPackageAddonOptions, isManualBookingEnabled, resolveDepartureConfig } from '../lib/packages/resolve-departure.ts';
 import type { Paquete } from '../types/index.ts';
 import {
   buildBookingCalendarMonth,
@@ -30,6 +30,29 @@ test('Mercado Pago recibe el mismo total que la reserva con señas de adultos, m
   assert.deepEqual(items.map(({ quantity, unit_price }) => [quantity, unit_price]), [[2, 100], [1, 50.25], [3, 20], [1, 10]]);
   assert.equal(mercadoPagoItemsAmount(items), 32_025);
   assert.equal(mercadoPagoItemsAmount(mercadoPagoCheckoutItems({ ...checkout, unitAmountMinors: 0 }, 'ARS')), 27_000);
+});
+
+test('el checkout cobra una vez el servicio por reserva y omite los globales inactivos', () => {
+  const pkg = { addons: [
+    { id: 'transfer', title: 'Traslado', price: 500, scope: 'per_booking' },
+    { id: 'ticket', title: 'Entrada', price: 100 },
+    { id: 'closed', title: 'Inactivo', price: 1000, globalInactive: true },
+  ] } as Paquete;
+  const selectedExtras = getPackageAddonExtraSelections(pkg, ['transfer', 'ticket', 'closed', 'transfer']);
+  assert.deepEqual(selectedExtras.map(t => t.scope), ['per_booking', 'per_person']);
+  const items = mercadoPagoCheckoutItems({ packageTitle: 'Glaciar', people: 3, unitAmount: 10000, selectedExtras }, 'ARS');
+  assert.equal(mercadoPagoItemsAmount(items), 110000);
+});
+
+test('copiar adicionales excluye globales y exclusivos, y la web solo vende globales en la moneda del cobro', () => {
+  const pkg = { moneda: 'ARS', bookingConfig: { currency: 'usd' }, addons: [
+    { id: 'transfer', title: 'Traslado', price: 500, globalCurrency: 'ARS' },
+    { id: 'boat', title: 'Navegación', price: 150, globalCurrency: 'USD' },
+    { id: 'ticket', title: 'Entrada', price: 100, exclusive: true },
+    { id: 'food', title: 'Almuerzo', price: 10 },
+  ] } as Paquete;
+  assert.deepEqual(getPackageAddonOptions(pkg).map(item => item.id), ['boat', 'ticket', 'food']);
+  assert.deepEqual(getPackageAddonOptions(pkg, 'import').map(item => item.id), ['food']);
 });
 
 test('extrae el src de un iframe de Google Maps', () => {

@@ -77,6 +77,7 @@ function reservationFields(id: string, row: SearchReservation, extras: string[])
     row.customerDocument, row.customerCountry, row.customerBirthDate, row.customerBirthDate && adminDateLabel(row.customerBirthDate),
     ...passengerFields(row.passengerDetails), row.people, row.packageId, row.experienceId, row.packageTitle,
     row.experienceTitle, ...extras, operation.sellerHotel, operation.pickup, operation.pickupTime, operation.providers,
+    ...(row.operations?.addonProviders ?? []).map(provider => provider.name),
     row.referredBy?.vendorName, row.referredBy?.code, ...dateFields(row.date), row.departureTime,
     ...purchaseFields(row.createdAt), row.currency, isRealizedSale(row) ? 'Realizada' : null,
     row.operations?.channel, row.operations?.channel && salesChannelLabel(row.operations.channel),

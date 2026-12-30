@@ -53,6 +53,10 @@ function additionalServices(selected: Reservation['selectedExtras'], people: num
 export function workspaceReservation(r: Reservation, finance: VentaFinance, total: number | null) {
   const op = r.operations;
   const labels = reservationOperationLabels(r);
+  const providers = new Map((op?.providers ?? []).map(p => [p.providerId, p.name || 'Proveedor sin nombre']));
+  for (const p of op?.addonProviders ?? []) {
+    if (p.providerId && !providers.has(p.providerId)) providers.set(p.providerId, p.name || 'Proveedor sin nombre');
+  }
   const status = reservationBusinessStatus(r, finance);
   const realized = isRealizedSale(r);
   const extras = additionalServices(r.selectedExtras, r.people);
@@ -70,7 +74,8 @@ export function workspaceReservation(r: Reservation, finance: VentaFinance, tota
     hotel: labels.sellerHotel, hotelKey: op?.sellerHotelId || (op ? 'direct' : 'unknown'),
     vendor: r.referredBy?.vendorId ? r.referredBy.vendorName || 'Sin nombre' : 'Sin referido',
     vendorKey: r.referredBy?.vendorId || 'none',
-    providers: labels.providers, providerOptions: (op?.providers ?? []).map(p => ({ value: p.providerId, label: p.name || 'Sin nombre' })),
+    providers: [...providers.values()].join(', ') || labels.providers,
+    providerOptions: Array.from(providers, ([value, label]) => ({ value, label })).filter(p => p.value),
     pickupLabel: labels.pickupLabel, pickup: labels.pickup, pickupTime: labels.pickupTime,
     pickupHotel, pickupKey: pickupHotel ? op?.pickupHotelId || pickupHotel : '',
     extras, hasExtras: !!extras.length || (r.extrasTotalAmount ?? 0) > 0 || finance.priceMovements.some(m => m.kind === 'extra'),

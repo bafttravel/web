@@ -57,7 +57,8 @@ export function providerPaymentLimit(
   if (currencyCode(reservation.currency) !== currency) throw new Error('La moneda debe coincidir con la reserva');
   if (!finance.moneyComplete) throw new Error('Revisá la moneda de los cobros y movimientos antes de pagar al proveedor');
   if (!finance.serviceExecuted) throw new Error('El pago al proveedor se habilita cuando el servicio figura como realizado');
-  if (finance.providerCostIssue === 'reconciliation') throw new Error(providerCostIssueLabels.reconciliation);
+  if (!finance.providerBalancesComplete && finance.providerCostIssue)
+    throw new Error(providerCostIssueLabels[finance.providerCostIssue]);
   const cost = finance.providers.find((provider) => provider.providerId === providerId)?.amount;
   if (cost == null) throw new Error(finance.providerCostIssue ? providerCostIssueLabels[finance.providerCostIssue] : 'Verificá el costo del proveedor');
   return Math.max(0, cost - providerPaymentsTotal(activeLedger, reservation.id, providerId, currency));
@@ -124,7 +125,7 @@ export function buildFinancialDashboard(data: ReportData, currency: string, calc
     });
     if (r.status !== 'cancelled' || f.serviceExecuted) f.providers.forEach((p) => {
       const paid = providerPaymentsTotal(active, r.id, p.providerId, currency);
-      const complete = f.moneyComplete && f.providerCostIssue !== 'reconciliation';
+      const complete = f.providerBalancesComplete;
       rows.push({ id: `${r.id}:${p.providerId}`, reservationId: r.id, reservationCode: r.reservationCode || 'Sin código', counterpartyId: p.providerId, name: p.name, type: 'provider', date: r.date, excursion: r.packageTitle ?? r.experienceTitle ?? '', customer: r.customerName ?? '', people: r.people,
         payable: Math.max(0, (p.amount ?? 0) - paid), receivable: 0, provisional: !complete || p.amount === null || !f.serviceExecuted,
         providerCost: p.amount, providerCommission: p.commission, providerPaid: paid, providerServiceExecuted: f.serviceExecuted, providerMoneyComplete: complete,
@@ -403,7 +404,7 @@ export function reservationLiquidation(
     const paid = !currency || movements.some((entry) => currencyCode(entry.currency) !== currency)
       ? null : providerPaymentsTotal(movements, reservation.id, provider.providerId, currency);
     const { amount, commission } = provider;
-    const payable = paid === null || amount === null || !finance.moneyComplete || finance.providerCostIssue === 'reconciliation' ? null : Math.max(0, amount - paid);
+    const payable = paid === null || amount === null || !finance.providerBalancesComplete ? null : Math.max(0, amount - paid);
     const paymentExcess = payable === null || paid === null || amount === null ? undefined : Math.max(0, paid - amount);
     return {
       id: provider.providerId, name: provider.name || providerNames.get(provider.providerId) || 'Proveedor sin nombre', rule: provider.rule, commission, amount, paid, payable,

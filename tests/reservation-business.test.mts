@@ -100,6 +100,18 @@ test('Ventas continúa por órdenes aunque todo un lote ya esté vinculado a res
   assert.equal(last.next, null);
 });
 
+test('Ventas: un proveedor independiente se encuentra por nombre y filtro sin duplicar la reserva', () => {
+  const reservation = { id: 'extra', status: 'reserved', currency: 'ARS', amountTotal: 120000, people: 1,
+    operations: { providers: [{ providerId: 'main', name: 'Guías' }],
+      addonProviders: [0, 1].map(index => ({ index, providerId: 'bus', name: 'Transporte Austral', independent: true })) } } as Reservation;
+  const sale = workspaceReservation(reservation, computeVentaFinance(reservation, []), reservation.amountTotal);
+  assert.equal(sale.providers, 'Guías, Transporte Austral');
+  assert.deepEqual(sale.providerOptions.map(p => p.value), ['main', 'bus']);
+  const result = filterSales([sale], { ...initialSalesFilters, provider: 'bus', search: 'austral' });
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.summary.amounts.get('ARS'), 120000);
+});
+
 test('Ventas continuas: orden por hora y totales de todas las coincidencias por moneda sin cancelaciones', () => {
   const rows = Array.from({ length: 401 }, (_, i) => {
     const reservation = { id: `r${i}`, createdAt: new Date(1775000000000 + i), people: 2, amountTotal: 1200,
@@ -680,6 +692,12 @@ test('la operación usa únicamente proveedores activos de la excursión y conse
   const operations = await snapshotOperations({ ...EMPTY_RESERVATION_OPERATIONS, providerId: 'sur' }, packageOps, options);
   assert.deepEqual(operations.providers, [{ providerId: 'sur', name: 'Operador Sur', rule, rateBasis: 'commission_on_net_sale', rateSource: 'catalog', zeroCostConfirmed: false }]);
   assert.equal('providerId' in operations, false);
+  const web = await snapshotOperations(EMPTY_RESERVATION_OPERATIONS, { ...packageOps, providers: [rules[0]],
+    addonProviders: [{ addonId: 'transfer', independent: true, providerId: 'norte', percent: 65.5 }] },
+    { db, webExtras: [{ source: 'packageAddon:transfer', label: 'Traslado', amount: 10000 }] });
+  assert.equal(web.providers.length, 1);
+  assert.equal(web.addonProviders?.[0].providerId, 'norte');
+  assert.equal(web.addonProviders?.[0].percent, 65.5);
   const usdRule = { type: 'per_booking', value: 25, currency: 'USD' } as const;
   const scopedTerms = { ...rules[0], overrides: [{ rule: usdRule }] };
   const usd = await snapshotOperations(EMPTY_RESERVATION_OPERATIONS, { ...packageOps, providers: [scopedTerms] }, { ...options, currency: 'usd' });

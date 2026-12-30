@@ -3,6 +3,7 @@ export const adminNavigation = [
   { label: 'Operación', items: [
     { label: 'Reservas', href: '/admin/ventas', icon: 'reservations' },
     { label: 'Excursiones', href: '/admin/paquetes', icon: 'excursions' },
+    { label: 'Adicionales', href: '/admin/adicionales', icon: 'addons' },
     { label: 'Hoteles', href: '/admin/hoteles', icon: 'hotels' },
     { label: 'Proveedores', href: '/admin/proveedores', icon: 'providers' },
     { label: 'Vendedores', href: '/admin/vendedores', icon: 'vendors' },

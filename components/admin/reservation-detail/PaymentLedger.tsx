@@ -1,4 +1,5 @@
 'use client';
+import { FinancialDistribution } from '../ReservationAddonServices';
 
 import AdminDatePicker from '@/components/admin/AdminDatePicker';
 
@@ -238,6 +239,7 @@ export function PaymentLedger({
   );
 }
 export function PaymentEditor({
+  preview,
   reserva,
   editingMovementId,
   savingChanges,
@@ -265,6 +267,7 @@ export function PaymentEditor({
   setShowMovementForm: (open: boolean) => void;
   setDrawer: (open: boolean) => void;
   movementDirty: boolean;
+  preview: ReturnType<typeof import('@/lib/operations/calculations').reservationFinancials> | null;
 }) {
   return (
     <Drawer title={editingMovementId ? 'Corregir movimiento' : 'Agregar movimiento'} close={() => setDrawer(false)}>
@@ -402,6 +405,9 @@ export function PaymentEditor({
             />
           </div>
         )}
+        {preview && form.movementType !== 'payment' && <div className="sm:col-span-2">
+          <FinancialDistribution finance={preview} currency={reserva.currency} />
+        </div>}
         <p className="text-xs text-slate-500 sm:col-span-2">
           El movimiento se aplicará junto con el resto de los cambios al usar el botón Guardar.
         </p>

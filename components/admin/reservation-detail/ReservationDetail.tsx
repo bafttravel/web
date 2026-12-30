@@ -2,6 +2,7 @@
 import ReservationItineraryEditor from '@/components/admin/ReservationItineraryEditor';
 import { adminCreationTime } from '@/lib/admin/dates';
 import ReservationOperationsPanel from '@/components/admin/ReservationOperationsPanel';
+import { ProviderBalance } from '@/components/admin/ReservationAddonServices';
 import SellerCorrectionDialog from '@/components/admin/SellerCorrectionDialog';
 import ReservationCommunicationPanel from '@/components/admin/ReservationCommunicationPanel';
 import {
@@ -19,6 +20,7 @@ import { Drawer, Panel, ReservationWorkspace } from './Workspace';
 import { AuditTrail, OperationDetails, ReservationActivity } from './Details';
 import { toast } from 'sonner';
 import { operationsFetch } from '@/lib/operations/client';
+import { formatSaleAmount } from '@/lib/utils/currency';
 import { movementLabels, methodLabel, movementOf } from './model';
 import { useReservationDetail } from './useReservationDetail';
 import { PassengerDetails } from './PassengerDetails';
@@ -36,7 +38,7 @@ export default function ReservationDetail({
   user: { getIdToken: () => Promise<string> };
   request?: typeof operationsFetch;
 }) {
-  const state = useReservationDetail(id, user);
+  const state = useReservationDetail(id, user, request !== operationsFetch ? user.getIdToken : undefined);
   const { loading, reserva, finance, load } = state;
   if (loading) {
     return (
@@ -138,6 +140,7 @@ export default function ReservationDetail({
     finance.accreditedPaymentMethods.map(methodLabel).join(' · ') || methodLabel(venta?.paymentMethodLabel ?? reserva.paymentMethod);
   const operationsProps = {
     reservation: reserva,
+    serviceInfo: controller.serviceInfo,
     payments,
     paymentMethods: finance.accreditedPaymentMethods,
     statusLink,
@@ -150,6 +153,8 @@ export default function ReservationDetail({
   const documents = (
     <DocumentsManager {...{ reserva, user, section, navigate, attachments, uploading, uploadFiles, removingIds, setRemoveFile }} />
   );
+  const { financialPreview: after, savedFinance, reviewServices, setReviewServices } = controller;
+  const money = (value?: number | null) => value == null ? 'Por revisar' : formatSaleAmount(value, finance.currency);
   const access = (mode: 'Resumen' | 'Operación' | 'Documentos') => <ReservationOperationsPanel {...operationsProps} mode={mode} />;
   const side = <ReservationSidebar controller={controller} access={access} documents={documents} method={method} />;
   return (
@@ -279,6 +284,7 @@ export default function ReservationDetail({
 
       {drawer && showMovementForm && (
         <PaymentEditor
+          preview={controller.movementPreview}
           {...{
             reserva,
             editingMovementId,
@@ -305,6 +311,49 @@ export default function ReservationDetail({
         />
       )}
 
+      <AlertDialog open={reviewServices} onOpenChange={setReviewServices}>
+        <AlertDialogContent className="max-h-[90dvh] overflow-y-auto rounded-2xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Revisá los cambios financieros</AlertDialogTitle>
+            <AlertDialogDescription>
+              {controller.pendingAddonRemoval?.label || (controller.addonDirty ? controller.addonTitle :
+                controller.providerId ? 'Proveedor de la excursión' : movementLabels[form.movementType])} · {finance.currency.toUpperCase()}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {after && <div className="space-y-3 text-sm tabular-nums">
+            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(0,auto)] gap-x-3 gap-y-2 [overflow-wrap:anywhere]">
+              <span /><strong>Anterior</strong><strong>Nuevo</strong>
+              <span>Venta neta</span><span>{money(savedFinance.netSale)}</span><span>{money(after.netSale)}</span>
+              {Array.from(new Set([...savedFinance.providers, ...after.providers].map(p => p.providerId))).map(id => {
+                const previous = savedFinance.providers.find(p => p.providerId === id);
+                const proposed = after.providers.find(p => p.providerId === id);
+                return <div className="contents" key={id || 'pending'}>
+                  <span className="break-words">{proposed?.name || previous?.name}</span>
+                  <span>{previous ? money(previous.amount) : '—'}</span><span>{proposed ? money(proposed.amount) : '—'}</span>
+                  {proposed && <div className="col-span-3 -mt-1 border-b pb-2">
+                    <ProviderBalance ledger={controller.serviceInfo?.ledger} reservationId={reserva.id} providerId={id}
+                      finance={after} cost={proposed.amount} currency={finance.currency} />
+                  </div>}
+                </div>;
+              })}
+              <span>Comisión del hotel</span><span>{money(savedFinance.commissionComplete ? savedFinance.hotelCommission : null)}</span>
+              <span>{money(after.commissionComplete ? after.hotelCommission : null)}</span>
+              {reserva.referredBy && <>
+                <span>Comisión del vendedor</span><span>{money(savedFinance.vendorComplete ? savedFinance.vendorCommission : null)}</span>
+                <span>{money(after.vendorComplete ? after.vendorCommission : null)}</span>
+              </>}
+              <strong>Ganancia BAFT</strong><strong>{money(savedFinance.result)}</strong><strong>{money(after.result)}</strong>
+            </div>
+            {after.result !== null && savedFinance.result !== null && <p className="rounded-lg bg-slate-50 p-3">
+              Variación de ganancia: <strong>{after.result > savedFinance.result ? '+' : ''}{money(after.result - savedFinance.result)}</strong>
+            </p>}
+          </div>}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Volver</AlertDialogCancel>
+            <AlertDialogAction disabled={!after || savingChanges} onClick={() => void saveAllChanges(undefined, true)}>Confirmar cambios</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog open={discard} onOpenChange={setDiscard}>
         <AlertDialogContent>
           <AlertDialogHeader>

@@ -315,6 +315,8 @@ export function buildPackageAdminPayload(args: {
     image: string;
     imageKey?: string | null;
     enabled: boolean;
+    scope?: 'per_person' | 'per_booking';
+    exclusive?: boolean;
   }>;
   salidas: Salida[];
   fechaVencimiento: string;
@@ -420,6 +422,8 @@ export function buildPackageAdminPayload(args: {
         image: String((item as any)?.image ?? '').trim(),
         imageKey: String((item as any)?.imageKey ?? '').trim() || null,
         enabled: (item as any)?.enabled !== false,
+        ...(item.scope && { scope: item.scope }),
+        ...(item.exclusive && { exclusive: true }),
       }))
       .filter((item) => Boolean(item.id) && Boolean(item.title) && item.price > 0)
       .slice(0, MAX_PACKAGE_ADDONS),

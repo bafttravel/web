@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { salesChannelValues } from '../admin/sales-channels.ts';
+import { addonLinksSchema } from './global-addons.ts';
 import { DEFAULT_SERVICE_COMPLETION_DELAY_HOURS, MAX_SERVICE_COMPLETION_DELAY_HOURS } from '../reservas/service-completion.ts';
 
 export const currencySchema = z.enum(['ARS', 'USD', 'BRL', 'EUR']);
@@ -40,6 +41,7 @@ export const reservationProviderRateSchema = z.object({
   rule: commissionRuleSchema,
   confirmZero: z.boolean(),
   expected: z.string().max(16000),
+  expectedAddonRates: z.string().max(16000).optional(),
 }).refine(({ rule, confirmZero }) => rule.value !== 0 || confirmZero, 'Confirmá que BAFT no retiene comisión');
 export const packageOperationsSchema = z.object({
   serviceStartTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^$/).default(''),
@@ -48,8 +50,10 @@ export const packageOperationsSchema = z.object({
     .refine((ids) => new Set(ids).size === ids.length, 'No se puede confirmar el mismo hotel más de una vez').optional(),
   hotels: z.array(z.object({ hotelId: z.string().min(1), cash: commissionRuleSchema.nullable(), deposit: commissionRuleSchema.nullable().optional(), creditCard: commissionRuleSchema.nullable().optional(), bank: commissionRuleSchema.nullable().optional() })).max(MAX_PACKAGE_COMMISSION_HOTELS),
   providers: z.array(providerTermsSchema).max(30),
+  addonLinks: addonLinksSchema.optional(),
   addonProviders: z.array(z.object({
     addonId: z.string().trim().min(1).max(128),
+    independent: z.literal(true).optional(),
     providerId: z.string().min(1).max(128).refine(id => !id.includes('/')),
     percent: z.number().min(0).max(100).refine(n => Math.round(n * 100) / 100 === n, 'Usá hasta dos decimales'),
     title: z.string().max(120).optional(),
@@ -59,6 +63,17 @@ export const packageOperationsSchema = z.object({
   // Keep the stored field name for compatibility. Zero commission pays the provider the entire base.
   costsComplete: z.boolean().default(false),
 }).superRefine((v, ctx) => {
+  const modes = new Map<string, boolean>();
+  const counts = new Map<string, number>();
+  for (const row of v.addonProviders ?? []) {
+    if (modes.has(row.addonId) && modes.get(row.addonId) !== !!row.independent) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['addonProviders'], message: 'Elegí una modalidad por adicional' });
+    }
+    modes.set(row.addonId, !!row.independent);
+    counts.set(row.addonId, (counts.get(row.addonId) ?? 0) + 1);
+  }
+  if (modes.size > 20 || [...counts.values()].some(n => n > 30))
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['addonProviders'], message: 'Hasta 20 adicionales y 30 proveedores por adicional' });
   for (const key of ['hotels', 'providers'] as const) {
     const ids = v[key].map((r) => 'hotelId' in r ? r.hotelId : r.providerId);
     if (new Set(ids).size !== ids.length) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: 'No se puede agregar el mismo hotel o proveedor más de una vez' });
@@ -76,6 +91,12 @@ export const packageOperationsSchema = z.object({
   }),
 }));
 export type PackageOperationsFormValue = z.output<typeof packageOperationsSchema>;
+const addonPercent = z.number().min(0).max(100).refine(n => Math.round(n * 100) / 100 === n, 'Usá hasta dos decimales');
+export const addonChoiceSchema = z.object({
+  providerId: z.string().trim().min(1).max(128).refine(id => !id.includes('/') && id !== '.' && id !== '..'),
+  manualPercent: addonPercent.optional(),
+  expectedPercent: addonPercent.optional(),
+}).strict().refine(row => row.manualPercent === undefined || row.expectedPercent === undefined);
 export const counterpartySchema = z.object({
   kind: z.enum(['hotel', 'provider']), name: z.string().trim().min(2).max(160),
   paymentAlias: z.string().trim().max(100).optional(),

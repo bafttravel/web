@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { Firestore } from 'firebase-admin/firestore';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import { validateAddonChange } from '../lib/admin/reservation-addon-server.ts';
 import { readOperationsData } from '../lib/operations/server.ts';
 import { SessionResource } from '../lib/admin/session-resource.ts';
 
@@ -69,6 +70,12 @@ import { hotelPaymentBatchSchema, providerPaymentBatchSchema, vendorPaymentBatch
 import { recordSettlementBatch } from '../lib/operations/settlement-batch-server.ts';
 import { commissionRuleSchema, packageOperationsSchema, reservationOperationsSchema, reservationProviderRateSchema } from '../lib/operations/schemas.ts';
 import { providerRatesRevision } from '../lib/operations/reservation-provider.ts';
+import { addonChoiceSchema } from '../lib/operations/schemas.ts';
+import { proposeAddonChange } from '../lib/operations/addon-change.ts';
+import { addonRatesRevision, globalOfferForSale, importedPackageIds, promoteManualService, reservationCatalogEntries, selectedAddonRates, serviceIdentity, validateNewServices } from '../lib/operations/addon-rates.ts';
+import { applyGlobalLink, conversionRevision, globalAddonSchema, globalCatalog, globalSourceId, type GlobalAddon } from '../lib/operations/global-addons.ts';
+import { saveGlobalService, saveGlobalSchema } from '../lib/admin/global-addons-server.ts';
+import { readAddonConfigs } from '../lib/operations/server.ts';
 import { EMPTY_RESERVATION_OPERATIONS, type Counterparty, type LedgerEntry, type PaymentRecord } from '../lib/operations/types.ts';
 import ExcelJS from 'exceljs';
 import { paymentMethodLabel } from '../lib/operations/labels.ts';
@@ -662,6 +669,364 @@ test('adicionales: solo se aplica la tarifa del proveedor seleccionado y se here
   assert.equal(conflict.operations.addonProviders, undefined);
 });
 
+test('adicionales independientes: origen, precios, saldos y pagos al cambiar la excursión o el proveedor principal', () => {
+  const { row, catalog } = addonSale();
+  const local = catalog.excursion!;
+  const [ticket, bus] = local.addonProviders!;
+  local.addonProviders = [{ ...ticket, independent: true }, { ...bus, providerId: 's1', percent: 1 }];
+  const source = { ...local, providers: [], addonProviders: [{ ...bus, independent: true as const }] };
+  catalog.excursions = new Map([['p1', local], ['other', source]]);
+  assert.equal(packageOperationsSchema.safeParse(source).success, true);
+  row.selectedExtras![1].source = 'catalog:other:bus';
+  const paid = [e('provider_payment', 1000000, { counterpartyId: 'bus' })];
+  const initial = liveCommercialRates(row, paid, catalog);
+  const full = reservationFinancials(initial, [], paid);
+  assert.deepEqual(full.providers.map(p => [p.providerId, p.amount]), [['s1', 6375000], ['park', 4500000], ['bus', 8000000]]);
+  assert.equal(full.result, 4125000);
+  const discounts = [p(2000000, 'admin', { movementType: 'discount', status: 'recorded' }), p(300000, 'cash', { movementType: 'refund' })];
+  const discounted = reservationFinancials(initial, discounts, paid);
+  assert.equal(discounted.result, 3712500);
+  assert.equal(providerPaymentLimit(initial, discounted, paid, 'bus', 'ARS'), 6200000);
+  source.addonProviders[0].percent = 60;
+  local.providers.push({ providerId: 'park', rule: { type: 'percent', value: 20, currency: 'ARS' } });
+  const changed = liveCommercialRates({ ...initial, operations: { ...initial.operations!,
+    providers: [{ providerId: 'park', name: 'park', rule: null }] } }, paid, catalog);
+  assert.equal(changed.amountTotal, row.amountTotal);
+  assert.deepEqual(changed.operations.addonProviders?.map(t => [t.providerId, t.percent]), [['park', 100], ['bus', 60]]);
+  const updated = reservationFinancials(changed, [], paid);
+  assert.deepEqual(updated.providers.map(p => p.amount), [11300000, 6000000]);
+  assert.equal(providerPaymentLimit(changed, updated, paid, 'bus', 'ARS'), 5000000);
+  assert.equal(reservationFinancials(liveCommercialRates(initial, [e('provider_payment', 1000, { counterpartyId: 'bus', currency: 'USD' })], catalog), []).providerCostIssue, 'reconciliation');
+});
+
+test('adicionales independientes: una venta directa conserva el saldo sin proveedor principal y la comisión hotelera completa', () => {
+  const { row, catalog } = addonSale();
+  row.operations!.sellerHotelId = 'h1';
+  row.operations!.providers = [];
+  const config = catalog.excursion!;
+  config.providers = [];
+  config.addonProviders = config.addonProviders!.map(t => ({ ...t, independent: true }));
+  const ledger = [e('provider_payment', 1000000, { counterpartyId: 'park' })];
+  const sale = liveCommercialRates(row, ledger, catalog);
+  const finance = reservationFinancials(sale, [p(2300000, 'admin', { movementType: 'discount' })], ledger);
+  assert.deepEqual(sale.operations!.providers, []);
+  assert.equal(finance.providerCostIssue, null);
+  assert.equal(finance.hotelCommission, 2484000);
+  assert.equal(finance.providerCost, 11250000);
+  assert.equal(finance.result, 6966000);
+  assert.equal(providerPaymentLimit(sale, finance, ledger, 'park', 'ARS'), 3050000);
+  const previousMain = { ...sale, operations: { ...sale.operations!, providers: [{ providerId: 'park', name: 'park', rule: null }] } };
+  assert.equal(reservationFinancials(liveCommercialRates(previousMain, ledger, catalog), [], ledger).providerCostIssue, 'reconciliation');
+});
+
+test('adicionales independientes: no elige al azar, exige un proveedor activo y bloquea cambios con pagos', () => {
+  const { row, catalog } = addonSale();
+  const local = catalog.excursion!;
+  const bus = local.addonProviders![1];
+  local.addonProviders = [{ ...bus, independent: true }, { ...bus, independent: true, providerId: 'park', percent: 0 }];
+  const excursions = new Map([['p1', local]]);
+  const { parties } = catalog;
+  const sale = liveCommercialRates(row, [], catalog);
+  assert.equal(sale.operations!.addonProviders?.[0].unavailable, true);
+  assert.throws(() => providerPaymentLimit(sale, reservationFinancials(sale, []), [], 's1', 'ARS'), /asignación/);
+  const change = { index: 1, removed: false, extras: row.selectedExtras!, excursions, parties };
+  for (const choice of [null, { providerId: 's1' }, { providerId: 'bus', manualPercent: 10 }, { providerId: 'park', expectedPercent: 10 }])
+    assert.throws(() => proposeAddonChange(sale, { ...change, choice }, [], []));
+  const { update } = proposeAddonChange(sale, { ...change, choice: { providerId: 'bus', expectedPercent: 80 } }, [], []);
+  const paid = [e('provider_payment', 1000000, { counterpartyId: 'bus' })];
+  const assigned = liveCommercialRates({ ...sale, ...update }, paid, catalog);
+  assert.equal(assigned.operations.addonProviders[0].providerId, 'bus');
+  const replacement = { ...change, choice: { providerId: 'park', expectedPercent: 0 } };
+  assert.throws(() => proposeAddonChange(assigned, replacement, [], paid), /Conciliá/);
+  assert.throws(() => proposeAddonChange(assigned, { ...change, extras: row.selectedExtras!.slice(0, 1), removed: true }, [], paid), /Conciliá/);
+  assert.equal(proposeAddonChange(assigned, replacement, [], [...paid, e('reversal', 1000000, { reversalOf: paid[0].id })])
+    .after.providers.at(-1)?.amount, 0);
+  const inactive = new Map(parties);
+  inactive.set('bus', { ...inactive.get('bus')!, active: false });
+  const stale = liveCommercialRates(assigned, paid, { ...catalog, parties: inactive });
+  assert.equal(stale.operations.addonProviders[0].providerId, 'bus');
+  assert.equal(stale.operations.addonProviders[0].unavailable, true);
+  assert.equal(reservationFinancials(stale, [], paid).result, null);
+  assert.throws(() => proposeAddonChange(sale, { ...change, parties: inactive, choice: { providerId: 'bus' } }, [], []));
+  assert.equal(packageOperationsSchema.safeParse({ ...local, addonProviders: [bus, local.addonProviders[1]] }).success, false);
+});
+
+test('adicionales manuales: preserva la tarifa y el índice al quitar una línea anterior aunque coincidan títulos', () => {
+  const { row, catalog } = addonSale();
+  const local = catalog.excursion!;
+  const excursions = new Map([['p1', local]]);
+  row.selectedExtras![1] = { ...row.selectedExtras![1], label: 'Entrada', source: 'manualService' };
+  const choice = { providerId: 'bus', manualPercent: 25.75 };
+  assert.ok(addonChoiceSchema.safeParse(choice).success);
+  for (const manualPercent of [-1, 0.001, 101]) assert.equal(addonChoiceSchema.safeParse({ ...choice, manualPercent }).success, false);
+  row.operations!.addonProviders = selectedAddonRates(row.selectedExtras, 'p1', row.operations!.providers[0], local.addonProviders,
+    excursions, { choices: new Map([[1, choice]]), validate: true, parties: catalog.parties });
+  const current = liveCommercialRates(row, [], catalog);
+  const extras = row.selectedExtras!.slice(1);
+  const { update, after } = proposeAddonChange(current, { index: 0, extras, removed: true, excursions, parties: catalog.parties }, [], []);
+  assert.equal(update.amountTotal, 18500000);
+  assert.equal(after.providers[1].amount, 2575000);
+  const saved = liveCommercialRates({ ...current, ...update, selectedExtras: extras }, [], catalog);
+  assert.deepEqual(saved.operations.addonProviders.map(t => [t.index, t.providerId, t.percent, t.manual]), [[0, 'bus', 25.75, true]]);
+  const restored = proposeAddonChange(saved, { index: 0, extras, choice: null, removed: false, excursions, parties: catalog.parties }, [], []);
+  assert.deepEqual(restored.update.operations.addonProviders, []);
+  assert.equal(restored.after.providers.length, 1);
+});
+
+test('adicionales históricos: renombrar un servicio conserva su origen y evita coincidencias accidentales', () => {
+  const { row, catalog } = addonSale();
+  const local = catalog.excursion!;
+  const excursions = new Map([['p1', local]]);
+  local.addonProviders = local.addonProviders!.map(t => ({ ...t, independent: true }));
+  const sale = liveCommercialRates(row, [], catalog);
+  const extras = sale.selectedExtras!.map((line, index) => index ? line : { ...line, label: 'Traslado nuevo' });
+  const change = { extras, index: 0, removed: false, excursions, parties: catalog.parties };
+  const { update, after } = proposeAddonChange(sale, { ...change, choice: { providerId: 'park', expectedPercent: 100 } }, [], []);
+  assert.equal(update.selectedExtras[0].source, 'packageAddon:ticket');
+  assert.equal(update.operations.addonProviders[0].providerId, 'park');
+  assert.equal(after.result, 4125000);
+  assert.equal(row.selectedExtras![0].source, 'manualExtra');
+  local.addonProviders[0].percent = 90;
+  const refreshed = liveCommercialRates({ ...sale, ...update }, [], catalog);
+  assert.equal(refreshed.operations.addonProviders[0].percent, 90);
+  assert.equal(refreshed.amountTotal, row.amountTotal);
+
+  row.selectedExtras![0].label = 'Servicio libre';
+  const free = liveCommercialRates(row, [], catalog);
+  const manual = proposeAddonChange(free, { ...change, choice: { providerId: 'park', manualPercent: 12.25 } }, [], []);
+  assert.equal(manual.update.selectedExtras[0].source, 'manualService');
+  assert.equal(manual.update.operations.addonProviders[0].percent, 12.25);
+});
+
+test('adicionales independientes: una configuración de origen ausente conserva la asignación para revisión', () => {
+  const { row, catalog } = addonSale();
+  const local = catalog.excursion!;
+  local.addonProviders = local.addonProviders!.map(t => ({ ...t, independent: true }));
+  row.selectedExtras![1].source = 'catalog:other:bus';
+  const sale = liveCommercialRates(row, [], { ...catalog, excursions: new Map([['other', local]]) });
+  const current = liveCommercialRates(sale, [], catalog);
+  const bus = current.operations!.addonProviders![1];
+  assert.equal(bus.providerId, 'bus');
+  assert.equal(bus.unavailable, true);
+  const finance = reservationFinancials(current, []);
+  assert.equal(finance.providerCostIssue, 'assignment');
+  assert.throws(() => providerPaymentLimit(current, finance, [], 'bus', 'ARS'), /asignación/);
+  const paid = e('provider_payment', 50000, { counterpartyId: 'park' });
+  const correction: FinancialCorrection = { reservationId: current.id, requestId: crypto.randomUUID(), reason: 'Importe revisado',
+    edit: { kind: 'ledger', movementId: paid.id, occurredOn: '2026-11-03', reference: '', note: '', receiptUrl: '',
+      parts: [{ method: 'transfer', amount: 60000 }] } };
+  assert.throws(() => planFinancialCorrection({ reservation: current, payments: [], ledger: [paid] }, correction,
+    new Date('2026-12-11T17:30:00Z')), /saldo está por revisar/);
+  assert.throws(() => proposeAddonChange(current, { index: 1, removed: false, extras: current.selectedExtras!,
+    choice: null, parties: catalog.parties, excursions: new Map([['p1', local]]) }, [], []), /configuración original/);
+});
+
+test('edición transaccional: consulta el origen en grupo y vuelve a validar tarifas y pagos', async () => {
+  const { row, catalog } = addonSale();
+  const local = catalog.excursion!;
+  const other = { ...local, addonProviders: [
+    { addonId: 'bus', providerId: 'bus', percent: 80, independent: true as const },
+    { addonId: 'bus', providerId: 'park', percent: 65, independent: true as const },
+    { addonId: 'other-service', providerId: 'another', percent: 60, independent: true as const },
+  ] };
+  const packages = new Map([['p1', local], ['other', other]]);
+  const reads: string[][] = [];
+  const ledger: LedgerEntry[] = [];
+  const db = { collection: (name: string) => ({ doc: (id: string) => ({ name, id }), where: () => name }) } as unknown as Firestore;
+  const tx = {
+    getAll: async (...refs: { name: string; id: string }[]) => {
+      reads.push(refs.map(ref => `${ref.name}/${ref.id}`));
+      return refs.map(({ name, id }) => {
+        const value = name === 'packageOperations' ? packages.get(id) : catalog.parties.get(id);
+        return { id, exists: !!value, data: () => value };
+      });
+    },
+    get: async () => ({ docs: ledger.map(entry => ({ id: entry.id, data: () => entry })) }),
+  } as unknown as Transaction;
+  const sale = liveCommercialRates(row, [], catalog);
+  const extras = [...row.selectedExtras!, { source: 'catalog:other:bus', label: 'Traslado', amount: 2000000, scope: 'per_booking' }];
+  const added = await validateAddonChange(db, tx, sale, extras, 2, false, { providerId: 'bus', expectedPercent: 80 },
+    providerRatesRevision(sale.operations), []);
+  assert.equal(added.update.amountTotal, 25000000);
+  assert.deepEqual(added.update.addonPackageIds, ['other']);
+  assert.deepEqual(added.update.operations.addonProviders.map(t => [t.index, t.providerId, t.percent]), [[2, 'bus', 80]]);
+  assert.equal(reads.length, 2);
+  assert.deepEqual(reads[0], ['packageOperations/p1', 'packageOperations/other']);
+  assert.equal(reads[1].includes('counterparties/another'), false);
+  await assert.rejects(validateAddonChange(db, tx, sale, extras, 2, false, { providerId: 'bus' },
+    providerRatesRevision(sale.operations), [], addonRatesRevision([])), /Cambiaron las tarifas/);
+  const stored = { ...sale, ...added.update, selectedExtras: extras };
+  const expected = providerRatesRevision(stored.operations);
+  const change = () => validateAddonChange(db, tx, stored, extras, 2, false, { providerId: 'park', expectedPercent: 65 }, expected, []);
+  assert.equal((await change()).update.operations.addonProviders[0].providerId, 'park');
+  other.addonProviders[0].percent = 70;
+  await assert.rejects(change, /Cambiaron los proveedores/);
+  other.addonProviders[0].percent = 80;
+  ledger.push(e('provider_payment', 50000, { counterpartyId: 'bus' }));
+  await assert.rejects(change, /Conciliá/);
+});
+
+const airport: GlobalAddon = { id: 'airport', title: 'Traslado aeropuerto', active: true, price: 100000, currency: 'ARS',
+  scope: 'per_booking', favorite: true, version: 1, providers: [{ providerId: 'bus', percent: 80 }] };
+
+test('globales: las tarifas se actualizan sobre el precio vendido y un archivo no altera los pagos', () => {
+  const { row, catalog } = addonSale();
+  const source = globalSourceId(airport.id);
+  row.selectedExtras![1].source = 'global:airport';
+  const excursions = new Map([['p1', catalog.excursion!], [source, globalCatalog(airport)]]);
+  catalog.excursions = excursions;
+  const current = liveCommercialRates(row, [], catalog);
+  assert.deepEqual(importedPackageIds(row.selectedExtras!, 'p1'), [source]);
+  assert.deepEqual(validateNewServices(row.selectedExtras!, 'p1', 'ars', excursions), ['airport']);
+  assert.equal(current.operations?.addonProviders?.[0].providerId, 'bus');
+  const ledger = [e('provider_payment', 7000000, { counterpartyId: 'bus' })];
+  const discount = [p(2300000, 'cash', { movementType: 'discount' })];
+  const finance = reservationFinancials(current, discount, ledger);
+  assert.equal(providerPaymentLimit(current, finance, ledger, 'bus', 'ARS'), 200000);
+  excursions.set(source, globalCatalog({ ...airport, price: 150000, active: false, providers: [{ providerId: 'bus', percent: 75 }] }));
+  const updated = liveCommercialRates(current, ledger, catalog);
+  assert.equal(updated.amountTotal, row.amountTotal);
+  assert.deepEqual(updated.selectedExtras, row.selectedExtras);
+  assert.equal(updated.operations?.addonProviders?.[0].percent, 75);
+  const detail = buildFinanceReservationDetail({ reservation: updated, payments: discount, ledger });
+  assert.equal(detail.providers.find(p => p.id === 'bus')?.paymentExcess, 250000);
+  assert.throws(() => validateNewServices(row.selectedExtras!, 'p1', 'ARS', excursions), /inactivo/);
+  excursions.set(source, globalCatalog({ ...airport, providers: [{ providerId: 'park', percent: 60 }] }));
+  const conflict = liveCommercialRates(current, ledger, catalog);
+  assert.equal(conflict.operations?.addonProviders?.[0].providerId, 'bus');
+  assert.equal(reservationFinancials(conflict, discount, ledger).providerCostIssue, 'assignment');
+});
+
+test('globales: la conversión mantiene alias y la excepción local sobrevive a otra actualización global', () => {
+  const { row, catalog } = addonSale();
+  const items = [{ id: 'ticket', title: 'Parque', price: 45000, image: 'foto.jpg', enabled: true }];
+  const first = applyGlobalLink(items, catalog.excursion!, { addonId: 'ticket', globalId: 'airport', version: 1, price: 55000,
+    overrides: [{ providerId: 'bus', percent: 60.25 }] }, airport);
+  const next = applyGlobalLink(first.addons, first, first.addonLinks[0], { ...airport, version: 2, price: 110000,
+    title: 'Nuevo traslado', providers: [{ providerId: 'bus', percent: 65 }, { providerId: 'park', percent: 0 }] });
+  assert.equal(next.addons[0].price, 55000);
+  assert.equal(next.addons[0].id, 'ticket');
+  assert.equal(next.addons[0].image, 'foto.jpg');
+  assert.equal('providers' in next.addons[0], false);
+  assert.deepEqual(next.addonProviders.filter(t => t.addonId === 'ticket').map(t => t.percent), [60.25, 0]);
+  assert.ok(next.addonProviders.at(-1)?.aliases?.includes('Entrada'));
+  assert.ok(next.addonProviders.at(-1)?.aliases?.includes('Traslado aeropuerto'));
+  const historical = liveCommercialRates(row, [], { ...catalog, excursion: { ...catalog.excursion!, ...first } });
+  assert.equal(historical.operations?.addonProviders?.[0].percent, 60.25);
+  assert.equal(historical.selectedExtras![0].label, 'Entrada');
+  const restored = applyGlobalLink(items, next, { ...next.addonLinks[0], price: undefined, overrides: [] }, airport);
+  assert.equal(restored.addons[0].price, airport.price);
+  assert.equal(restored.addonProviders.at(-1)?.percent, 80);
+});
+
+test('globales: filtra moneda, inactivos y exclusivos y evita duplicar el servicio de una excursión', () => {
+  const linked = applyGlobalLink([{ id: 'local', title: 'Traslado', price: 90000 }], {},
+    { addonId: 'local', globalId: 'airport', version: 1, price: 90000 }, airport);
+  const entries = [{ packageId: 'p1', packageTitle: 'Glaciar', addon: linked.addons[0] },
+    { packageId: 'p1', packageTitle: 'Glaciar', addon: { id: 'private', title: 'Equipo', price: 4000, exclusive: true } }];
+  const globals = [airport, { ...airport, id: 'inactive', active: false }, { ...airport, id: 'usd', currency: 'USD' as const }];
+  const configs = new Map([['p1', { ...commercialCatalog().excursion!, ...linked, exclusiveAddonIds: ['private'] }], [globalSourceId(airport.id), globalCatalog(airport)]]);
+  const local = reservationCatalogEntries(entries, globals, configs, 'p1', 'ars');
+  assert.deepEqual(local.map(t => t.key), ['pkg:p1:local', 'pkg:p1:private']);
+  assert.equal(local[0].addon.price, 90000);
+  const hidden = [{ ...entries[0], addon: { ...entries[0].addon, enabled: false } }];
+  assert.deepEqual(reservationCatalogEntries(hidden, globals, configs, 'p1', 'ARS').map(row => row.addon.price), [90000]);
+  assert.deepEqual(reservationCatalogEntries(entries, globals, configs, 'other', 'ARS').map(t => t.key), ['global:airport']);
+  assert.throws(() => validateNewServices([{ source: 'catalog:p1:private' }], 'other', 'ARS', configs), /exclusivo/);
+  assert.throws(() => validateNewServices([{ source: 'global:airport' }], 'other', 'USD', configs), /moneda/);
+  assert.throws(() => validateNewServices([{ source: 'packageAddon:local' }, { source: 'global:airport' }], 'p1', 'ARS', configs), /ya está/);
+  assert.throws(() => validateNewServices([{ source: 'manualExtra', label: 'Traslado' }, { source: 'global:airport' }], 'p1', 'ARS', configs, 1), /ya está/);
+  assert.throws(() => validateNewServices([{ source: 'global:airport' }], 'p1', 'ARS', configs), /tarifa vigente/);
+  assert.throws(() => validateNewServices([{ source: 'catalog:p1:local' }], 'other', 'ARS', configs), /tarifa vigente/);
+  assert.deepEqual(validateNewServices([{ source: 'catalog:p1:local' }], 'other', 'ARS', configs, 1), []);
+  for (const percent of [101, -1, 0.123]) assert.ok(!globalAddonSchema.safeParse({ ...airport, providers: [{ providerId: 'bus', percent }] }).success);
+  assert.ok(!globalAddonSchema.safeParse({ ...airport, providers: [...airport.providers, ...airport.providers] }).success);
+});
+
+test('globales: al duplicar o cambiar de excursión se usan el precio y la modalidad vigentes del destino', () => {
+  const service = { ...airport, scope: 'per_person' as const, price: 125000 };
+  const configs = new Map([['p1', { addonLinks: [{ addonId: 'legacy', globalId: airport.id, version: 1, price: 70000 }] }],
+    ['p2', { addonLinks: [{ addonId: 'target', globalId: airport.id, version: 1, price: 110000 }] }]]);
+  const identity = serviceIdentity('catalog:p1:legacy', 'p2', configs);
+  assert.deepEqual(globalOfferForSale(identity, 'p2', configs, [service]), {
+    catalogKey: 'pkg:p2:target', title: airport.title, scope: 'per_person', price: 110000,
+  });
+  assert.deepEqual(globalOfferForSale(identity, 'p3', configs, [service]), {
+    catalogKey: 'global:airport', title: airport.title, scope: 'per_person', price: 125000,
+  });
+  assert.equal(globalOfferForSale(identity, 'p1', configs, [{ ...service, active: false }]), undefined);
+});
+
+test('globales: guardar un manual lo vincula sin alterar los importes y exige un proveedor validado', () => {
+  const { catalog } = addonSale();
+  const choice = { providerId: 'bus', manualPercent: 72.5 };
+  const extras = [{ label: 'Transfer', source: 'manualService', amount: 120000 }];
+  const rates = selectedAddonRates(extras, 'p1', undefined, [], new Map(), { choices: new Map([[0, choice]]), validate: true, parties: catalog.parties });
+  const input = { title: 'Transfer', price: 1200, choice };
+  assert.throws(() => promoteManualService({ ...input, choice: null }, 'ars', 'new', extras, rates, 0), /proveedor/);
+  const service = promoteManualService(input, 'ars', 'new', extras, rates, 0);
+  assert.equal(extras[0].source, 'global:new');
+  assert.equal(extras[0].amount, 120000);
+  assert.deepEqual(service.providers, [{ providerId: 'bus', percent: 72.5 }]);
+  assert.equal(rates[0].manual, undefined);
+  assert.equal(rates[0].addonId, 'new');
+  const configs = new Map([[globalSourceId('new'), globalCatalog({ ...service, providers: [{ providerId: 'bus', percent: 85 }] })]]);
+  assert.equal(selectedAddonRates(extras, 'p1', undefined, [], configs, { previous: rates, parties: catalog.parties })[0].percent, 85);
+});
+
+test('globales: la transacción convierte, sincroniza precio y tarifa, y rechaza ediciones obsoletas', async () => {
+  type Ref = { name: string; id: string };
+  const key = (ref: Ref) => `${ref.name}/${ref.id}`;
+  const item = { id: 'old', title: 'Transfer', price: 100000, enabled: true };
+  const records = new Map<string, Record<string, unknown>>([
+    ['paquetes/p1', { addons: [item], moneda: 'ARS' }],
+    ['counterparties/bus', { active: true, kind: 'provider' }],
+  ]);
+  const snapshot = (ref: Ref) => ({ ref, id: ref.id, exists: records.has(key(ref)), data: () => records.get(key(ref)),
+    get: (name: string) => records.get(key(ref))?.[name] });
+  const write = (ref: Ref, body: Record<string, unknown>) => records.set(key(ref), { ...records.get(key(ref)), ...body });
+  const tx = {
+    get: async (ref: Ref) => ref.name === 'query' ? { docs: [snapshot({ name: 'packageOperations', id: 'p1' })] } : snapshot(ref),
+    getAll: async (...refs: Ref[]) => refs.filter(ref => ref.name).map(snapshot),
+    create: write, update: write, set: write,
+  } as unknown as Transaction;
+  const db = { runTransaction: (run: (transaction: Transaction) => unknown) => run(tx),
+    collection: (name: string) => ({ doc: (id = crypto.randomUUID()) => ({ name, id }), where: () => ({ name: 'query' }) }) } as unknown as Firestore;
+  const actor = { role: 'admin' as const, email: null, uid: 'admin', ip: null, browser: null };
+  const convert = saveGlobalSchema.parse({ service: airport, convert: { packageId: 'p1', addonId: 'old', expected: conversionRevision(item) } });
+  const created = await saveGlobalService(db, actor, convert);
+  await assert.rejects(saveGlobalService(db, actor, convert), /ya está vinculado/);
+  const update = saveGlobalSchema.parse({ id: created.id, version: 1, service: { ...airport, price: 120000, providers: [{ providerId: 'bus', percent: 75 }] } });
+  await saveGlobalService(db, actor, update);
+  await assert.rejects(saveGlobalService(db, actor, update), /cambió/);
+  const origins = await readAddonConfigs(db, tx, ['p1', globalSourceId(created.id)]);
+  assert.equal(origins.get('p1')?.addonProviders?.[0].percent, 75);
+  assert.equal(origins.get(globalSourceId(created.id))?.addonProviders?.[0].percent, 75);
+  assert.deepEqual(records.get('paquetes/p1')?.addons, [{ ...item, price: 120000, title: airport.title, scope: 'per_booking',
+    exclusive: false, globalInactive: false, globalCurrency: 'ARS' }]);
+  assert.ok(records.has(`commercialSyncJobs/excursion_${globalSourceId(created.id)}`));
+  assert.ok(records.has('commercialSyncJobs/excursion_p1'));
+  assert.ok([...records.keys()].some(key => key.startsWith('adminAuditEvents/')));
+  await assert.rejects(saveGlobalService(db, actor, { ...update, version: 2, service: { ...airport, currency: 'USD' } }), /moneda/);
+  const providers = Array.from({ length: 30 }, (_, i) => ({ providerId: `company-${i}`, percent: i + 0.25 }));
+  for (const { providerId } of providers) records.set(`counterparties/${providerId}`, { active: true, kind: 'provider' });
+  const many = await saveGlobalService(db, actor, { service: { ...airport, providers } });
+  const event = [...records.values()].find(record => record.recordId === many.id);
+  const changes = event?.changes as Array<{ field: string; after: typeof providers }>;
+  assert.deepEqual(changes.filter(row => row.field.startsWith('providers')).flatMap(row => row.after), providers);
+});
+
+test('adicionales: el límite se aplica también al editar y se pueden quitar líneas históricas', () => {
+  const { row, catalog } = addonSale();
+  const manual = { source: 'manualService', label: 'Traslado', amount: 100, scope: 'per_booking' };
+  const items = Array.from({ length: 20 }, () => manual);
+  const sale = { ...row, selectedExtras: items, extrasTotalAmount: 2000, amountTotal: 8502000 };
+  const change = { extras: [...items, manual], index: 20, removed: false, parties: catalog.parties, excursions: new Map([['p1', catalog.excursion!]]) };
+  assert.throws(() => proposeAddonChange(sale, change, [], []), /hasta 20 adicionales/);
+  const historical = { ...sale, selectedExtras: change.extras, extrasTotalAmount: 2100, amountTotal: 8502100 };
+  assert.equal(proposeAddonChange(historical, { ...change, removed: true, extras: items }, [], []).update.amountTotal, sale.amountTotal);
+});
+
 test('adicionales históricos: descuento proporcional, costos independientes, hotel sobre la venta completa y excedentes', async () => {
   const { row, catalog } = addonSale();
   const initial = historicalAddonSale({ row, catalog });
@@ -687,6 +1052,15 @@ test('adicionales históricos: descuento proporcional, costos independientes, ho
   const book = new ExcelJS.Workbook();
   await book.xlsx.load(await paymentWorkbook([bucket], filter, 'all', 'Todas', false));
   assert.match(JSON.stringify(book.worksheets.map(sheet => sheet.getSheetValues())), /Traslado · 80% al proveedor/);
+  const serviceSheet = book.getWorksheet('2 Servicios por proveedor')!;
+  assert.equal(serviceSheet.rowCount, 2);
+  assert.deepEqual((serviceSheet.getRow(2).values as unknown[]).slice(7), [100000, 90000, '80%', 72000, 18000]);
+  const settlement = new ExcelJS.Workbook();
+  await settlement.xlsx.load(await baftravelLiquidationWorkbook(bucket.baftravelLiquidation.reservations, { period: 'Todas', currency: 'ARS' }));
+  const services = settlement.getWorksheet('4 Servicios por proveedor')!;
+  assert.equal(services.rowCount, 4);
+  assert.equal([2, 3, 4].reduce((sum, i) => sum + Number(services.getCell(`K${i}`).value), 0), 37125);
+  assert.equal(settlement.getWorksheet('1 Proveedores')!.getCell('M2').value, 12625);
   row.operations!.sellerHotelId = 'h1';
   const withHotel = historicalAddonSale({ row, catalog });
   assert.equal(reservationFinancials(withHotel, payments, ledger).hotelPayable, 2484000);

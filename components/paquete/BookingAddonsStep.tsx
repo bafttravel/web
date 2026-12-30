@@ -13,6 +13,7 @@ export type AddonOption = {
   description: string;
   image: string;
   price: number;
+  scope?: 'per_person' | 'per_booking';
 };
 
 type Props = {
@@ -88,7 +89,7 @@ export default function BookingAddonsStep({ addons, selectedIds, onToggle, curre
                   )}
                   <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/55 to-transparent" />
                   <div className="absolute bottom-2 left-2 rounded-full bg-white/95 px-2.5 py-1 text-xs font-semibold text-neutral-900 shadow">
-                    + {formatPrice(addon.price, currencyLabel, locale)}
+                    + {formatPrice(addon.price, currencyLabel, locale)} · {p(addon.scope === 'per_booking' ? 'addonPerBooking' : 'addonPerPerson')}
                   </div>
                   <div
                     className={cn(

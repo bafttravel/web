@@ -12,9 +12,15 @@ export type AddonFormItem = {
   /** Clave del blob en storage (solo URLs ya subidas). */
   imageKey?: string | null;
   enabled: boolean;
+  scope?: 'per_person' | 'per_booking';
+  exclusive?: boolean;
+  globalInactive?: boolean;
 };
 
 export const packageAddonSchema = z.object({
+  scope: z.enum(['per_person', 'per_booking']).optional(),
+  exclusive: z.boolean().optional(),
+  globalInactive: z.boolean().optional(),
   id: z.string().min(1, 'Falta el identificador del adicional'),
   title: z
     .string()
@@ -59,6 +65,8 @@ export function createEmptyAddon(): AddonFormItem {
     image: '',
     imageKey: null,
     enabled: true,
+    exclusive: true,
+    scope: 'per_booking',
   };
 }
 
@@ -88,6 +96,9 @@ export function normalizePackageAddons(raw: unknown): AddonFormItem[] {
       image: String(record.image ?? record.imagen ?? '').trim(),
       imageKey: normalizeAddonImageKey(record.imageKey ?? record.imagenKey),
       enabled: record.enabled !== false,
+      ...(record.scope === 'per_booking' && { scope: 'per_booking' as const }),
+      ...(record.exclusive === true && { exclusive: true }),
+      ...(record.globalInactive === true && { globalInactive: true }),
     });
   }
   return items;
@@ -112,6 +123,9 @@ export function sanitizePackageAddons(items: AddonFormItem[]): Array<{
       image: String(item.image ?? '').trim(),
       imageKey: normalizeAddonImageKey(item.imageKey),
       enabled: Boolean(item.enabled),
+      ...(item.scope && { scope: item.scope }),
+      ...(item.exclusive && { exclusive: true }),
+      ...(item.globalInactive && { globalInactive: true }),
     }))
     .filter((item) => Boolean(item.id) && Boolean(item.title) && item.price > 0);
 }

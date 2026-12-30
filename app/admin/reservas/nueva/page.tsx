@@ -14,6 +14,8 @@ import type { Paquete } from '@/types';
 import { useAuth } from '@/hooks/useAuth';
 import type { Reservation } from '@/components/landing-reserva/types';
 import { reservationExtraUnitAmount } from '@/lib/reservas/extra-pricing';
+import { addonChoice, addonEditSource, addonOrigin, globalOfferForSale, serviceIdentity } from '@/lib/operations/addon-rates';
+import { readAddonDirectory } from '@/components/admin/ReservationAddonServices';
 
 type ReservationInitialData = NonNullable<ComponentProps<typeof AdminReservaForm>['initialData']>;
 
@@ -42,10 +44,19 @@ function buildDuplicateData(reservation: Reservation): ReservationInitialData {
     customerBirthDate: reservation.customerBirthDate ?? '',
     customerComments: reservation.customerComments ?? '',
     selectedExtraCodes,
-    manualExtras: sourceExtras
-      .filter((extra) => String(extra.code) === 'manualExtra')
-      .map((extra) => ({ title: extra.label, price: Math.max(0, reservationExtraUnitAmount(extra, people) || 0) / 100,
-        scope: extra.scope === 'per_booking' ? 'per_booking' : 'per_person' })),
+    manualExtras: sourceExtras.flatMap((extra, index) => {
+      if (extra.code !== 'manualExtra' && extra.code !== 'packageAddon') return [];
+      const packageId = reservation.packageId || reservation.experienceId;
+      const rate = reservation.operations?.addonProviders?.find(t => t.index === index);
+      const source = addonEditSource(extra, undefined, rate);
+      const origin = addonOrigin(source);
+      const addonId = origin?.addonId || (source.startsWith('packageAddon:') ? source.slice(13) : undefined);
+      const sourceId = origin?.packageId || packageId;
+      return [{ title: extra.label, price: Math.max(0, reservationExtraUnitAmount(extra, people) || 0) / 100,
+        catalogKey: source.startsWith('global:') ? source : addonId ? `${sourceId === packageId ? 'pkg' : 'catalog'}:${sourceId}:${addonId}` : undefined,
+        choice: addonChoice(rate),
+        scope: extra.scope === 'per_booking' ? 'per_booking' as const : 'per_person' as const }];
+    }),
     passengerDetails: Array.isArray(reservation.passengerDetails) ? reservation.passengerDetails : [],
   };
 }
@@ -111,7 +122,17 @@ export default function AdminReservaNuevaPage() {
         const payload = await response.json().catch(() => null);
         if (!response.ok) throw new Error(payload?.error ?? 'No se pudo cargar la reserva original');
         if (!payload?.reservation) throw new Error('No se encontró la reserva original');
-        if (!cancelled) setDuplicateData(buildDuplicateData(payload.reservation as Reservation));
+        const draft = buildDuplicateData(payload.reservation as Reservation);
+        if (draft.manualExtras?.some(item => item.catalogKey)) {
+          const directory = await readAddonDirectory();
+          const configs = new Map(directory.excursions.map(row => [row.id, row]));
+          draft.manualExtras = draft.manualExtras.map(item => {
+            const identity = serviceIdentity(item.catalogKey, draft.packageId, configs);
+            const offer = globalOfferForSale(identity, draft.packageId, configs, directory.globals ?? []);
+            return offer ? { ...item, ...offer } : item;
+          });
+        }
+        if (!cancelled) setDuplicateData(draft);
       } catch (error) {
         if (!cancelled) setDuplicateError(error instanceof Error ? error.message : 'No se pudo cargar la reserva original');
       } finally {

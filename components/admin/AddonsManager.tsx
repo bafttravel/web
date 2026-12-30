@@ -23,6 +23,7 @@ import { getAllPaquetesAdmin } from '@/lib/paquetes';
 import { getPackageAddonOptions } from '@/lib/packages/resolve-departure';
 
 type Props = {
+  linkedIds?: string[];
   items: AddonFormItem[];
   renderTerms?: (item: AddonFormItem) => React.ReactNode;
   onItemsChange: (items: AddonFormItem[]) => void;
@@ -34,7 +35,7 @@ function formatPricePreview(price: number) {
   return `$${(Math.max(0, Number(price) || 0)).toLocaleString('es-AR')}`;
 }
 
-export default function AddonsManager({ items, onItemsChange, disabled, currentId, renderTerms }: Props) {
+export default function AddonsManager({ items, onItemsChange, disabled, currentId, renderTerms, linkedIds }: Props) {
   const [expandedId, setExpandedId] = useState<string | null>(items[0]?.id ?? null);
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const [showImport, setShowImport] = useState(false);
@@ -72,7 +73,7 @@ export default function AddonsManager({ items, onItemsChange, disabled, currentI
   return (
     <div className="space-y-4">
       <p className="text-sm text-gray-500">
-        El precio de cada adicional se cobra una sola vez por reserva.
+        Podés crear servicios exclusivos o vincularlos al catálogo global.
       </p>
 
       <Button
@@ -114,6 +115,7 @@ export default function AddonsManager({ items, onItemsChange, disabled, currentI
 
       <div className="space-y-3">
         {items.map((item, index) => {
+          const linked = linkedIds?.includes(item.id);
           const expanded = expandedId === item.id;
           const uploading = uploadingId === item.id;
           return (
@@ -144,7 +146,7 @@ export default function AddonsManager({ items, onItemsChange, disabled, currentI
                       {item.title.trim() || `Adicional ${index + 1} (sin título)`}
                     </div>
                     <div className="text-xs text-gray-500">
-                      {formatPricePreview(item.price)} · {item.enabled ? 'Visible' : 'Oculto'}
+                      {linked && 'Global · '}{formatPricePreview(item.price)} · {item.enabled && !item.globalInactive ? 'Visible' : 'Oculto'}
                     </div>
                   </div>
                   {expanded ? (
@@ -212,7 +214,7 @@ export default function AddonsManager({ items, onItemsChange, disabled, currentI
                       placeholder="Ej: Almuerzo en el refugio"
                       maxLength={80}
                       className="mt-1.5"
-                      disabled={disabled}
+                      disabled={disabled || linked}
                     />
                   </div>
 
@@ -229,20 +231,25 @@ export default function AddonsManager({ items, onItemsChange, disabled, currentI
                     <p className="mt-1 text-right text-xs text-gray-400">{item.description.length}/400</p>
                   </div>
 
-                  <div>
+                  {!linked && <div className="space-y-3">
                     <Label className="text-sm">
-                      Precio (por reserva) <span className="text-red-500">*</span>
+                      Precio unitario <span className="text-red-500">*</span>
                     </Label>
                     <FormattedAmountInput
                       value={Number(item.price) || 0}
-                      onChange={(value) => patchItem(item.id, { price: Math.max(0, Math.floor(Number(value) || 0)) })}
+                      onChange={(value) => patchItem(item.id, { price: Math.max(0, Number(value) || 0) })}
                       placeholder="0"
                       className="mt-1.5 max-w-xs"
                     />
-                    <p className="mt-1 text-xs text-gray-500">
-                      Se cobra una sola vez por reserva, no por persona. En la moneda del paquete.
-                    </p>
-                  </div>
+                    <label className="grid gap-1 text-sm">Aplicación
+                      <select className="h-10 rounded-lg border px-2" value={item.scope ?? 'per_person'}
+                        onChange={e => patchItem(item.id, { scope: e.target.value === 'per_booking' ? 'per_booking' : 'per_person' })}>
+                        <option value="per_booking">Por reserva</option><option value="per_person">Por pasajero</option>
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!item.exclusive}
+                      onChange={e => patchItem(item.id, { exclusive: e.target.checked })} />Exclusivo de esta excursión</label>
+                  </div>}
 
                   {renderTerms?.(item)}
                   <div>
@@ -332,15 +339,17 @@ export function AddonImporter({
         if (cancelled) return;
         const withAddons = all
           .filter((p) => !currentId || p.id !== currentId)
+          .map((p) => ({ ...p, options: getPackageAddonOptions(p, 'import') }))
           .map((p) => ({
             id: p.id,
             titulo: String(p.titulo ?? 'Sin título'),
-            count: getPackageAddonOptions(p as any).length,
-            addons: getPackageAddonOptions(p as any).map((option) => ({
-              id: `addon-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+            count: p.options.length,
+            addons: p.options.map((option) => ({
+              ...createEmptyAddon(),
               title: option.title,
               description: option.description,
               price: option.price,
+              scope: option.scope ?? 'per_person',
               image: option.image,
               imageKey: null,
               enabled: true,
@@ -375,7 +384,7 @@ export function AddonImporter({
           Cargando excursiones con adicionales…
         </p>
       ) : packages.length === 0 ? (
-        <p className="text-sm text-gray-500">Ninguna otra excursión tiene adicionales para importar.</p>
+        <p className="text-sm text-gray-500">No hay adicionales para copiar. Para reutilizar uno del catálogo, elegí «Vincular adicional global».</p>
       ) : (
         <div className="space-y-3">
           <div>
@@ -433,7 +442,8 @@ export function AddonImporter({
             Copiar {checkedIds.length > 0 ? `${checkedIds.length} ` : ''}a esta excursión
           </Button>
           <p className="text-xs text-gray-500">
-            Se copian título, descripción, precio e imagen. Después podés editarlos acá sin afectar la excursión de origen.
+            Se copian título, descripción, precio, aplicación e imagen. Configurá los proveedores en esta excursión.
+            Para conservar las tarifas de un servicio global, elegí «Vincular adicional global».
           </p>
         </div>
       )}

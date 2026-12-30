@@ -7,6 +7,7 @@ import { EMPTY_PACKAGE_OPERATIONS } from '@/lib/operations/types';
 import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 import { enqueueCommercialSync } from '@/lib/operations/commercial-sync-server';
 import { processCommercialChanges } from '@/lib/operations/commercial-sync-after';
+import { applyGlobalLink, type GlobalAddon, type LinkableAddon } from '@/lib/operations/global-addons';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -40,29 +41,53 @@ export async function POST(request: Request) {
       const previousSellerIds = previousOperations.get('sellerHotelIds') as string[] | undefined;
       const sellerHotelIds = submittedOperations.sellerHotelIds ?? (id ? previousSellerIds : []);
       const operations = { ...submittedOperations, ...(sellerHotelIds ? { sellerHotelIds } : {}) };
-      const addons = Array.isArray(publicData.addons) ? publicData.addons : existing.get('addons') ?? [];
+      let addons: LinkableAddon[] = Array.isArray(publicData.addons) ? publicData.addons : existing.get('addons') ?? [];
       const previousAddons: Array<{ id: string; title: string }> = existing.get('addons') ?? [];
       const previousTerms = previousOperations.get('addonProviders') as typeof operations.addonProviders;
-      operations.addonProviders = (operations.addonProviders ?? previousTerms ?? []).flatMap(({ addonId, providerId, percent }) => {
+      const previousLinks = (previousOperations.get('addonLinks') ?? []) as NonNullable<typeof operations.addonLinks>;
+      const links = (operations.addonLinks ?? []).filter(link => addons.some(item => item.id === link.addonId));
+      operations.addonLinks = links;
+      if (previousLinks.some(saved => !links.some(link => link.addonId === saved.addonId && link.globalId === saved.globalId)))
+        throw new Error('Hay vínculos globales guardados. Actualizá la excursión y ocultá los servicios que ya no ofrezcas.');
+      if (addons.length > 20 || new Set(addons.map(t => t.id)).size !== addons.length)
+        throw new Error('Revisá los adicionales duplicados y el máximo de 20 por excursión.');
+      operations.addonProviders = (operations.addonProviders ?? previousTerms ?? []).flatMap(({ addonId, providerId, percent, independent }) => {
         const item = addons.find((addon: { id: string }) => addon.id === addonId);
         if (!item) return [];
         const previous = previousTerms?.find(term => term.addonId === addonId);
         const oldTitle = previousAddons.find(addon => addon.id === addonId)?.title;
         const aliases = [...new Set([...(previous?.aliases ?? []), ...(oldTitle ? [oldTitle] : [])])].filter(title => title !== item.title);
-        return [{ addonId, providerId, percent, title: item.title, aliases }];
+        return [{ addonId, providerId, percent, title: item.title, aliases, ...(independent && { independent }) }];
       });
+      if (links.length) {
+        const globals = await tx.getAll(...links.map(link => guard.db.collection('globalAddons').doc(link.globalId)));
+        for (const doc of globals) {
+          const link = links.find(row => row.globalId === doc.id)!;
+          const previous = previousLinks.find(row => row.globalId === doc.id);
+          const service = doc.data() as GlobalAddon | undefined;
+          if (!service || (!previous && !service.active) || (link.version !== previous?.version && link.version !== service.version))
+            throw new Error('Cambió el catálogo global. Actualizá la excursión y revisá las tarifas.');
+          if (String(publicData.moneda ?? existing.get('moneda') ?? 'ARS').toUpperCase() !== service.currency)
+            throw new Error(`La moneda de «${service.title}» es ${service.currency}. Revisá la moneda de la excursión.`);
+          const next = applyGlobalLink(addons, operations, link, service);
+          addons = next.addons;
+          operations.addonLinks = next.addonLinks;
+          operations.addonProviders = next.addonProviders;
+        }
+        publicData.addons = addons;
+      }
       const previousHotels = previousOperations.get('hotels');
       const pastOverrides = new Set(Array.isArray(previousHotels) ? previousHotels.map((hotel) => hotel?.hotelId) : []);
       const pastSellers = new Set(previousSellerIds);
       const sellers = new Set(sellerHotelIds);
       const overrides = new Set(operations.hotels.map(({ hotelId }) => hotelId));
       const providers = new Set(operations.providers.map(({ providerId }) => providerId));
-      const unlinked = operations.addonProviders.filter(term => !providers.has(term.providerId));
+      const unlinked = operations.addonProviders.filter(term => !term.independent && !providers.has(term.providerId));
       if (unlinked.length) {
         throw new Error(`Vinculá el proveedor en Operación y costos o reasigná estos adicionales: ${unlinked.map(term => term.title).join(', ')}.`);
       }
       const addonProviders = new Set(operations.addonProviders.map(term => term.providerId));
-      const partyIds = [...new Set([...sellers, ...overrides, ...providers])];
+      const partyIds = [...new Set([...sellers, ...overrides, ...providers, ...addonProviders])];
       const parties = partyIds.length
         ? await tx.getAll(...partyIds.map((partyId) => guard.db.collection('counterparties').doc(partyId)))
         : [];
@@ -79,7 +104,8 @@ export async function POST(request: Request) {
         }
       }
       tx.set(ref, { ...publicData, updatedAt: FieldValue.serverTimestamp(), ...(!id ? { fechaCreacion: FieldValue.serverTimestamp() } : {}), ...(removeSpecialPrice ? { precioDescuentoPrimerosCupos: FieldValue.delete(), tarifaEspecialFechaLimite: FieldValue.delete() } : {}) }, { merge: true });
-      tx.set(operationsRef, { ...operations, updatedAt: FieldValue.serverTimestamp() });
+      tx.set(operationsRef, { ...operations, globalAddonIds: links.map(row => row.globalId),
+        exclusiveAddonIds: addons.filter(t => t.exclusive).map(t => t.id), updatedAt: FieldValue.serverTimestamp() });
       const before = existing.data();
       const after: Record<string, unknown> = { ...before, ...publicData, operations };
       if (removeSpecialPrice) {
