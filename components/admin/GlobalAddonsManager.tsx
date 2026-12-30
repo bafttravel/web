@@ -1,218 +1,282 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { ArrowUpRight, Layers, Pencil, Plus, Search, Star, Trash2 } from 'lucide-react';
+import Image from 'next/image';
+import { ArrowUpRight, Copy, Filter, Globe2, History, Layers, Link2, Link2Off, MapPin, PauseCircle, Pencil, Plus, RefreshCw, Search, Star, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { operationsFetch } from '@/lib/operations/client';
-import { conversionRevision, globalAddonSchema, type GlobalAddon, type GlobalAddonInput } from '@/lib/operations/global-addons';
-import { formatSaleAmount } from '@/lib/utils/currency';
+import type { AddonHistory, ManualHistoryItem } from '@/lib/operations/addon-history';
+import { globalAddonSchema, type AddonLink, type GlobalAddon, type GlobalAddonInput } from '@/lib/operations/global-addons';
 import AdminCatalogSelect, { normalizeCatalogSearch } from './AdminCatalogSelect';
 import { AddonDirectoryStatus, useAddonDirectory, type DirectoryState } from './ReservationAddonServices';
+import AddonEditor from './AddonEditor';
+import { amounts, commercialRows, emptyService, getDestinations, localService, salePrice, scopeLabel, type EditorStart, type LocalEntry } from './addon-catalog';
 
-const empty: GlobalAddonInput = {
-  title: '', price: 0, currency: 'ARS', scope: 'per_booking', active: true, favorite: false, providers: [],
+type Row = {
+  key: string; service: GlobalAddonInput; global?: GlobalAddon; local?: LocalEntry; manual?: ManualHistoryItem;
+  links: { id: string; title: string; price: number; hidden: boolean; link?: AddonLink }[];
+  image?: string;
 };
-type Conversion = { packageId: string; addonId: string; expected: string };
-type Draft = { service: GlobalAddonInput; original?: GlobalAddon; convert?: Conversion };
-const scopeLabel = (scope: GlobalAddonInput['scope']) => scope === 'per_booking' ? 'Por reserva' : 'Por pasajero';
-const money = (item: GlobalAddonInput) => `${item.currency} ${formatSaleAmount(Math.round(item.price * 100), item.currency)}`;
-const selectStyle = 'h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm';
 
-function ProviderEditor({ service, directory, change, original }: {
-  service: GlobalAddonInput; directory: DirectoryState; change: (data: Partial<GlobalAddonInput>) => void; original?: GlobalAddon;
-}) {
-  const { providers, currency, price } = service;
-  const available = [...directory.parties].filter(([id, party]) => party.active && !providers.some(p => p.providerId === id))
-    .map(([value, party]) => ({ value, label: party.name })).sort((a, b) => a.label.localeCompare(b.label, 'es'));
-  return <section className="min-w-0 space-y-3 border-t pt-4">
-    <div><h3 className="font-semibold">Proveedores del servicio</h3>
-      <p className="mt-1 text-xs text-slate-600">Con un proveedor activo la asignación es automática. Si hay varios, elegís uno en cada venta.</p></div>
-    {providers.length < 30 && <AdminCatalogSelect label="Agregar proveedor" placeholder="Buscar proveedor activo…" value=""
-      options={available} onValueChange={providerId => { if (providerId) change({ providers: [...providers, { providerId, percent: 100 }] }); }} />}
-    {!providers.length && <p className="text-xs text-amber-900">Agregá al menos un proveedor para guardar.</p>}
-    {providers.map(({ providerId, percent }) => {
-      const party = directory.parties.get(providerId);
-      const name = party?.name || 'Proveedor sin nombre';
-      const gross = Math.round(price * 100);
-      const cost = Math.round(gross * Math.round(percent * 100) / 10000);
-      const was = original?.providers.find(row => row.providerId === providerId)?.percent;
-      return <div key={providerId} className="space-y-2 rounded-xl bg-slate-50 p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <strong className="min-w-0 break-words">{name}{!party?.active && ' · Inactivo'}</strong>
-          <Button type="button" variant="ghost" size="sm" aria-label={`Quitar ${name}`}
-            onClick={() => change({ providers: providers.filter(p => p.providerId !== providerId) })}><Trash2 size={16} />Quitar</Button>
-        </div>
-        <label className="flex flex-wrap items-center justify-between gap-2">Porcentaje a pagar (%)
-          <Input aria-label={`Porcentaje de ${name}`} inputMode="decimal" type="number" className="max-w-28" required
-            min={0} max={100} step={0.01} value={Number.isFinite(percent) ? percent : ''}
-            onChange={e => change({ providers: providers.map(p => p.providerId === providerId ? { ...p, percent: e.target.valueAsNumber } : p) })} />
-        </label>
-        {Number.isFinite(cost) && percent >= 0 && percent <= 100 && <p className="text-xs leading-relaxed tabular-nums text-indigo-900">
-          {was !== undefined && was !== percent && `Antes: ${was}% · `}Proveedor: {formatSaleAmount(cost, currency)} · Ganancia bruta BAFT: {formatSaleAmount(gross - cost, currency)}
-        </p>}
-      </div>;
-    })}
-  </section>;
+function catalogRows(directory: DirectoryState) {
+  const globals = new Map<string, Row>(directory.globals.map(item => [item.id, {
+    key: `global:${item.id}`, global: item, service: item, links: [],
+  }]));
+  const locals: Row[] = [];
+  for (const entry of directory.entries) {
+    const { packageId, packageTitle, addon } = entry;
+    const link = directory.excursions.get(packageId)?.addonLinks?.find(t => t.addonId === addon.id);
+    const origin = { id: packageId, title: packageTitle, price: addon.price, hidden: addon.enabled === false, link };
+    const global = link && globals.get(link.globalId);
+    if (global) {
+      global.links.push(origin);
+      if (!global.image && addon.image) global.image = addon.image;
+    }
+    else locals.push({ key: `pkg:${packageId}:${addon.id}`, service: localService(entry, directory), local: entry, links: [origin] });
+  }
+  return [...globals.values(), ...locals].sort((a, b) => Number(b.service.favorite) - Number(a.service.favorite) ||
+    (b.global?.uses ?? 0) - (a.global?.uses ?? 0) || a.service.title.localeCompare(b.service.title, 'es'));
+}
+
+function historyRow(item: ManualHistoryItem): Row {
+  const { title, price, scope, currency, providers } = item;
+  return { key: `manual:${item.reservationId}:${item.index}`, manual: item,
+    service: { ...emptyService, title, price, scope, currency: globalAddonSchema.shape.currency.safeParse(currency).data ?? 'ARS', providers },
+    links: [{ id: item.packageId, title: item.packageTitle, price, hidden: false }] };
+}
+
+const metrics = [
+  { id: 'all', label: 'Total', icon: Layers, matches: () => true },
+  { id: 'global', label: 'Globales', icon: Globe2, matches: (r: Row) => !!r.global },
+  { id: 'exclusive', label: 'Exclusivos', icon: MapPin, matches: (r: Row) => !!r.local?.addon.exclusive },
+  { id: 'legacy', label: 'Locales', icon: Copy, matches: (r: Row) => !!r.local && !r.local.addon.exclusive },
+  { id: 'unlinked', label: 'Sin vincular', icon: Link2Off, matches: (r: Row) => !r.links.length },
+  { id: 'inactive', label: 'Inactivos', icon: PauseCircle, matches: (r: Row) => !r.service.active },
+];
+const noFilters = { status: '', provider: '', excursion: '', currency: '', scope: '' };
+
+function ProviderSummary({ service, providers, manual }: { service: GlobalAddonInput; providers: ReturnType<typeof commercialRows>; manual: boolean }) {
+  const { price, currency } = service;
+  if (!providers.length) return <span className="text-xs text-slate-500">{manual ? 'Sin tarifa independiente' : 'Tarifa de la excursión'}</span>;
+  const detail = ({ id, name, percent, active, usual, usualAmounts }: typeof providers[number]) => {
+    const data = usualAmounts ?? (percent !== undefined && amounts(price, percent, currency));
+    return <div key={id} className="min-w-0 break-words text-xs">
+      <div className="font-medium text-slate-800">{name}{percent !== undefined && <> · <b>{percent}%</b></>}{usual && ' · Habitual'}{!active && ' · Inactivo'}</div>
+      {data ? <p className="mt-0.5 tabular-nums text-slate-600">Costo {data.cost} · <span className="font-medium text-emerald-800">BAFT {data.profit}</span></p> :
+        <p className="mt-0.5 text-slate-500">Se calcula con la excursión</p>}
+    </div>;
+  };
+  return <div className="space-y-2">{providers.slice(0, 2).map(detail)}
+    {providers.length > 2 && <details className="space-y-2">
+      <summary className="cursor-pointer text-xs font-medium text-indigo-800">Otros {providers.length - 2} proveedores</summary>
+      {providers.slice(2).map(detail)}
+    </details>}</div>;
 }
 
 export default function GlobalAddonsManager({ getToken }: { getToken?: () => Promise<string> }) {
   const directory = useAddonDirectory(true, getToken);
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState('all');
+  const [metric, setMetric] = useState('all');
+  const [filters, setFilters] = useState(noFilters);
+  const [expanded, setExpanded] = useState(false);
   const [limit, setLimit] = useState(30);
-  const [draft, setDraft] = useState<Draft>();
-  const [converting, setConverting] = useState(false);
+  const [editor, setEditor] = useState<{ initial?: EditorStart }>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [confirmed, setConfirmed] = useState(false);
-  const { globals, entries, excursions, parties } = directory;
-  const { links, candidates } = useMemo(() => {
-    const links = new Map<string, string[]>();
-    const candidates = entries.filter(entry => {
-      const link = excursions.get(entry.packageId)?.addonLinks?.find(t => t.addonId === entry.addon.id);
-      if (!link) return true;
-      links.set(link.globalId, [...links.get(link.globalId) ?? [], entry.packageTitle]);
-      return false;
-    });
-    return { links, candidates };
-  }, [entries, excursions]);
+  const [history, setHistory] = useState<AddonHistory>();
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState(false);
+  const [manual, setManual] = useState(false);
+  const catalog = useMemo(() => catalogRows(directory), [directory]);
+  const destinations = useMemo(() => getDestinations(directory), [directory]);
+  const candidates = catalog.flatMap(r => r.local ? [r.local] : []);
+  const source = useMemo(() => (manual ? (history?.manual ?? []).map(historyRow) : catalog).map(row => {
+    const { service, links } = row;
+    const link = filters.excursion && links.find(t => t.id === filters.excursion)?.link;
+    const display = link ? { ...service, price: link.price ?? service.price,
+      providers: service.providers.map(p => link.overrides?.find(t => t.providerId === p.providerId) ?? p) } : service;
+    const providers = commercialRows(display, directory, row.local);
+    const search = normalizeCatalogSearch([service.title, service.description, service.currency, service.price, salePrice(service.price, service.currency),
+      ...links.map(t => `${t.title} ${t.price} ${salePrice(t.price, service.currency)}`), ...providers.map(t => t.name), row.manual?.date].join(' '));
+    return { ...row, display, providers, search, custom: !!link && (link.price != null || !!link.overrides?.length) };
+  }), [manual, history, catalog, directory, filters.excursion]);
   const words = normalizeCatalogSearch(query).split(' ');
-  const rows = globals.filter(item => {
-    if (filter === 'favorites' ? !item.favorite : filter !== 'all' && item.active !== (filter === 'active')) return false;
-    const search = normalizeCatalogSearch([item.title, item.price, money(item), ...links.get(item.id) ?? [],
-      ...item.providers.map(p => parties.get(p.providerId)?.name)].join(' '));
-    return words.every(word => search.includes(word));
-  }).sort((a, b) => Number(b.favorite) - Number(a.favorite) || (b.uses ?? 0) - (a.uses ?? 0) || a.title.localeCompare(b.title, 'es'));
-  const open = (form?: Draft) => { setDraft(form); setConverting(!form); setError(''); setConfirmed(false); };
-  const close = () => { if (!busy) { setConverting(false); setDraft(undefined); setError(''); } };
-  const change = (patch: Partial<GlobalAddonInput>) => {
-    if (draft) setDraft({ ...draft, service: { ...draft.service, ...patch } });
-    setConfirmed(false);
-    setError('');
+  const category = metrics.find(t => t.id === metric) ?? metrics[0];
+  const rows = source.filter(row => {
+    const { service, links, providers } = row;
+    if (!manual && !category.matches(row)) return false;
+    if (filters.status && (filters.status === 'favorites' ? !service.favorite : service.active !== (filters.status === 'active'))) return false;
+    if (filters.provider && !providers.some(t => t.id === filters.provider)) return false;
+    if (filters.excursion && !links.some(t => t.id === filters.excursion)) return false;
+    if (filters.currency && service.currency !== filters.currency || filters.scope && service.scope !== filters.scope) return false;
+    return words.every(word => row.search.includes(word));
+  });
+  const filterCount = Object.values(filters).filter(Boolean).length;
+  const filter = (patch: Partial<typeof noFilters>) => { setFilters({ ...filters, ...patch }); setLimit(30); };
+  const reset = () => { setFilters(noFilters); setMetric('all'); setQuery(''); setLimit(30); };
+  const loadHistory = async () => {
+    if (loadingHistory) return;
+    setLoadingHistory(true); setHistoryError(false);
+    try {
+      const data = await operationsFetch<AddonHistory>('/api/admin/reservation-addons?history=1', {}, getToken);
+      if (!Array.isArray(data.manual) || !data.uses) throw new Error();
+      setHistory(data);
+    } catch { setHistoryError(true); }
+    finally { setLoadingHistory(false); }
   };
-  const save = async ({ service, original, convert }: Draft) => {
-    const parsed = globalAddonSchema.safeParse(service);
-    if (!parsed.success) { setError('Completá nombre, precio y proveedores. Usá hasta dos decimales y porcentajes de 0 a 100.'); return; }
+  const open = (initial: EditorStart) => setEditor({ initial });
+  const edit = (row: Row, showLinks = false) => open({ original: row.global, local: row.local, service: row.service, showLinks });
+  const favorite = async (item: GlobalAddon) => {
+    if (busy) return;
     setBusy(true);
     try {
       await operationsFetch('/api/admin/reservation-addons', { method: 'POST', body: JSON.stringify({
-        service: parsed.data, id: original?.id, version: original?.version, convert,
+        id: item.id, version: item.version, service: { ...globalAddonSchema.parse(item), favorite: !item.favorite },
       }) }, getToken);
-      setDraft(undefined);
-      setConverting(false);
-      setError('');
       directory.retry();
-      toast.success(convert ? 'Adicional convertido y vinculado a la excursión.' : 'Catálogo actualizado.');
-    } catch (e) { setError(e instanceof Error ? e.message : 'No se pudo guardar el servicio.'); }
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'No se pudo actualizar el favorito.'); }
     finally { setBusy(false); }
   };
-  const service = draft?.service;
-  const linked = draft?.original && links.get(draft.original.id);
-  const impact = draft?.convert || (draft?.original && JSON.stringify(draft.original.providers) !== JSON.stringify(service?.providers));
-  return <div className="admin-directory min-w-0 space-y-5">
+  const disabled = !directory.ready || busy;
+  return <div className="admin-directory addon-directory @container min-w-0 space-y-5">
     <header className="admin-page-heading flex flex-wrap items-center justify-between gap-4">
-      <div><p className="admin-eyebrow">Operación · Catálogo global</p><h1>Adicionales</h1>
-        <p>Configurá una vez los servicios que usás en distintas reservas.</p></div>
+      <div><p className="admin-eyebrow">Operación · Catálogo de servicios</p><h1>Adicionales</h1>
+        <p>Gestioná precios, proveedores y excursiones desde un solo lugar.</p></div>
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" disabled={!directory.ready || busy} onClick={() => open()}><ArrowUpRight size={16} />Convertir existente</Button>
-        <Button disabled={!directory.ready || busy} onClick={() => open({ service: empty })}><Plus size={16} />Nuevo adicional</Button>
+        <Button variant="outline" disabled={disabled || !candidates.length} onClick={() => setEditor({})}><ArrowUpRight size={16} />Convertir existente</Button>
+        <Button disabled={disabled} onClick={() => open({ service: emptyService })}><Plus size={16} />Nuevo adicional</Button>
       </div>
     </header>
-    <div className="admin-directory-summary"><span><Layers size={18} />{globals.length} globales</span>
-      <span>{globals.filter(item => item.active).length} activos</span><span>{globals.filter(item => item.favorite).length} favoritos</span></div>
-    <div className="admin-directory-toolbar">
-      <div className="admin-search-input"><Search size={16} /><Input aria-label="Buscar adicionales globales" placeholder="Nombre, proveedor, excursión o precio…"
-        value={query} onChange={e => { setQuery(e.target.value); setLimit(30); }} /></div>
-      <select aria-label="Filtrar adicionales" value={filter} onChange={e => { setFilter(e.target.value); setLimit(30); }}>
-        <option value="all">Todos</option><option value="active">Activos</option><option value="inactive">Inactivos</option><option value="favorites">Favoritos</option>
-      </select><span>{rows.length} resultados</span>
+    <div className="grid grid-cols-3 gap-2 @3xl:grid-cols-6" aria-label="Resumen de adicionales">
+      {metrics.map(({ id, label, icon: Icon, matches }) => {
+        const active = !manual && metric === id;
+        return <button key={id} type="button" aria-pressed={active}
+          onClick={() => {
+            setManual(false); setMetric(id); setLimit(30);
+            if (id === 'all') reset();
+            if (id === 'inactive') filter({ status: '' });
+            if (id === 'unlinked') filter({ excursion: '' });
+          }}
+          className={`min-w-0 cursor-pointer rounded-xl border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-indigo-600 ${
+            active ? 'border-[#142757] bg-[#142757] text-white' : 'border-slate-200 bg-white text-slate-800 hover:border-indigo-300'}`}>
+          <span className="addon-total flex items-center justify-between gap-1 font-semibold tabular-nums">
+            {directory.ready ? catalog.filter(matches).length : '—'}<Icon aria-hidden size={16} className={active ? 'text-indigo-200' : 'text-slate-400'} /></span>
+          <span className={`mt-1 block text-xs ${active ? 'text-indigo-100' : 'text-slate-600'}`}>{label}</span>
+        </button>;
+      })}
     </div>
-    <AddonDirectoryStatus directory={directory} />
-    {!draft && !converting && error && <p role="alert" className="text-sm text-rose-800">{error}</p>}
-    <div className="divide-y overflow-hidden rounded-2xl border border-slate-200 bg-white">
-      {rows.slice(0, limit).map(row => <article key={row.id} className="grid min-w-0 items-center gap-3 p-4 text-sm md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto]">
-        <div className="flex min-w-0 items-start gap-2">
-          <Button size="icon-sm" variant="ghost" disabled={busy} aria-label={`Favorito: ${row.title}`} aria-pressed={row.favorite}
-            onClick={() => void save({ original: row, service: { ...row, favorite: !row.favorite } })}>
-            <Star size={18} fill={row.favorite ? 'currentColor' : 'none'} className={row.favorite ? 'text-amber-500' : 'text-slate-400'} /></Button>
-          <div className="min-w-0 space-y-1"><h2 className="break-words font-semibold text-slate-950">{row.title}</h2>
-            <p className="tabular-nums">{money(row)} · {scopeLabel(row.scope)}</p>
-            <p className="text-xs text-slate-600">{links.get(row.id)?.length || 0} excursiones vinculadas · {row.uses ?? 0} usos</p>
-          </div>
-        </div>
-        <div className="space-y-1 pl-10 text-xs md:pl-0">{row.providers.map(p => <p key={p.providerId} className="break-words">
-          {parties.get(p.providerId)?.name ?? 'Proveedor sin nombre'} · <b>{p.percent}%</b>{!parties.get(p.providerId)?.active && ' · Inactivo'}</p>)}</div>
-        <div className="flex items-center justify-between gap-2 pl-10 md:pl-0">
-          <span className="admin-status-label" data-active={row.active}><span />{row.active ? 'Activo' : 'Inactivo'}</span>
-          <Button aria-label={`Editar ${row.title}`} variant="ghost" size="sm" disabled={busy}
-            onClick={() => open({ original: row, service: row })}><Pencil size={14} />Editar</Button>
-        </div>
-      </article>)}
-      {directory.ready && !rows.length && <div className="admin-empty-state"><Layers size={26} />
-        <h2>{globals.length ? 'Sin coincidencias' : 'Creá tu primer adicional global'}</h2>
-        <p>{globals.length ? 'Probá otro nombre o filtro.' : 'Podés empezar con un traslado o convertir un servicio que ya ofrece una excursión.'}</p></div>}
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200">
+      <div className="flex items-center gap-5">
+        {[{ label: 'Catálogo', isManual: false, icon: Layers }, { label: 'Historial de manuales', isManual: true, icon: History }].map(({ label, isManual, icon: Icon }) =>
+          <button key={label} type="button" aria-pressed={manual === isManual} onClick={() => {
+            setManual(isManual); reset(); if (isManual && !history) void loadHistory();
+          }} className={`flex cursor-pointer items-center gap-2 border-b-2 py-3 text-sm font-medium ${
+            manual === isManual ? 'border-indigo-700 text-indigo-900' : 'border-transparent text-slate-500 hover:text-slate-900'}`}>
+            <Icon size={16} />{label}
+          </button>)}
+      </div>
+      <Button size="sm" variant="ghost" disabled={loadingHistory || disabled} onClick={() => void loadHistory()}>
+        <RefreshCw size={14} className={loadingHistory ? 'animate-spin' : ''} />{loadingHistory ? 'Consultando reservas…' :
+          manual ? 'Actualizar historial' : history ? 'Actualizar usos' : 'Consultar usos históricos'}</Button>
     </div>
+    {manual && <p className="text-sm text-slate-600">Cada registro corresponde a un servicio manual vendido. Podés crear un global a partir de sus datos sin modificar la venta.</p>}
+    {!manual && metric === 'legacy' && <p className="text-sm text-slate-600">Servicios de excursiones que se pueden importar. Podés convertirlos en globales o marcarlos como exclusivos.</p>}
+    {historyError && <p role="alert" className="text-sm text-rose-800">No se pudo consultar el historial.{' '}
+      <button className="underline" onClick={() => void loadHistory()}>Reintentar</button></p>}
+    <section className="min-w-0 rounded-2xl border border-slate-200 bg-white">
+      <div className="flex flex-wrap items-center gap-3 p-4">
+        <div className="admin-search-input min-w-[min(100%,16rem)] flex-1"><Search size={16} />
+          <Input type="search" aria-label="Buscar adicionales" placeholder="Nombre, proveedor, excursión o precio…"
+            value={query} onChange={e => { setQuery(e.target.value); setLimit(30); }} /></div>
+        <Button variant="outline" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          <Filter size={15} />Filtros{filterCount ? ` (${filterCount})` : ''}</Button>
+        {(filterCount > 0 || !!query || metric !== 'all') && <Button size="sm" variant="ghost" onClick={reset}><X size={14} />Limpiar</Button>}
+        <span className="ml-auto text-xs text-slate-500" role="status">{rows.length} {rows.length === 1 ? 'resultado' : 'resultados'}</span>
+      </div>
+      {expanded && <div className="grid min-w-0 grid-cols-2 gap-3 px-4 pb-4 @3xl:grid-cols-5">
+        <div className="col-span-2 min-w-0 space-y-1 @3xl:col-span-1"><p className="text-xs text-slate-600">Excursión</p>
+          <AdminCatalogSelect label="Filtrar por excursión" value={filters.excursion} placeholder="Todas"
+            onValueChange={excursion => filter({ excursion })} options={[{ value: '', label: 'Todas' },
+              ...destinations.map(t => ({ value: t.id, label: t.title, detail: t.currency }))]} /></div>
+        <div className="col-span-2 min-w-0 space-y-1 @3xl:col-span-1"><p className="text-xs text-slate-600">Proveedor</p>
+          <AdminCatalogSelect label="Filtrar por proveedor" value={filters.provider} placeholder="Todos"
+            onValueChange={provider => filter({ provider })} options={[{ value: '', label: 'Todos' },
+              ...[...directory.parties].map(([value, p]) => ({ value, label: p.name })).sort((a, b) => a.label.localeCompare(b.label, 'es'))]} /></div>
+        <label className="grid min-w-0 gap-1 text-xs text-slate-600">Moneda<select className="w-full min-w-0" value={filters.currency} onChange={e => filter({ currency: e.target.value })}>
+          <option value="">Todas</option>{globalAddonSchema.shape.currency.options.map(code => <option key={code}>{code}</option>)}</select></label>
+        <label className="grid min-w-0 gap-1 text-xs text-slate-600">Aplicación<select className="w-full min-w-0" value={filters.scope} onChange={e => filter({ scope: e.target.value })}>
+          <option value="">Todas</option><option value="per_booking">Por reserva</option><option value="per_person">Por pasajero</option></select></label>
+        {!manual && <label className="grid min-w-0 gap-1 text-xs text-slate-600">Estado<select className="w-full min-w-0" value={filters.status}
+          onChange={e => { if (metric === 'inactive') setMetric('all'); filter({ status: e.target.value }); }}>
+          <option value="">Todos</option><option value="active">Activos</option><option value="inactive">Inactivos</option><option value="favorites">Favoritos</option></select></label>}
+      </div>}
+      {!directory.ready && <div className="p-5"><AddonDirectoryStatus directory={directory} /></div>}
+      {rows.length > 0 && <div className="hidden grid-cols-[minmax(0,1.3fr)_minmax(0,.8fr)_minmax(0,1fr)_9rem] gap-4 border-y border-slate-100 bg-slate-50 px-5 py-3 text-xs font-medium text-slate-600 @4xl:grid">
+        <span>Servicio y origen</span><span>Venta unitaria</span><span>Proveedor y ganancia bruta</span><span className="text-right">Acciones</span>
+      </div>}
+      <div className="divide-y divide-slate-100">
+        {rows.slice(0, limit).map(row => {
+          const { service, global, local, links, providers, display } = row;
+          const type = row.manual ? 'Manual' : global ? 'Global' : local?.addon.exclusive ? 'Exclusivo' : 'Local';
+          const usage = history ? history.uses[row.key] ?? 0 : global?.uses;
+          const name = service.title || 'Adicional sin nombre';
+          const image = service.image || row.image;
+          return <article key={row.key} className="grid min-w-0 gap-3 p-4 text-sm @4xl:grid-cols-[minmax(0,1.3fr)_minmax(0,.8fr)_minmax(0,1fr)_9rem] @4xl:items-center @4xl:gap-4 @4xl:p-5">
+            <div className="flex min-w-0 items-start gap-3">
+              {image ? <Image unoptimized width={46} height={46} className="size-[46px] shrink-0 rounded-xl object-cover" src={image} alt="" /> :
+                <div className="grid size-[46px] shrink-0 place-items-center rounded-xl bg-indigo-50 text-indigo-700">{global ? <Globe2 size={19} /> : <Layers size={19} />}</div>}
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                  <span className={`rounded-md px-2 py-0.5 font-medium ${global ? 'bg-indigo-50 text-indigo-800' : 'bg-slate-100 text-slate-700'}`}>{type}</span>
+                  {row.manual ? <span>{row.manual.date.split('-').reverse().join('/')}</span> :
+                    <button type="button" className="admin-status-label cursor-pointer hover:underline" disabled={disabled}
+                      aria-label={`${service.active ? 'Desactivar' : 'Activar'} ${name}`} data-active={service.active}
+                      onClick={() => open({ service, original: global, local, toggleActive: true })}>
+                      <span />{service.active ? 'Activo' : 'Inactivo'}</button>}
+                </div>
+                <strong className="block break-words font-semibold text-slate-950">{name}</strong>
+                <div className="break-words text-xs text-slate-600">
+                  {links.length > 1 ? <details><summary className="cursor-pointer text-indigo-800">{links.length} excursiones vinculadas</summary>
+                    {links.map(t => <p key={t.id} className="pt-1">{t.title} · {salePrice(t.price, service.currency)}{t.hidden && ' · Oculto'}</p>)}</details> :
+                    links.length ? <span>{links[0].title}{global && links[0].hidden && ' · Oculto en web'}</span> : 'Sin vincular'}
+                </div>
+              </div>
+            </div>
+            <div className="min-w-0 break-words">
+              <strong className="font-semibold tabular-nums">{salePrice(display.price, service.currency)}</strong>
+              {service.currency === 'ARS' && <span className="ml-1 text-xs text-slate-500">ARS</span>}
+              <div className="text-xs text-slate-600">{scopeLabel(service.scope)}{!manual && usage !== undefined && ` · ${usage} ${usage === 1 ? 'uso' : 'usos'}`}</div>
+              {row.custom && <span className="text-xs font-medium text-indigo-700">Tarifa de la excursión</span>}
+            </div>
+            <ProviderSummary service={display} providers={providers} manual={manual} />
+            <div className="flex flex-wrap items-center justify-between gap-1 @4xl:justify-end">
+              {global && <Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={`Favorito: ${name}`} aria-pressed={global.favorite}
+                onClick={() => void favorite(global)}><Star size={16} fill={global.favorite ? 'currentColor' : 'none'} className={global.favorite ? 'text-amber-500' : 'text-slate-400'} /></Button>}
+              {!manual && <Button size="sm" variant="ghost" disabled={disabled} aria-label={`Editar ${name}`} onClick={() => edit(row)}><Pencil size={14} />Editar</Button>}
+              {global && <Button size="sm" variant="ghost" disabled={disabled} aria-label={`Vincular ${name}`} onClick={() => edit(row, true)}><Link2 size={14} />Vincular</Button>}
+              {local && <Button size="sm" variant="ghost" disabled={disabled} aria-label={`Convertir ${name}`} onClick={() => open({ convert: local, service })}><ArrowUpRight size={14} />Convertir</Button>}
+              {!manual && <Button size="icon-sm" variant="ghost" disabled={disabled} title="Duplicar como global" aria-label={`Duplicar ${name}`}
+                onClick={() => open({ service: { ...service, title: `${name.slice(0, 72)} (copia)`, active: true, favorite: false } })}><Copy size={15} /></Button>}
+              {row.manual && <>
+                <a className="inline-flex items-center gap-1 text-xs font-medium text-indigo-800 hover:underline"
+                  href={`/admin/ventas/${encodeURIComponent(row.manual.reservationId)}`} target="_blank" rel="noopener">Ver reserva<ArrowUpRight size={14} /></a>
+                <Button size="sm" variant="outline" disabled={disabled}
+                  onClick={() => open({ service: { ...service, title: service.title.slice(0, 80) }, manual: true })}><Plus size={14} />Crear global</Button>
+              </>}
+            </div>
+          </article>;
+        })}
+      </div>
+      {directory.ready && !rows.length && !(manual && (loadingHistory || historyError)) && <div className="admin-empty-state"><Layers size={26} />
+        <h2>{query || filterCount || metric !== 'all' ? 'Sin coincidencias' : manual ? 'Sin servicios manuales' : 'Creá tu primer adicional'}</h2>
+        <p>{query || filterCount || metric !== 'all' ? 'Probá otro nombre o limpiá los filtros.' : manual ? 'Acá aparecen los adicionales manuales de las reservas.' : 'Podés vincularlo a una excursión ahora o más adelante.'}</p></div>}
+    </section>
     {rows.length > limit && <Button variant="outline" onClick={() => setLimit(limit + 30)}>Ver más ({rows.length - limit})</Button>}
-    <Dialog open={!!draft || converting} onOpenChange={value => { if (!value) close(); }}>
-      <DialogContent className="admin-directory-dialog max-h-[90dvh] overflow-y-auto">
-        <DialogHeader><DialogTitle>{converting ? 'Convertir adicional existente' : draft?.original ? 'Editar adicional global' : 'Nuevo adicional global'}</DialogTitle>
-          <DialogDescription>{converting ? 'La excursión de origen quedará vinculada. Se conservan los identificadores, imágenes e historial.'
-            : 'Disponible para las reservas en la misma moneda. Vinculalo a una excursión para ofrecerlo también en su página.'}</DialogDescription></DialogHeader>
-        {converting && <div className="min-w-0 space-y-2">
-          <AdminCatalogSelect label="Adicional de origen" placeholder="Buscar por excursión o adicional…" disabled={busy}
-            value={draft?.convert ? `${draft.convert.packageId}:${draft.convert.addonId}` : ''}
-            options={candidates.map(({ packageId, packageTitle, addon, currency }) => ({
-              value: `${packageId}:${addon.id}`, label: addon.title, detail: `${packageTitle} · ${currency} ${addon.price.toLocaleString('es-AR')}`,
-            }))} onValueChange={key => {
-              const entry = candidates.find(row => `${row.packageId}:${row.addon.id}` === key);
-              if (!entry) { setDraft(undefined); return; }
-              const { packageId, addon, currency } = entry;
-              const terms = excursions.get(packageId)?.addonProviders?.filter(t => t.addonId === addon.id) ?? [];
-              setDraft({ convert: { packageId, addonId: addon.id, expected: conversionRevision(addon, terms) },
-                service: { ...empty, title: addon.title, price: addon.price, scope: addon.scope ?? 'per_person',
-                  currency: globalAddonSchema.shape.currency.parse(currency || 'ARS'),
-                  providers: terms.map(({ providerId, percent }) => ({ providerId, percent })) } });
-              setConfirmed(false);
-            }} />
-          {!candidates.length && <p className="text-sm text-slate-600">No hay adicionales de excursiones pendientes de vincular.</p>}
-        </div>}
-        {draft && service && <form className="min-w-0 space-y-4 text-sm" onSubmit={e => { e.preventDefault(); void save(draft); }}>
-          <fieldset disabled={busy} className="min-w-0 space-y-4">
-            <label className="grid gap-1.5">Nombre del servicio<Input required maxLength={80} value={service.title} placeholder="Ej. Traslado aeropuerto"
-              onChange={e => change({ title: e.target.value })} /></label>
-            <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-3">
-              <label className="grid gap-1.5">Precio de venta<Input type="number" required inputMode="decimal" min="0.01" max={999999999} step="0.01"
-                value={service.price || ''} onChange={e => change({ price: Number(e.target.value) })} /></label>
-              <label className="grid gap-1.5">Moneda<select className={selectStyle} disabled={converting || !!linked?.length} value={service.currency}
-                onChange={e => change({ currency: globalAddonSchema.shape.currency.parse(e.target.value) })}>
-                {globalAddonSchema.shape.currency.options.map(code => <option key={code}>{code}</option>)}</select></label>
-            </div>
-            <label className="grid gap-1.5">Aplicación<select className={selectStyle} value={service.scope}
-              onChange={e => change({ scope: e.target.value === 'per_person' ? 'per_person' : 'per_booking' })}>
-              <option value="per_booking">Una vez por reserva</option><option value="per_person">Por pasajero</option></select></label>
-            <div className="flex flex-wrap gap-5">
-              <label className="flex items-center gap-2"><input type="checkbox" checked={service.active} onChange={e => change({ active: e.target.checked })} />Activo</label>
-              <label className="flex items-center gap-2"><input type="checkbox" checked={service.favorite} onChange={e => change({ favorite: e.target.checked })} />Favorito</label>
-            </div>
-            {!service.active && <p className="text-xs text-amber-900">Se ocultará para ventas nuevas y en las excursiones vinculadas. Las reservas anteriores mantienen sus condiciones y movimientos.</p>}
-            {linked && <p className="text-xs text-slate-600">Excursiones vinculadas: {linked.join(' · ')}. Las excepciones de precio y porcentaje se conservan.</p>}
-            <ProviderEditor service={service} directory={directory} change={change} original={draft.original} />
-            {impact && <label className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-xs leading-relaxed text-amber-950">
-              <input required type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} className="mt-0.5 shrink-0" />
-              Confirmo la actualización de costos y saldos de reservas anteriores. Los precios vendidos, pagos y comprobantes se conservan. Las asignaciones sin proveedor disponible quedarán en revisión.
-            </label>}
-          </fieldset>
-          {error && <p role="alert" className="text-rose-800">{error}</p>}
-          <div className="admin-dialog-actions">
-            <Button type="button" variant="outline" disabled={busy} onClick={close}>Cancelar</Button>
-            <Button type="submit" disabled={busy || !service.providers.length || (!!impact && !confirmed)}>
-              {busy ? 'Guardando…' : converting ? 'Convertir y vincular' : 'Guardar adicional'}</Button>
-          </div>
-        </form>}
-      </DialogContent>
-    </Dialog>
+    {editor && <AddonEditor initial={editor.initial} candidates={candidates} directory={directory} getToken={getToken}
+      close={() => setEditor(undefined)} onSaved={() => {
+        if (manual) { setManual(false); reset(); }
+        setEditor(undefined); setHistory(undefined); directory.retry();
+      }} />}
   </div>;
 }

@@ -1,5 +1,5 @@
 import type { Counterparty, PackageOperations, ReservationOperations } from './types';
-import { globalKey, globalSourceId, manualGlobalAddon, type GlobalAddon } from './global-addons.ts';
+import { globalKey, globalSourceId, manualGlobalAddon, type GlobalAddon, type LinkableAddon } from './global-addons.ts';
 
 export type AddonChoice = { providerId: string; manualPercent?: number; expectedPercent?: number };
 export const MAX_RESERVATION_ADDONS = 20;
@@ -8,10 +8,11 @@ export type AddonParty = Pick<Counterparty, 'name' | 'kind' | 'active'>;
 export type AddonCatalog = Pick<PackageOperations, 'addonProviders' | 'addonLinks' | 'globalAddon' | 'exclusiveAddonIds'>;
 export type AddonDirectory = {
   providers: Array<{ id: string; name: string; active: boolean }>;
-  excursions: Array<AddonCatalog & { id: string; providerIds?: string[] }>;
+  excursions: Array<AddonCatalog & { id: string; providerIds?: string[]; providers?: PackageOperations['providers'] }>;
+  packages?: Array<{ id: string; title: string; currency: string; count: number; visible?: boolean }>;
   globals?: GlobalAddon[];
   entries?: Array<{ packageId: string; packageTitle: string; currency?: string;
-    addon: { id: string; title: string; price: number; scope?: GlobalAddon['scope']; exclusive?: boolean; enabled?: boolean } }>;
+    addon: LinkableAddon }>;
 };
 export function reservationCatalogEntries(entries: NonNullable<AddonDirectory['entries']>, globals: GlobalAddon[],
   configs: ReadonlyMap<string, AddonCatalog>, packageId?: string, currency?: string) {
@@ -19,6 +20,7 @@ export function reservationCatalogEntries(entries: NonNullable<AddonDirectory['e
   const linked = new Set<string>();
   const rows = entries.flatMap(entry => {
     const { packageId: source, addon } = entry;
+    if (!addon.title || !(addon.price > 0)) return [];
     const current = source === packageId;
     const link = configs.get(source)?.addonLinks?.find(row => row.addonId === addon.id);
     // Hiding a linked service on the public page keeps its local terms in the admin catalog.

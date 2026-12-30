@@ -17,13 +17,13 @@ export async function GET(request: Request) {
   if (!id || !/^[\w-]{1,128}$/.test(id)) return NextResponse.json({ error: 'ID inválido' }, { status: 400 });
   try {
     const snap = await guard.db.collection('packageOperations').doc(id).get();
-    if (!snap.exists) return NextResponse.json({ operations: EMPTY_PACKAGE_OPERATIONS }, { headers: { 'Cache-Control': 'private, no-store' } });
+    if (!snap.exists) return NextResponse.json({ operations: EMPTY_PACKAGE_OPERATIONS, revision: null }, { headers: { 'Cache-Control': 'private, no-store' } });
     const parsed = packageOperationsSchema.safeParse(snap.data());
-    return NextResponse.json({ operations: parsed.success ? parsed.data : EMPTY_PACKAGE_OPERATIONS }, { headers: { 'Cache-Control': 'private, no-store' } });
+    return NextResponse.json({ operations: parsed.success ? parsed.data : EMPTY_PACKAGE_OPERATIONS, revision: snap.updateTime?.valueOf() }, { headers: { 'Cache-Control': 'private, no-store' } });
   }
   catch { return NextResponse.json({ error: 'No se pudieron cargar las condiciones comerciales' }, { status: 500 }); }
 }
-const schema = z.object({ id: z.string().regex(/^[\w-]{1,128}$/).optional(), package: z.record(z.unknown()), operations: packageOperationsSchema, removeSpecialPrice: z.boolean().default(false) });
+const schema = z.object({ id: z.string().regex(/^[\w-]{1,128}$/).optional(), revision: z.string().nullable().optional(), package: z.record(z.unknown()), operations: packageOperationsSchema, removeSpecialPrice: z.boolean().default(false) });
 /** Keep public product and private rates in a single atomic commit. */
 export async function POST(request: Request) {
   const guard = await guardAdmin(request); if (guard instanceof NextResponse) return guard;
@@ -38,6 +38,8 @@ export async function POST(request: Request) {
     await guard.db.runTransaction(async (tx) => {
       const [existing, previousOperations] = await tx.getAll(ref, operationsRef);
       if (id && !existing.exists) throw new Error('La excursión no existe');
+      if (id && parsed.data.revision !== undefined && parsed.data.revision !== (previousOperations.updateTime?.valueOf() ?? null))
+        throw new Error('Cambiaron los adicionales o las condiciones comerciales en otra pantalla. Actualizá la excursión antes de guardar.');
       const previousSellerIds = previousOperations.get('sellerHotelIds') as string[] | undefined;
       const sellerHotelIds = submittedOperations.sellerHotelIds ?? (id ? previousSellerIds : []);
       const operations = { ...submittedOperations, ...(sellerHotelIds ? { sellerHotelIds } : {}) };

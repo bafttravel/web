@@ -10,6 +10,9 @@ const rates = z.array(z.object({
 
 export const globalAddonSchema = z.object({
   title: z.string().trim().min(1).max(80),
+  description: z.string().trim().max(400).optional(),
+  image: z.union([z.literal(''), z.string().max(2048).url().startsWith('https://'), z.string().max(2048).regex(/^\/[^/]/)]).optional(),
+  imageKey: z.string().max(1024).nullable().optional(),
   price: amount,
   currency: z.enum(['ARS', 'BRL', 'USD', 'EUR']),
   scope: z.enum(['per_booking', 'per_person']),
@@ -17,6 +20,13 @@ export const globalAddonSchema = z.object({
   favorite: z.boolean(),
   providers: rates.refine(rows => rows.length > 0),
 });
+export const localAddonSchema = globalAddonSchema.extend({ providers: rates, independent: z.boolean(), exclusive: z.boolean() })
+  .refine(data => !data.independent || data.providers.length > 0);
+export const assignmentSchema = z.object({
+  packageId: id, enabled: z.boolean(), price: amount.optional(), overrides: rates, expected: z.string().max(16000).optional(),
+  adopt: z.object({ addonId: z.string().min(1).max(128), expected: z.string().max(16000) }).optional(),
+}).refine(row => !row.adopt || row.expected === undefined);
+export type AddonAssignment = z.infer<typeof assignmentSchema>;
 export const addonLinksSchema = z.array(z.object({
   addonId: z.string().min(1).max(128),
   globalId: id,
@@ -33,6 +43,7 @@ export type GlobalAddon = GlobalAddonInput & { id: string; version: number; uses
 export type LinkableAddon = {
   id: string; title: string; price: number; scope?: GlobalAddon['scope']; enabled?: boolean;
   globalInactive?: boolean; globalCurrency?: GlobalAddon['currency']; exclusive?: boolean;
+  description?: string; image?: string; imageKey?: string | null;
 };
 
 // Reserved namespace in the commercial source index. No public excursion is created.
@@ -41,9 +52,31 @@ export const globalIdFromSource = (source: string) => /^@global-([\w-]{1,128})$/
 export const globalKey = (id: string) => `global:${id}`;
 
 type Terms = NonNullable<PackageOperations['addonProviders']>;
+export const addonName = (name: string) => name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim().replace(/\s+/g, ' ');
 export function conversionRevision(item: LinkableAddon, terms: Terms = []) {
   return JSON.stringify([item.title, item.price, item.scope ?? 'per_person',
+    item.enabled !== false, !!item.exclusive, item.description ?? '', item.image ?? '', item.imageKey ?? null,
     terms.filter(t => t.addonId === item.id).map(t => [t.providerId, t.percent, !!t.independent])]);
+}
+export function assignmentRevision(link: AddonLink, enabled: boolean) {
+  return JSON.stringify([link.addonId, link.version, enabled, link.price,
+    (link.overrides ?? []).map(t => [t.providerId, t.percent])]);
+}
+
+export function newLinkedAddon(id: string, service: GlobalAddon): LinkableAddon {
+  return { id, enabled: true, title: service.title, price: service.price, description: service.description ?? '',
+    image: service.image ?? '', imageKey: service.imageKey ?? null };
+}
+
+// Excursions can supply their own photo or description. Only propagate inherited values.
+export function updateLinkedMedia(item: LinkableAddon, before: GlobalAddon, after: GlobalAddon) {
+  return {
+    ...item,
+    ...((item.description ?? '') === (before.description ?? '') && before.description !== after.description &&
+      { description: after.description ?? '' }),
+    ...((item.image ?? '') === (before.image ?? '') && before.image !== after.image &&
+      { image: after.image ?? '', imageKey: after.imageKey ?? null }),
+  };
 }
 export function globalTerms(service: GlobalAddon, addonId = service.id, overrides: AddonLink['overrides'] = [],
   previous: Terms = [], oldTitle?: string): Terms {

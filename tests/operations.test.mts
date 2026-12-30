@@ -73,8 +73,9 @@ import { providerRatesRevision } from '../lib/operations/reservation-provider.ts
 import { addonChoiceSchema } from '../lib/operations/schemas.ts';
 import { proposeAddonChange } from '../lib/operations/addon-change.ts';
 import { addonRatesRevision, globalOfferForSale, importedPackageIds, promoteManualService, reservationCatalogEntries, selectedAddonRates, serviceIdentity, validateNewServices } from '../lib/operations/addon-rates.ts';
-import { applyGlobalLink, conversionRevision, globalAddonSchema, globalCatalog, globalSourceId, type GlobalAddon } from '../lib/operations/global-addons.ts';
-import { saveGlobalService, saveGlobalSchema } from '../lib/admin/global-addons-server.ts';
+import { applyGlobalLink, assignmentRevision, conversionRevision, globalAddonSchema, globalCatalog, globalSourceId, type AddonLink, type GlobalAddon, type LinkableAddon } from '../lib/operations/global-addons.ts';
+import { addonHistory } from '../lib/operations/addon-history.ts';
+import { saveGlobalService, saveGlobalSchema, saveLocalSchema, saveLocalService } from '../lib/admin/global-addons-server.ts';
 import { readAddonConfigs } from '../lib/operations/server.ts';
 import { EMPTY_RESERVATION_OPERATIONS, type Counterparty, type LedgerEntry, type PaymentRecord } from '../lib/operations/types.ts';
 import ExcelJS from 'exceljs';
@@ -974,7 +975,7 @@ test('globales: guardar un manual lo vincula sin alterar los importes y exige un
   assert.equal(selectedAddonRates(extras, 'p1', undefined, [], configs, { previous: rates, parties: catalog.parties })[0].percent, 85);
 });
 
-test('globales: la transacción convierte, sincroniza precio y tarifa, y rechaza ediciones obsoletas', async () => {
+function addonDatabase() {
   type Ref = { name: string; id: string };
   const key = (ref: Ref) => `${ref.name}/${ref.id}`;
   const item = { id: 'old', title: 'Transfer', price: 100000, enabled: true };
@@ -986,13 +987,20 @@ test('globales: la transacción convierte, sincroniza precio y tarifa, y rechaza
     get: (name: string) => records.get(key(ref))?.[name] });
   const write = (ref: Ref, body: Record<string, unknown>) => records.set(key(ref), { ...records.get(key(ref)), ...body });
   const tx = {
-    get: async (ref: Ref) => ref.name === 'query' ? { docs: [snapshot({ name: 'packageOperations', id: 'p1' })] } : snapshot(ref),
+    get: async (ref: Ref) => ref.name === 'query' ? { docs: [...records].flatMap(([path, row]) =>
+      path.startsWith('packageOperations/') && (row.globalAddonIds as string[] | undefined)?.includes(ref.id)
+        ? [snapshot({ name: 'packageOperations', id: path.split('/')[1] })] : []) } : snapshot(ref),
     getAll: async (...refs: Ref[]) => refs.filter(ref => ref.name).map(snapshot),
     create: write, update: write, set: write,
   } as unknown as Transaction;
   const db = { runTransaction: (run: (transaction: Transaction) => unknown) => run(tx),
-    collection: (name: string) => ({ doc: (id = crypto.randomUUID()) => ({ name, id }), where: () => ({ name: 'query' }) }) } as unknown as Firestore;
+    collection: (name: string) => ({ doc: (id = crypto.randomUUID()) => ({ name, id }), where: (_: string, op: string, id: string) => ({ name: 'query', id }) }) } as unknown as Firestore;
   const actor = { role: 'admin' as const, email: null, uid: 'admin', ip: null, browser: null };
+  return { db, actor, records, item, tx };
+}
+
+test('globales: la transacción convierte, sincroniza precio y tarifa, y rechaza ediciones obsoletas', async () => {
+  const { db, actor, records, item, tx } = addonDatabase();
   const convert = saveGlobalSchema.parse({ service: airport, convert: { packageId: 'p1', addonId: 'old', expected: conversionRevision(item) } });
   const created = await saveGlobalService(db, actor, convert);
   await assert.rejects(saveGlobalService(db, actor, convert), /ya está vinculado/);
@@ -1014,6 +1022,129 @@ test('globales: la transacción convierte, sincroniza precio y tarifa, y rechaza
   const event = [...records.values()].find(record => record.recordId === many.id);
   const changes = event?.changes as Array<{ field: string; after: typeof providers }>;
   assert.deepEqual(changes.filter(row => row.field.startsWith('providers')).flatMap(row => row.after), providers);
+});
+
+test('catálogo: vinculación múltiple, medios compartidos y excepciones locales sin exponer tarifas', async () => {
+  const { db, actor, records } = addonDatabase();
+  records.set('paquetes/p2', { titulo: 'Glaciar', moneda: 'ars' });
+  records.set('packageOperations/p2', { hotels: [], providers: [], costsComplete: true, sellerHotelIds: ['h1'] });
+  const service = { ...airport, description: 'Viaje de ida', image: 'https://example.test/photo.jpg', imageKey: 'photo.jpg' };
+  const request = saveGlobalSchema.parse({ service, assignments: [
+    { packageId: 'p1', enabled: true, overrides: [] },
+    { packageId: 'p2', enabled: true, price: 90000, overrides: [{ providerId: 'bus', percent: 65 }] },
+  ] });
+  const created = await saveGlobalService(db, actor, request);
+  const getPublic = (pkg: string) => records.get(`paquetes/${pkg}`)!.addons as LinkableAddon[];
+  const getLink = () => (records.get('packageOperations/p2')!.addonLinks as AddonLink[])[0];
+  const getRate = () => (records.get('packageOperations/p2')!.addonProviders as { percent: number }[])[0].percent;
+  assert.equal(getPublic('p1').length, 2);
+  assert.equal(getPublic('p1')[1].price, 100000);
+  assert.equal(getPublic('p2')[0].price, 90000);
+  assert.equal(getPublic('p2')[0].image, service.image);
+  assert.equal(getPublic('p2')[0].description, service.description);
+  assert.doesNotMatch(JSON.stringify(getPublic('p2')), /percent|providers|bus|overrides/);
+  assert.equal(getRate(), 65);
+  assert.deepEqual(records.get('packageOperations/p2')!.sellerHotelIds, ['h1']);
+  assert.equal(getLink().globalId, created.id);
+  getPublic('p1')[1].description = 'Solo ida, desde el hotel';
+  const updated = await saveGlobalService(db, actor, saveGlobalSchema.parse({ id: created.id, version: 1,
+    service: { ...service, description: 'Ida y vuelta', price: 125000 } }));
+  assert.equal(getPublic('p1')[1].description, 'Solo ida, desde el hotel');
+  assert.equal(getPublic('p2')[0].description, 'Ida y vuelta');
+  assert.equal(getPublic('p1')[1].price, 125000);
+  assert.equal(getPublic('p2')[0].price, 90000);
+  const edit = { id: created.id, service: updated, version: updated.version };
+  const assignment = { packageId: 'p2', enabled: false, overrides: [{ providerId: 'bus', percent: 0 }] };
+  await assert.rejects(saveGlobalService(db, actor, saveGlobalSchema.parse({ ...edit, assignments: [assignment] })), /Cambiaron/);
+  await saveGlobalService(db, actor, saveGlobalSchema.parse({ ...edit, assignments: [{ ...assignment, expected: assignmentRevision(getLink(), true) }] }));
+  assert.equal(getPublic('p2').length, 1);
+  assert.equal(getPublic('p2')[0].price, 125000);
+  assert.equal(getPublic('p2')[0].enabled, false);
+  assert.equal(getRate(), 0);
+  assert.ok(records.has('commercialSyncJobs/excursion_p2'));
+});
+
+test('catálogo: un destino incompatible cancela toda la creación y se rechazan vínculos repetidos', async () => {
+  const { db, actor, records } = addonDatabase();
+  const assignments = ['p1', 'p2'].map(packageId => ({ packageId, enabled: true, overrides: [] }));
+  const input = saveGlobalSchema.parse({ service: airport, assignments });
+  assert.ok(!saveGlobalSchema.safeParse({ ...input, assignments: [...assignments, assignments[0]] }).success);
+  assert.ok(!saveGlobalSchema.safeParse({ ...input, assignments: [{ ...assignments[0], overrides: [{ providerId: 'taxi', percent: 12 }] }] }).success);
+  assert.ok(!globalAddonSchema.safeParse({ ...airport, image: 'data:image/png;base64,abc' }).success);
+  records.set('paquetes/p2', { moneda: 'USD' });
+  await assert.rejects(saveGlobalService(db, actor, input), /moneda/);
+  records.set('paquetes/p2', { addons: Array.from({ length: 20 }, (_, i) => ({ id: `a${i}` })) });
+  await assert.rejects(saveGlobalService(db, actor, input), /20 adicionales/);
+  records.set('paquetes/p2', { addons: [{ title: airport.title.toUpperCase() }] });
+  await assert.rejects(saveGlobalService(db, actor, input), /ese nombre/);
+  assert.equal(records.size, 3);
+});
+
+test('catálogo: vincular un homónimo requiere revisión explícita y conserva el ID, los medios y la tarifa propia', async () => {
+  const { db, actor, records } = addonDatabase();
+  const item = { id: 'viejo', title: 'Traslado Aeropuerto', price: 95000, description: 'Desde el hotel',
+    image: 'https://example.test/propia.jpg', enabled: false, exclusive: true };
+  const terms = [{ addonId: item.id, providerId: 'bus', independent: true as const, percent: 65 }];
+  records.set('paquetes/p1', { moneda: 'ARS', addons: [item] });
+  records.set('packageOperations/p1', { addonProviders: terms, exclusiveAddonIds: [item.id] });
+  const global = await saveGlobalService(db, actor, saveGlobalSchema.parse({ service: airport }));
+  const edit = { service: airport, id: global.id, version: 1 };
+  const row = { packageId: 'p1', price: 95000, enabled: false, overrides: [{ providerId: 'bus', percent: 65 }] };
+  await assert.rejects(saveGlobalService(db, actor, saveGlobalSchema.parse({ ...edit, assignments: [row] })), /ese nombre/);
+  const adopt = { addonId: item.id, expected: conversionRevision(item, terms) };
+  await assert.rejects(saveGlobalService(db, actor, saveGlobalSchema.parse({ ...edit, assignments: [{ ...row, adopt: { ...adopt, expected: 'old' } }] })), /cambió/);
+  await assert.rejects(saveGlobalService(db, actor, saveGlobalSchema.parse({ ...edit, service: { ...airport, title: 'Otro servicio' },
+    assignments: [{ ...row, adopt }] })), /nombre/);
+  await saveGlobalService(db, actor, saveGlobalSchema.parse({ ...edit, assignments: [{ ...row, adopt }] }));
+  const addons = records.get('paquetes/p1')!.addons as LinkableAddon[];
+  assert.equal(addons.length, 1);
+  assert.equal(addons[0].id, item.id);
+  assert.equal(addons[0].image, item.image);
+  assert.equal(addons[0].description, item.description);
+  assert.equal(addons[0].price, 95000);
+  assert.equal(addons[0].enabled, false);
+  assert.deepEqual(records.get('packageOperations/p1')!.exclusiveAddonIds, []);
+  assert.deepEqual(records.get('packageOperations/p1')!.globalAddonIds, [global.id]);
+  assert.equal((records.get('packageOperations/p1')!.addonProviders as typeof terms)[0].percent, 65);
+  assert.ok(records.has('commercialSyncJobs/excursion_p1'));
+});
+
+test('catálogo: editar un exclusivo preserva la identidad, la tarifa habitual y los datos de otra excursión', async () => {
+  const { db, actor, records, item } = addonDatabase();
+  const local = { packageId: 'p1', addonId: item.id, expected: conversionRevision(item) };
+  const service = { ...airport, providers: [], exclusive: true, independent: false, active: false };
+  const input = saveLocalSchema.parse({ local, service });
+  await saveLocalService(db, actor, input);
+  const updated = (records.get('paquetes/p1')!.addons as LinkableAddon[])[0];
+  assert.equal(updated.id, item.id);
+  assert.equal(updated.enabled, false);
+  assert.deepEqual(records.get('packageOperations/p1')!.exclusiveAddonIds, ['old']);
+  assert.deepEqual(records.get('packageOperations/p1')!.addonProviders, []);
+  await assert.rejects(saveLocalService(db, actor, input), /cambió/);
+  const next = { ...local, expected: conversionRevision(updated) };
+  await assert.rejects(saveLocalService(db, actor, saveLocalSchema.parse({ local: next, service: { ...service, providers: airport.providers } })), /proveedores/);
+  await saveLocalService(db, actor, saveLocalSchema.parse({ local: next, service: { ...service, title: 'Nuevo título',
+    independent: true, providers: airport.providers } }));
+  assert.deepEqual(records.get('packageOperations/p1')!.addonProviders, [
+    { addonId: 'old', providerId: 'bus', independent: true, percent: 80, title: 'Nuevo título', aliases: [airport.title] },
+  ]);
+  assert.ok(records.has('commercialSyncJobs/excursion_p1'));
+  assert.ok(![...records.keys()].some(key => key.startsWith('globalAddons/')));
+});
+
+test('historial: cuenta vínculos y alias una vez por reserva, separa los manuales y recupera el precio unitario', () => {
+  const configs = new Map([['p1', { addonLinks: [{ globalId: airport.id, addonId: 'old', version: 1 }],
+    addonProviders: [{ addonId: 'old', title: airport.title, aliases: ['Traslado'], providerId: 'bus', percent: 75 }] }]]);
+  const sale = { id: 'r1', packageId: 'p1', packageTitle: 'Excursión', currency: 'ars', people: 3, date: '2030-03-01',
+    customerEmail: 'privado@example.test',
+    selectedExtras: [{ source: 'manualExtra', code: 'manualExtra', label: 'Traslado' }, { source: 'global:airport' },
+      { code: 'manualExtra', source: 'manualService', id: 'edited', label: 'Traslado', scope: 'per_person', amount: 6000000 }],
+    operations: { addonProviders: [{ index: 2, addonId: 'manual:2', label: 'Traslado', name: 'Bus', providerId: 'bus', percent: 72.5, manual: true as const }] } };
+  const history = addonHistory([sale, { id: 'r2', selectedExtras: [{ source: 'catalog:p1:old' }, { code: 'cocheCama' }] }], configs);
+  assert.deepEqual(history.uses, { 'global:airport': 2 });
+  assert.deepEqual(history.manual, [{ reservationId: 'r1', index: 2, packageId: 'p1', date: sale.date, packageTitle: 'Excursión',
+    title: 'Traslado', price: 20000, currency: 'ARS', scope: 'per_person', providers: [{ providerId: 'bus', percent: 72.5 }] }]);
+  assert.doesNotMatch(JSON.stringify(history), /privado/);
 });
 
 test('adicionales: el límite se aplica también al editar y se pueden quitar líneas históricas', () => {

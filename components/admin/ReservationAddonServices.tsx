@@ -58,7 +58,7 @@ export function useAddonDirectory(enabled: boolean, getToken?: () => Promise<str
     }
     return result;
   }, [data]);
-  return useMemo(() => ({ parties, excursions, globals: data?.globals ?? [], entries: data?.entries ?? [], ready: !!data && !error, error,
+  return useMemo(() => ({ parties, excursions, globals: data?.globals ?? [], entries: data?.entries ?? [], packages: data?.packages ?? [], loaded: !!data, ready: !!data && !error, error,
     retry: () => { setError(false); directoryCache.clear(); retry(); } }), [data, error, parties, excursions, retry]);
 }
 

@@ -3,7 +3,7 @@ import { argentinaDateKey } from '../lib/admin/dates';
 import { shiftDay } from '../lib/admin/mailbox';
 
 test('new administrative reads never disclose business data without authentication', async ({ request }) => {
-  for (const path of ['/api/admin/reservation-addons', '/api/admin/reservation-operations?packageId=test', '/api/admin/reservas/test?payments=1',
+  for (const path of ['/api/admin/reservation-addons', '/api/admin/reservation-addons?history=1', '/api/admin/reservation-operations?packageId=test', '/api/admin/reservas/test?payments=1',
     '/api/admin/reportes', '/api/admin/finanzas', '/api/admin/finanzas/servicios', '/api/admin/finanzas/detalle?reserva=test', '/api/cron/commercial-sync', '/api/admin/counterparties', '/api/admin/package-operations?id=test', '/api/admin/emails?view=queue', '/api/admin/emails/monitor', '/api/admin/auditoria', '/api/admin/auditoria?archive=test']) {
     const response = await request.get(path);
     expect([401, 403, 500]).toContain(response.status());
@@ -17,6 +17,9 @@ test('new administrative reads never disclose business data without authenticati
     expect(body).not.toHaveProperty('excursions');
     expect(body).not.toHaveProperty('entries');
     expect(body).not.toHaveProperty('globals');
+    expect(body).not.toHaveProperty('manual');
+    expect(body).not.toHaveProperty('uses');
+    expect(body).not.toHaveProperty('packages');
     expect(body).not.toHaveProperty('serviceInfo');
     expect(body).not.toHaveProperty('jobs');
     expect(body).not.toHaveProperty('rows');

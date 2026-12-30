@@ -652,9 +652,12 @@ test('Adicionales: catálogo global móvil, creación, edición, favoritos y con
       else globals.push(item);
       return route.fulfill({ json: { service: item } });
     }
-    return route.fulfill({ json: { ...externalServices, globals } });
+    return route.fulfill({ json: { ...externalServices, globals, excursions: externalServices.excursions.map(row => ({
+      ...row, addonLinks: globals[1] ? [{ globalId: globals[1].id, addonId: 'transfer', version: 1 }] : [],
+    })) } });
   });
   await page.goto('/e2e/admin-design?screen=addons');
+  await expect(page.getByRole('article')).toContainText('Traslado a la excursión');
   await page.getByRole('button', { name: 'Nuevo adicional' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Nombre del servicio').fill(airportService.title);
@@ -672,18 +675,224 @@ test('Adicionales: catálogo global móvil, creación, edición, favoritos y con
   await expect(dialog.getByRole('button', { name: 'Guardar adicional' })).toBeDisabled();
   await dialog.getByLabel(/Confirmo la actualización/).check();
   await dialog.getByRole('button', { name: 'Guardar adicional' }).click();
-  await expect(page.getByRole('article')).toContainText('75.25%');
+  await expect(page.getByRole('article').filter({ hasText: airportService.title })).toContainText('75.25%');
   await page.getByRole('button', { name: 'Convertir existente' }).click();
   await chooseCatalog(dialog.getByRole('combobox', { name: 'Adicional de origen' }), 'interna', 'Traslado a la excursión');
   await expect(dialog.getByLabel('Porcentaje de Remises del Lago')).toHaveValue('70');
   await dialog.getByLabel(/Confirmo la actualización/).check();
   await dialog.getByRole('button', { name: 'Convertir y vincular' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('article').filter({ hasText: 'Traslado a la excursión' })).toContainText('Global');
   await expect(page.getByRole('article')).toHaveCount(2);
   expect(saves[0]).toMatchObject({ service: { favorite: true, title: airportService.title, price: 100000, scope: 'per_booking',
     providers: airportService.providers } });
   expect(saves[1]).toMatchObject({ id: 'service-1', version: 1 });
   expect(saves[2]).toMatchObject({ convert: { packageId: 'fixture-internal', addonId: 'transfer' } });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('Adicionales: crea con imagen, vincula en lote y personaliza una excursión sin mezclar monedas', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 940 });
+  const writes: unknown[] = [];
+  const packages = ['Glaciar', 'Navegación', 'En dólares', 'Completa'].map((title, i) => ({
+    id: `p${i}`, title, count: i === 3 ? 20 : 0, currency: i === 2 ? 'USD' : 'ARS',
+  }));
+  await page.route('**/api/upload', route => route.fulfill({ json: { url: 'https://example.test/a.jpg', key: 'a.jpg' } }));
+  await page.route('**/api/admin/reservation-addons', route => {
+    if (route.request().method() === 'POST') {
+      const data = route.request().postDataJSON();
+      writes.push(data);
+      return route.fulfill({ json: { service: { ...data.service, id: 'nuevo', version: 1 } } });
+    }
+    return route.fulfill({ json: { ...externalServices, packages, entries: [], globals: [] } });
+  });
+  await page.goto('/e2e/admin-design?screen=addons');
+  await page.getByRole('button', { name: 'Nuevo adicional' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Nombre del servicio').fill(airportService.title);
+  await dialog.getByLabel('Descripción').fill('Desde el aeropuerto');
+  await dialog.getByText('Agregar imagen').click();
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'foto.png', mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlPAAAAAASUVORK5CYII=', 'base64') });
+  await expect(dialog.getByRole('img', { name: 'Imagen del adicional' })).toBeVisible();
+  await dialog.getByLabel('Precio de venta').fill('100000');
+  await chooseCatalog(dialog.getByRole('combobox', { name: 'Agregar proveedor' }), 'Transporte Austral');
+  await dialog.getByLabel('Porcentaje de Transporte Austral').fill('80');
+  await dialog.getByRole('button', { name: /Todas las compatibles \(2\)/ }).click();
+  await expect(dialog.getByLabel('Vincular En dólares')).toBeDisabled();
+  await expect(dialog.getByLabel('Vincular Completa')).toBeDisabled();
+  await expect(dialog.getByLabel('Vincular Navegación')).toBeChecked();
+  await dialog.getByLabel('Buscar excursiones para vincular').fill('glaciar');
+  await dialog.getByRole('button', { name: 'Condiciones de Glaciar' }).click();
+  await dialog.getByRole('checkbox', { name: /Precio propio/ }).check();
+  await dialog.getByLabel('Precio propio de la excursión').fill('90000');
+  await dialog.getByRole('checkbox', { name: /Porcentaje propio de Transporte Austral/ }).check();
+  await dialog.getByRole('spinbutton', { name: 'Porcentaje propio de Transporte Austral' }).fill('65');
+  await expect(dialog).toContainText('Proveedor: $58.500');
+  await dialog.getByText(/Las nuevas vinculaciones/).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath('vincular_excursiones.png') });
+  await dialog.getByRole('button', { name: 'Guardar adicional' }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toMatchObject({ service: { description: 'Desde el aeropuerto', image: 'https://example.test/a.jpg', imageKey: 'a.jpg' },
+    assignments: [
+      { packageId: 'p0', price: 90000, enabled: true, overrides: [{ providerId: 'bus', percent: 65 }] },
+      { packageId: 'p1', enabled: true, overrides: [] },
+    ] });
+});
+
+test('Adicionales: catálogo mixto, filtros, excepciones guardadas, edición local e historial manual', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 940 });
+  const writes: unknown[] = [];
+  const links = [{ globalId: 'airport', addonId: 'airport-local', price: 120000, version: 1, overrides: [{ providerId: 'bus', percent: 65 }] }];
+  const content = {
+    ...externalServices, globals: [airportService],
+    entries: [...externalServices.entries,
+      { packageId: 'p2', packageTitle: 'Glaciar', addon: { id: 'airport-local', title: airportService.title, price: 120000 } },
+      { packageId: 'p2', packageTitle: 'Glaciar', addon: { id: 'exclusive', title: 'Caminata', price: 25000, enabled: false, exclusive: true } }],
+    excursions: [...externalServices.excursions, { id: 'p2', addonLinks: links }],
+  };
+  await page.route('**/api/admin/reservation-addons*', route => {
+    if (route.request().method() === 'POST') {
+      const data = route.request().postDataJSON();
+      writes.push(data);
+      return route.fulfill({ json: { service: { ...data.service, id: data.id || 'test', version: 2 } } });
+    }
+    if (route.request().url().includes('history=1')) return route.fulfill({ json: {
+      uses: { 'global:airport': 12 }, manual: [{ reservationId: 'r1', index: 2, packageId: 'p2', packageTitle: 'Glaciar',
+        title: 'Picnic', date: '2030-06-10', price: 22000, scope: 'per_person', currency: 'ARS', providers: [{ providerId: 'taxi', percent: 45 }] }],
+    } });
+    return route.fulfill({ json: content });
+  });
+  await page.goto('/e2e/admin-design?screen=addons');
+  const list = page.getByRole('article');
+  await expect(list).toHaveCount(3);
+  await page.getByRole('button', { name: 'Consultar usos históricos' }).click();
+  await expect(list.filter({ hasText: airportService.title })).toContainText('12 usos');
+  await page.screenshot({ path: info.outputPath('catalogo_adicionales.png') });
+  await page.getByRole('button', { name: /Exclusivos/ }).click();
+  await expect(list).toContainText('Caminata');
+  await page.getByRole('button', { name: 'Limpiar' }).click();
+  await page.getByRole('button', { name: 'Filtros' }).click();
+  await chooseCatalog(page.getByRole('combobox', { name: 'Filtrar por excursión' }), 'Glaciar');
+  await chooseCatalog(page.getByRole('combobox', { name: 'Filtrar por proveedor' }), 'Transporte Austral');
+  await expect(list).toHaveCount(1);
+  await expect(list).toContainText('BAFT $42.000');
+  await expect(list).toContainText('Tarifa de la excursión');
+  await page.getByRole('button', { name: 'Vincular Traslado aeropuerto' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByLabel('Vincular Glaciar')).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Condiciones de Glaciar' }).click();
+  await expect(dialog.getByLabel('Precio propio de la excursión')).toHaveValue('120000');
+  await dialog.getByRole('spinbutton', { name: 'Porcentaje propio de Transporte Austral' }).fill('62.25');
+  await expect(dialog.getByRole('button', { name: 'Guardar adicional' })).toBeDisabled();
+  await dialog.getByLabel(/Confirmo la actualización/).check();
+  await dialog.getByRole('button', { name: 'Guardar adicional' }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes[0]).toMatchObject({ assignments: [{ packageId: 'p2', expected: expect.any(String), price: 120000,
+    overrides: [{ providerId: 'bus', percent: 62.25 }] }] });
+  await page.getByRole('button', { name: 'Limpiar' }).click();
+  await page.getByRole('button', { name: 'Editar Caminata' }).click();
+  await dialog.getByLabel('Activo', { exact: true }).check();
+  await dialog.getByRole('button', { name: 'Guardar adicional' }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes[1]).toMatchObject({ local: { packageId: 'p2', addonId: 'exclusive' }, service: { active: true, exclusive: true, independent: false } });
+  await page.getByRole('button', { name: 'Duplicar Caminata' }).click();
+  await dialog.getByLabel('Nombre del servicio').fill('Copia');
+  await page.keyboard.press('Escape');
+  await dialog.getByRole('button', { name: 'Descartar cambios' }).click();
+  await page.getByRole('button', { name: 'Historial de manuales' }).click();
+  await expect(list).toContainText('Picnic');
+  await expect(page.getByRole('link', { name: 'Ver reserva', exact: true })).toHaveAttribute('href', '/admin/ventas/r1');
+  await page.getByRole('button', { name: 'Crear global' }).click();
+  await expect(dialog.getByLabel('Porcentaje de Remises del Lago')).toHaveValue('45');
+  await dialog.getByRole('button', { name: 'Guardar adicional' }).click();
+  await expect.poll(() => writes.length).toBe(3);
+  expect(writes[2]).toEqual({ service: expect.objectContaining({ title: 'Picnic', price: 22000, scope: 'per_person' }) });
+});
+
+test('Adicionales: crea un global sin enviar ni perder el borrador de la excursión', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**/api/admin/reservation-addons', route => {
+    if (route.request().method() === 'POST') return route.fulfill({ json: { service: airportService } });
+    return route.fulfill({ json: { ...externalServices, globals: [] } });
+  });
+  await page.goto('/e2e/admin-design?screen=excursion-create#adicionales-section');
+  await page.getByRole('button', { name: 'Agregar adicional', exact: true }).click();
+  await page.getByPlaceholder('Ej: Almuerzo en el refugio').fill('Servicio en borrador');
+  await page.getByRole('button', { name: 'Crear adicional global' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Nombre del servicio').fill(airportService.title);
+  await dialog.getByLabel('Precio de venta').fill('100000');
+  await chooseCatalog(dialog.getByRole('combobox', { name: 'Agregar proveedor' }), 'Transporte Austral');
+  await dialog.getByLabel('Porcentaje de Transporte Austral').fill('80');
+  await dialog.getByRole('button', { name: 'Crear y agregar' }).click();
+  await expect(page.getByRole('button', { name: /Servicio en borrador/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Traslado aeropuerto/ })).toBeVisible();
+  await expect(page.getByLabel('Resultado del formulario de prueba')).toBeEmpty();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('Adicionales: permite unificar un local tras revisar diferencias y lo excluye de la selección masiva', async ({ page }) => {
+  const writes: unknown[] = [];
+  await page.route('**/api/admin/reservation-addons', route => {
+    if (route.request().method() === 'POST') {
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({ json: { service: { ...airportService, version: 2 } } });
+    }
+    return route.fulfill({ json: { ...externalServices, globals: [airportService],
+      entries: [{ packageId: 'p1', packageTitle: 'Pasarelas del glaciar', addon: { id: 'old', title: 'Traslado Aeropuerto', price: 90000 } }],
+      excursions: [{ id: 'p1', addonProviders: [{ addonId: 'old', providerId: 'bus', percent: 65, independent: true }] }],
+      packages: [{ id: 'p2', title: 'Navegación', currency: 'ARS', count: 0 }] } });
+  });
+  await page.goto('/e2e/admin-design?screen=addons');
+  await page.getByRole('button', { name: 'Vincular Traslado aeropuerto' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Todas las compatibles (1)' }).click();
+  await expect(dialog.getByLabel('Vincular Pasarelas del glaciar')).not.toBeChecked();
+  await dialog.getByRole('button', { name: 'Vincular el existente' }).click();
+  await expect(dialog.getByLabel('Precio propio de la excursión')).toHaveValue('90000');
+  await expect(dialog.getByRole('spinbutton', { name: 'Porcentaje propio de Transporte Austral' })).toHaveValue('65');
+  await expect(dialog.getByRole('button', { name: 'Guardar adicional' })).toBeDisabled();
+  await dialog.getByLabel(/Confirmo la actualización/).check();
+  await dialog.getByRole('button', { name: 'Guardar adicional' }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toMatchObject({ id: 'airport', assignments: [{ packageId: 'p2' }, { packageId: 'p1', price: 90000,
+    overrides: [{ providerId: 'bus', percent: 65 }], adopt: { addonId: 'old', expected: expect.any(String) } }] });
+});
+
+test('Adicionales: conserva un vínculo pendiente ante un error y permite reintentar en móvil', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const writes: unknown[] = [];
+  await page.route('**/api/admin/reservation-addons', route => {
+    if (route.request().method() === 'POST') {
+      writes.push(route.request().postDataJSON());
+      if (writes.length === 1) return route.fulfill({ status: 503, json: { error: 'No se pudo guardar. Reintentá.' } });
+      return route.fulfill({ json: { service: { ...airportService, version: 2 } } });
+    }
+    return route.fulfill({ json: { ...externalServices, globals: [airportService], packages: [
+      { id: 'glaciar', title: 'Pasarelas del glaciar', currency: 'ARS', count: 0, visible: true },
+      { id: 'navegacion', title: 'Navegación por el lago Argentino', currency: 'ARS', count: 0, visible: true },
+    ] } });
+  });
+  await page.goto('/e2e/admin-design?screen=addons');
+  await page.getByRole('button', { name: 'Vincular Traslado aeropuerto' }).click();
+  const dialog = page.getByRole('dialog');
+  const option = dialog.getByLabel('Vincular Pasarelas del glaciar');
+  await option.check();
+  await dialog.getByRole('button', { name: 'Condiciones de Pasarelas del glaciar' }).click();
+  await dialog.getByRole('checkbox', { name: /Precio propio/ }).check();
+  await dialog.getByLabel('Precio propio de la excursión').fill('90000');
+  await dialog.getByText(/Las nuevas vinculaciones/).scrollIntoViewIfNeeded();
+  expect(await dialog.locator('form').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ path: info.outputPath('adicional_movil.png') });
+  await dialog.getByRole('button', { name: 'Guardar adicional' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('Reintentá');
+  await expect(option).toBeChecked();
+  await dialog.getByRole('button', { name: 'Guardar adicional' }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual(writes[0]);
+  expect(writes[1]).toMatchObject({ id: airportService.id, version: 1, assignments: [{ packageId: 'glaciar', price: 90000, enabled: true }] });
 });
 
 test('Adicionales: vincula un global y personaliza precio y porcentaje solo para la excursión', async ({ page }) => {

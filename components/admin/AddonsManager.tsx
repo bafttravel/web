@@ -73,7 +73,7 @@ export default function AddonsManager({ items, onItemsChange, disabled, currentI
   return (
     <div className="space-y-4">
       <p className="text-sm text-gray-500">
-        Podés crear servicios exclusivos o vincularlos al catálogo global.
+        Con «Agregar adicional» creás un servicio exclusivo de esta excursión por defecto.
       </p>
 
       <Button

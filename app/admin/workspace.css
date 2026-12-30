@@ -357,6 +357,17 @@ body[data-admin-ui='true'] .admin-hotel-commission-dialog { width: min(620px, ca
 .admin-directory-summary > span { display: flex; align-items: center; gap: 8px; }
 .admin-directory-summary > span:first-child { color: var(--admin-primary); font-weight: 500; }
 .admin-directory-toolbar { display: flex; gap: 12px; align-items: center; }
+.addon-directory .addon-total { font-size: 22px; line-height: 1.25; letter-spacing: -.025em; }
+.admin-content .addon-directory article + article { border-top: 1px solid var(--admin-border); }
+.admin-content .addon-directory article [data-slot='button'] { min-width: 36px; min-height: 36px; padding: 8px; font-size: 13px; }
+.admin-content .addon-directory article [data-slot='button']:hover { background: var(--admin-accent-soft); color: var(--admin-primary); }
+.admin-content .addon-directory article .text-xs p { font-size: inherit; }
+.addon-editor { overflow-wrap: anywhere; }
+.addon-editor input[type='checkbox'] { width: 16px; height: 16px; flex: none; accent-color: var(--admin-primary); }
+.addon-editor form { scrollbar-gutter: stable; }
+.addon-editor form > fieldset { min-inline-size: 0; }
+.addon-editor form > fieldset > section > h3 { color: var(--admin-primary); font-size: 16px; }
+.addon-editor > div:last-of-type { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
 .admin-search-input { position: relative; width: min(100%, 430px); color: var(--admin-muted); }
 .admin-search-input > svg { position: absolute; top: 12px; left: 12px; }
 .admin-content .admin-search-input input { padding-left: 38px; }

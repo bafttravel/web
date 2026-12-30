@@ -66,6 +66,7 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
   const [generation, remount] = useState(0);
   const [problem, setProblem] = useState<{ path: string; index?: number }>();
   const submitLock = useRef(false);
+  const operationsRevision = useRef<string | null>(null);
   const uploads = useRef(new Map<string, { url: string; key: string }>());
 
   const {
@@ -89,7 +90,7 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
       try {
         const [catData, destacadosOtros, docSnap, privateData] = await Promise.all([
           fetchActiveCategorias(), countFeaturedPackages(id), getDocFromServer(doc(db, 'paquetes', id)),
-          operationsFetch<{ operations: NonNullable<PackageAdminFormData['operations']> }>(
+          operationsFetch<{ operations: NonNullable<PackageAdminFormData['operations']>; revision: string | null }>(
             `/api/admin/package-operations?id=${encodeURIComponent(id)}`, { signal: controller.signal }),
         ]);
         if (controller.signal.aborted) return;
@@ -109,6 +110,7 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
           setCurrentPackage(data);
           setWasDestacado(data.destacado); // Guardar estado original
           setValue('titulo', data.titulo);
+          operationsRevision.current = privateData.revision;
           setValue('operations', privateData.operations);
           setValue('descripcion', data.descripcionLarga || data.descripcion);
           setValue('descripcionCorta', data.descripcionCorta || '');
@@ -296,6 +298,7 @@ export default function EditarPaquetePage({ params }: { params: Promise<{ id: st
         body: JSON.stringify({
           id,
           package: sanitizedData,
+          revision: operationsRevision.current,
           operations: data.operations,
           removeSpecialPrice: !data.tarifaEspecialHabilitada,
         }),

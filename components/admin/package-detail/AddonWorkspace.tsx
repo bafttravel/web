@@ -342,7 +342,7 @@ export function AddonWorkspace({
           )}
           <p className="pk-note">
             <Info />
-            Cada adicional se cobra según su aplicación. La comisión del hotel incluye el importe neto.
+            Los adicionales nuevos son exclusivos de esta excursión por defecto. La comisión del hotel incluye el importe neto.
           </p>
         </Box>
         {!editing && (
