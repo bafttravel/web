@@ -4,8 +4,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { appendAuditEvent } from './audit-server.ts';
 import type { AuditActor } from './audit';
 import { enqueueCommercialSync } from '../operations/commercial-sync-server.ts';
-import { addonName, applyGlobalLink, assignmentRevision, assignmentSchema, conversionRevision, globalAddonSchema, globalSourceId,
-  localAddonSchema, newLinkedAddon, updateLinkedMedia, type AddonLink, type GlobalAddon, type LinkableAddon } from '../operations/global-addons.ts';
+import { addonName, applyGlobalLink, assignmentRevision, assignmentSchema, availableAddonIds, conversionRevision, globalAddonSchema, globalSourceId,
+  localAddonSchema, newLinkedAddon, updateLinkedMedia, type AddonLink, type DeletedGlobal, type GlobalAddon, type LinkableAddon } from '../operations/global-addons.ts';
 import { MAX_PACKAGE_ADDONS, normalizePackageAddons } from '../packages/package-addons.ts';
 import type { PackageOperations } from '../operations/types';
 
@@ -38,7 +38,7 @@ export function registerServiceUses(db: Firestore, tx: Transaction, ids: string[
   for (const id of new Set(ids)) tx.update(db.collection('globalAddons').doc(id), { uses: FieldValue.increment(1) });
 }
 
-function checkedOriginal(items: LinkableAddon[], ops: PackageOperations, source: z.infer<typeof origin>) {
+export function checkedOriginal(items: LinkableAddon[], ops: PackageOperations, source: z.infer<typeof origin>) {
   const raw = items.find(row => row.id === source.addonId);
   const item = normalizePackageAddons(raw ? [raw] : [])[0];
   if (!item || ops.addonLinks?.some(row => row.addonId === item.id) ||
@@ -47,14 +47,16 @@ function checkedOriginal(items: LinkableAddon[], ops: PackageOperations, source:
   return item;
 }
 
-type PackageChange = {
+export type PackageChange = {
   doc: DocumentSnapshot; pkg: DocumentSnapshot; addons: LinkableAddon[];
   addonProviders: PackageOperations['addonProviders']; addonLinks: AddonLink[]; sync: boolean;
+  archivedAddons?: PackageOperations['archivedAddons'];
 };
-function writePackage(db: Firestore, tx: Transaction, actor: AuditActor, change: PackageChange) {
+export function writePackage(db: Firestore, tx: Transaction, actor: AuditActor, change: PackageChange) {
   const { doc, pkg, addons, addonProviders, addonLinks } = change;
   const fields = { addonProviders, addonLinks, globalAddonIds: addonLinks.map(t => t.globalId),
-    exclusiveAddonIds: addons.filter(t => t.exclusive).map(t => t.id) };
+    exclusiveAddonIds: addons.filter(t => t.exclusive).map(t => t.id), availableAddonIds: availableAddonIds(addons, addonLinks),
+    ...(change.archivedAddons && { archivedAddons: change.archivedAddons }) };
   tx.update(pkg.ref, { addons, updatedAt: FieldValue.serverTimestamp() });
   tx.set(doc.ref, { ...(!doc.exists && { hotels: [], providers: [], costsComplete: false }),
     ...fields, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
@@ -99,8 +101,8 @@ export async function saveGlobalService(db: Firestore, actor: AuditActor, input:
   const ref = input.id ? db.collection('globalAddons').doc(input.id) : db.collection('globalAddons').doc();
   const configs = db.collection('packageOperations');
   return db.runTransaction(async tx => {
-    const existing = input.id ? (await tx.get(ref)).data() as GlobalAddon | undefined : undefined;
-    if (input.id && (!existing || existing.version !== input.version))
+    const existing = input.id ? (await tx.get(ref)).data() as DeletedGlobal | undefined : undefined;
+    if (input.id && (!existing || existing.deletion || existing.version !== input.version))
       throw new Error('El servicio cambió. Actualizá el catálogo antes de guardar.');
     const next = { ...(existing && globalAddonSchema.parse(existing)), ...service, id: ref.id,
       version: (existing?.version ?? 0) + 1, uses: existing?.uses ?? 0 };
@@ -131,6 +133,8 @@ export async function saveGlobalService(db: Firestore, actor: AuditActor, input:
       let items = (pkg.get('addons') ?? []) as LinkableAddon[];
       const ops = (doc.data() ?? {}) as PackageOperations;
       const previous = ops.addonLinks?.find(t => t.globalId === ref.id);
+      // A fresh link must never overwrite the private rates of a previously detached one.
+      const newId = ops.archivedAddons?.some(t => t.item.id === `addon-${ref.id}`) ? `addon-${crypto.randomUUID()}` : `addon-${ref.id}`;
       let link = previous;
       const old = previous && items.find(t => t.id === previous.addonId);
       if (source) {
@@ -154,12 +158,12 @@ export async function saveGlobalService(db: Firestore, actor: AuditActor, input:
             imageKey: item.image ? item.imageKey ?? null : next.imageKey ?? null });
         } else if (!previous) {
           if (items.length >= MAX_PACKAGE_ADDONS) throw new Error(`«${pkg.get('titulo') || doc.id}» ya tiene 20 adicionales.`);
-          if (items.some(item => item.id === `addon-${ref.id}`) ||
+          if (items.some(item => item.id === newId) ||
             normalizePackageAddons(items).some(item => addonName(item.title) === addonName(next.title)))
             throw new Error(`«${pkg.get('titulo') || doc.id}» ya tiene un adicional con ese nombre. Revisalo antes de vincular.`);
-          items = [...items, newLinkedAddon(`addon-${ref.id}`, next)];
+          items = [...items, newLinkedAddon(newId, next)];
         }
-        const addonId = previous?.addonId ?? requested.adopt?.addonId ?? `addon-${ref.id}`;
+        const addonId = previous?.addonId ?? requested.adopt?.addonId ?? newId;
         link = { globalId: ref.id, addonId, version: next.version, overrides: requested.overrides,
           ...(requested.price !== undefined && { price: requested.price }) };
         items = items.map(t => t.id === addonId ? { ...t, enabled: requested.enabled } : t);

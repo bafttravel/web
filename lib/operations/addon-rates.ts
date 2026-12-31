@@ -5,12 +5,15 @@ export type AddonChoice = { providerId: string; manualPercent?: number; expected
 export const MAX_RESERVATION_ADDONS = 20;
 export type AddonRates = NonNullable<ReservationOperations['addonProviders']>;
 export type AddonParty = Pick<Counterparty, 'name' | 'kind' | 'active'>;
-export type AddonCatalog = Pick<PackageOperations, 'addonProviders' | 'addonLinks' | 'globalAddon' | 'exclusiveAddonIds'>;
+export type AddonCatalog = Pick<PackageOperations, 'addonProviders' | 'addonLinks' | 'globalAddon' | 'exclusiveAddonIds' | 'availableAddonIds'> & {
+  archivedAddons?: { link?: { addonId: string; globalId: string } }[];
+};
 export type AddonDirectory = {
   providers: Array<{ id: string; name: string; active: boolean }>;
   excursions: Array<AddonCatalog & { id: string; providerIds?: string[]; providers?: PackageOperations['providers'] }>;
   packages?: Array<{ id: string; title: string; currency: string; count: number; visible?: boolean }>;
   globals?: GlobalAddon[];
+  trash?: import('./global-addons').TrashItem[];
   entries?: Array<{ packageId: string; packageTitle: string; currency?: string;
     addon: LinkableAddon }>;
 };
@@ -58,7 +61,8 @@ export function serviceIdentity(source: string | null | undefined, packageId: st
   const id = origin?.addonId ?? (source?.startsWith('packageAddon:') ? source.slice(13) : '');
   if (!id) return '';
   const owner = origin?.packageId ?? packageId ?? '';
-  const link = catalogs.get(owner)?.addonLinks?.find(t => t.addonId === id);
+  const config = catalogs.get(owner);
+  const link = config?.addonLinks?.find(t => t.addonId === id) ?? config?.archivedAddons?.find(t => t.link?.addonId === id)?.link;
   return link ? globalKey(link.globalId) : source?.startsWith('global:') ? source : `pkg:${owner}:${id}`;
 }
 
@@ -89,6 +93,9 @@ export function validateNewServices(extras: readonly { source?: string | null; l
       const origin = addonOrigin(source);
       const owner = origin?.packageId ?? packageId ?? '';
       const config = catalogs.get(owner);
+      const addonId = origin?.addonId ?? source?.slice(13);
+      if (addonId && config?.availableAddonIds && !config.availableAddonIds.includes(addonId))
+        throw new Error('El adicional ya no está disponible. Actualizá el catálogo.');
       if (origin && owner !== packageId && config?.exclusiveAddonIds?.includes(origin.addonId))
         throw new Error('Este adicional es exclusivo de otra excursión.');
       if (identity.startsWith('global:')) {
@@ -190,7 +197,9 @@ export function selectedAddonRates(
     const terms = origin && origin.packageId !== packageId ? imported?.get(origin.packageId)?.addonProviders : local;
     const saved = context.previous?.find(rate => rate.index === index);
     const old = saved?.independent ? saved : undefined;
-    const matches = old?.manual ? [] : matchingAddonRates(extra, terms);
+    // Legacy sales may only have the original ID on their saved rate. A later link can reuse the title.
+    const source = saved?.addonId && (!extra.source || extra.source === 'manualExtra') ? `packageAddon:${saved.addonId}` : extra.source;
+    const matches = old?.manual ? [] : matchingAddonRates({ source, label: extra.label }, terms);
     const explicit = context.choices?.has(index);
     const choice = context.choices?.get(index);
     const manual = (!extra.source || extra.source === 'manualExtra' || extra.source === 'manualService') && !matches.length;

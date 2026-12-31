@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import Image from 'next/image';
-import { ArrowUpRight, Copy, Filter, Globe2, History, Layers, Link2, Link2Off, MapPin, PauseCircle, Pencil, Plus, RefreshCw, Search, Star, X } from 'lucide-react';
+import { ArrowUpRight, Copy, Filter, Globe2, History, Layers, Link2, Link2Off, MapPin, PauseCircle, Pencil, Plus, RefreshCw, Search, Star, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -12,6 +12,7 @@ import { globalAddonSchema, type AddonLink, type GlobalAddon, type GlobalAddonIn
 import AdminCatalogSelect, { normalizeCatalogSearch } from './AdminCatalogSelect';
 import { AddonDirectoryStatus, useAddonDirectory, type DirectoryState } from './ReservationAddonServices';
 import AddonEditor from './AddonEditor';
+import { actionRow, AddonActionDialog, AddonTrash, type CatalogAction } from './AddonActions';
 import { amounts, commercialRows, emptyService, getDestinations, localService, salePrice, scopeLabel, type EditorStart, type LocalEntry } from './addon-catalog';
 
 type Row = {
@@ -87,7 +88,11 @@ export default function GlobalAddonsManager({ getToken }: { getToken?: () => Pro
   const [history, setHistory] = useState<AddonHistory>();
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [historyError, setHistoryError] = useState(false);
-  const [manual, setManual] = useState(false);
+  const [view, setView] = useState('catalog');
+  const manual = view === 'manual';
+  const trash = view === 'trash';
+  const [selection, setSelection] = useState<string[]>([]);
+  const [action, setAction] = useState<CatalogAction>();
   const catalog = useMemo(() => catalogRows(directory), [directory]);
   const destinations = useMemo(() => getDestinations(directory), [directory]);
   const candidates = catalog.flatMap(r => r.local ? [r.local] : []);
@@ -113,8 +118,16 @@ export default function GlobalAddonsManager({ getToken }: { getToken?: () => Pro
     return words.every(word => row.search.includes(word));
   });
   const filterCount = Object.values(filters).filter(Boolean).length;
-  const filter = (patch: Partial<typeof noFilters>) => { setFilters({ ...filters, ...patch }); setLimit(30); };
-  const reset = () => { setFilters(noFilters); setMetric('all'); setQuery(''); setLimit(30); };
+  const selected = rows.filter(t => selection.includes(t.key));
+  const filter = (patch: Partial<typeof noFilters>) => { setSelection([]); setFilters({ ...filters, ...patch }); setLimit(30); };
+  const reset = () => { setSelection([]); setFilters(noFilters); setMetric('all'); setQuery(''); setLimit(30); };
+  const act = (type: 'activate' | 'deactivate' | 'trash', items: Row[]) => {
+    const affected = items.filter(t => type === 'trash' || t.service.active !== (type === 'activate'));
+    setAction({ type, rows: affected.map(t => actionRow(directory, t.global, t.local)) });
+  };
+  const refresh = () => {
+    setAction(undefined); setEditor(undefined); setSelection([]); setHistory(undefined); directory.retry();
+  };
   const loadHistory = async () => {
     if (loadingHistory) return;
     setLoadingHistory(true); setHistoryError(false);
@@ -150,10 +163,10 @@ export default function GlobalAddonsManager({ getToken }: { getToken?: () => Pro
     </header>
     <div className="grid grid-cols-3 gap-2 @3xl:grid-cols-6" aria-label="Resumen de adicionales">
       {metrics.map(({ id, label, icon: Icon, matches }) => {
-        const active = !manual && metric === id;
+        const active = view === 'catalog' && metric === id;
         return <button key={id} type="button" aria-pressed={active}
           onClick={() => {
-            setManual(false); setMetric(id); setLimit(30);
+            setView('catalog'); setSelection([]); setMetric(id); setLimit(30);
             if (id === 'all') reset();
             if (id === 'inactive') filter({ status: '' });
             if (id === 'unlinked') filter({ excursion: '' });
@@ -167,19 +180,24 @@ export default function GlobalAddonsManager({ getToken }: { getToken?: () => Pro
       })}
     </div>
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200">
-      <div className="flex items-center gap-5">
-        {[{ label: 'Catálogo', isManual: false, icon: Layers }, { label: 'Historial de manuales', isManual: true, icon: History }].map(({ label, isManual, icon: Icon }) =>
-          <button key={label} type="button" aria-pressed={manual === isManual} onClick={() => {
-            setManual(isManual); reset(); if (isManual && !history) void loadHistory();
-          }} className={`flex cursor-pointer items-center gap-2 border-b-2 py-3 text-sm font-medium ${
-            manual === isManual ? 'border-indigo-700 text-indigo-900' : 'border-transparent text-slate-500 hover:text-slate-900'}`}>
-            <Icon size={16} />{label}
+      <div className="flex min-w-0 items-stretch gap-3 @xl:gap-5">
+        {[{ label: 'Catálogo', id: 'catalog', icon: Layers }, { label: 'Historial de manuales', id: 'manual', icon: History },
+          { label: 'Papelera', id: 'trash', icon: Trash2 }].map(({ label, id, icon: Icon }) =>
+          <button key={id} type="button" aria-pressed={view === id} onClick={() => {
+            setView(id); reset(); if (id === 'manual' && !history) void loadHistory();
+          }} className={`flex cursor-pointer items-center gap-1.5 border-b-2 py-3 text-xs font-medium @xl:text-sm ${
+            view === id ? 'border-indigo-700 text-indigo-900' : 'border-transparent text-slate-500 hover:text-slate-900'}`}>
+            <Icon size={16} className="hidden shrink-0 @xl:block" />{label}
+            {id === 'trash' && !!directory.trash.length && <span className="rounded-full bg-slate-100 px-1.5 text-xs">{directory.trash.length}</span>}
           </button>)}
       </div>
-      <Button size="sm" variant="ghost" disabled={loadingHistory || disabled} onClick={() => void loadHistory()}>
+      {trash ? <Button size="sm" variant="ghost" onClick={directory.retry}><RefreshCw size={14} />Actualizar papelera</Button> :
+        <Button size="sm" variant="ghost" disabled={loadingHistory || disabled} onClick={() => void loadHistory()}>
         <RefreshCw size={14} className={loadingHistory ? 'animate-spin' : ''} />{loadingHistory ? 'Consultando reservas…' :
-          manual ? 'Actualizar historial' : history ? 'Actualizar usos' : 'Consultar usos históricos'}</Button>
+          manual ? 'Actualizar historial' : history ? 'Actualizar usos' : 'Consultar usos históricos'}</Button>}
     </div>
+    {trash ? (directory.ready ? <AddonTrash items={directory.trash} disabled={disabled} act={setAction} /> :
+      <AddonDirectoryStatus directory={directory} />) : <>
     {manual && <p className="text-sm text-slate-600">Cada registro corresponde a un servicio manual vendido. Podés crear un global a partir de sus datos sin modificar la venta.</p>}
     {!manual && metric === 'legacy' && <p className="text-sm text-slate-600">Servicios de excursiones que se pueden importar. Podés convertirlos en globales o marcarlos como exclusivos.</p>}
     {historyError && <p role="alert" className="text-sm text-rose-800">No se pudo consultar el historial.{' '}
@@ -188,7 +206,7 @@ export default function GlobalAddonsManager({ getToken }: { getToken?: () => Pro
       <div className="flex flex-wrap items-center gap-3 p-4">
         <div className="admin-search-input min-w-[min(100%,16rem)] flex-1"><Search size={16} />
           <Input type="search" aria-label="Buscar adicionales" placeholder="Nombre, proveedor, excursión o precio…"
-            value={query} onChange={e => { setQuery(e.target.value); setLimit(30); }} /></div>
+            value={query} onChange={e => { setSelection([]); setQuery(e.target.value); setLimit(30); }} /></div>
         <Button variant="outline" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           <Filter size={15} />Filtros{filterCount ? ` (${filterCount})` : ''}</Button>
         {(filterCount > 0 || !!query || metric !== 'all') && <Button size="sm" variant="ghost" onClick={reset}><X size={14} />Limpiar</Button>}
@@ -212,7 +230,21 @@ export default function GlobalAddonsManager({ getToken }: { getToken?: () => Pro
           <option value="">Todos</option><option value="active">Activos</option><option value="inactive">Inactivos</option><option value="favorites">Favoritos</option></select></label>}
       </div>}
       {!directory.ready && <div className="p-5"><AddonDirectoryStatus directory={directory} /></div>}
-      {rows.length > 0 && <div className="hidden grid-cols-[minmax(0,1.3fr)_minmax(0,.8fr)_minmax(0,1fr)_9rem] gap-4 border-y border-slate-100 bg-slate-50 px-5 py-3 text-xs font-medium text-slate-600 @4xl:grid">
+      {rows.length > 0 && !manual && <div className={`flex min-h-12 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-slate-100 px-4 py-2 text-sm @4xl:px-5 ${selected.length ? 'bg-indigo-50' : ''}`}>
+        <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+          <input type="checkbox" aria-label="Seleccionar todos los resultados" disabled={disabled}
+            ref={node => { if (node) node.indeterminate = !!selected.length && selected.length < rows.length; }}
+            checked={selected.length === rows.length} onChange={e => setSelection(e.target.checked ? rows.map(t => t.key) : [])} />
+          {selected.length ? `${selected.length} de ${rows.length} seleccionados` : `Seleccionar todos los resultados (${rows.length})`}</label>
+        {!!selected.length && <div className="flex flex-wrap items-center gap-1">
+          <Button size="sm" variant="ghost" disabled={disabled || !selected.some(t => !t.service.active)} onClick={() => act('activate', selected)}>Activar</Button>
+          <Button size="sm" variant="ghost" disabled={disabled || !selected.some(t => t.service.active)} onClick={() => act('deactivate', selected)}>Desactivar</Button>
+          <Button size="sm" variant="ghost" disabled={disabled} className="text-rose-700 hover:bg-rose-100 hover:text-rose-800"
+            onClick={() => act('trash', selected)}><Trash2 />Eliminar</Button>
+          <Button size="icon-sm" variant="ghost" aria-label="Cancelar selección" onClick={() => setSelection([])}><X /></Button>
+        </div>}
+      </div>}
+      {rows.length > 0 && <div className="hidden grid-cols-[minmax(0,1.45fr)_minmax(0,.8fr)_minmax(0,1fr)_11.5rem] gap-4 border-y border-slate-100 bg-slate-50 px-5 py-3 text-xs font-medium text-slate-600 @4xl:grid">
         <span>Servicio y origen</span><span>Venta unitaria</span><span>Proveedor y ganancia bruta</span><span className="text-right">Acciones</span>
       </div>}
       <div className="divide-y divide-slate-100">
@@ -222,8 +254,11 @@ export default function GlobalAddonsManager({ getToken }: { getToken?: () => Pro
           const usage = history ? history.uses[row.key] ?? 0 : global?.uses;
           const name = service.title || 'Adicional sin nombre';
           const image = service.image || row.image;
-          return <article key={row.key} className="grid min-w-0 gap-3 p-4 text-sm @4xl:grid-cols-[minmax(0,1.3fr)_minmax(0,.8fr)_minmax(0,1fr)_9rem] @4xl:items-center @4xl:gap-4 @4xl:p-5">
+          const checked = selection.includes(row.key);
+          return <article key={row.key} className={`grid min-w-0 gap-3 p-4 text-sm @4xl:grid-cols-[minmax(0,1.45fr)_minmax(0,.8fr)_minmax(0,1fr)_11.5rem] @4xl:items-center @4xl:gap-4 @4xl:p-5 ${checked ? 'bg-indigo-50/50' : ''}`}>
             <div className="flex min-w-0 items-start gap-3">
+              {!manual && <input type="checkbox" className="mt-3.5" aria-label={`Seleccionar ${name}`} disabled={disabled} checked={checked}
+                onChange={e => setSelection(e.target.checked ? [...selection, row.key] : selection.filter(t => t !== row.key))} />}
               {image ? <Image unoptimized width={46} height={46} className="size-[46px] shrink-0 rounded-xl object-cover" src={image} alt="" /> :
                 <div className="grid size-[46px] shrink-0 place-items-center rounded-xl bg-indigo-50 text-indigo-700">{global ? <Globe2 size={19} /> : <Layers size={19} />}</div>}
               <div className="min-w-0 space-y-1">
@@ -251,13 +286,15 @@ export default function GlobalAddonsManager({ getToken }: { getToken?: () => Pro
             </div>
             <ProviderSummary service={display} providers={providers} manual={manual} />
             <div className="flex flex-wrap items-center justify-between gap-1 @4xl:justify-end">
-              {global && <Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={`Favorito: ${name}`} aria-pressed={global.favorite}
-                onClick={() => void favorite(global)}><Star size={16} fill={global.favorite ? 'currentColor' : 'none'} className={global.favorite ? 'text-amber-500' : 'text-slate-400'} /></Button>}
               {!manual && <Button size="sm" variant="ghost" disabled={disabled} aria-label={`Editar ${name}`} onClick={() => edit(row)}><Pencil size={14} />Editar</Button>}
               {global && <Button size="sm" variant="ghost" disabled={disabled} aria-label={`Vincular ${name}`} onClick={() => edit(row, true)}><Link2 size={14} />Vincular</Button>}
               {local && <Button size="sm" variant="ghost" disabled={disabled} aria-label={`Convertir ${name}`} onClick={() => open({ convert: local, service })}><ArrowUpRight size={14} />Convertir</Button>}
+              {global && <Button variant="ghost" size="icon-sm" disabled={disabled} aria-label={`Favorito: ${name}`} aria-pressed={global.favorite}
+                onClick={() => void favorite(global)}><Star size={16} fill={global.favorite ? 'currentColor' : 'none'} className={global.favorite ? 'text-amber-500' : 'text-slate-400'} /></Button>}
               {!manual && <Button size="icon-sm" variant="ghost" disabled={disabled} title="Duplicar como global" aria-label={`Duplicar ${name}`}
                 onClick={() => open({ service: { ...service, title: `${name.slice(0, 72)} (copia)`, active: true, favorite: false } })}><Copy size={15} /></Button>}
+              {!manual && <Button size="icon-sm" variant="ghost" className="text-rose-700" disabled={disabled} title="Eliminar adicional"
+                aria-label={`Eliminar ${name}`} onClick={() => act('trash', [row])}><Trash2 /></Button>}
               {row.manual && <>
                 <a className="inline-flex items-center gap-1 text-xs font-medium text-indigo-800 hover:underline"
                   href={`/admin/ventas/${encodeURIComponent(row.manual.reservationId)}`} target="_blank" rel="noopener">Ver reserva<ArrowUpRight size={14} /></a>
@@ -273,10 +310,12 @@ export default function GlobalAddonsManager({ getToken }: { getToken?: () => Pro
         <p>{query || filterCount || metric !== 'all' ? 'Probá otro nombre o limpiá los filtros.' : manual ? 'Acá aparecen los adicionales manuales de las reservas.' : 'Podés vincularlo a una excursión ahora o más adelante.'}</p></div>}
     </section>
     {rows.length > limit && <Button variant="outline" onClick={() => setLimit(limit + 30)}>Ver más ({rows.length - limit})</Button>}
+    </>}
     {editor && <AddonEditor initial={editor.initial} candidates={candidates} directory={directory} getToken={getToken}
       close={() => setEditor(undefined)} onSaved={() => {
-        if (manual) { setManual(false); reset(); }
-        setEditor(undefined); setHistory(undefined); directory.retry();
+        if (view !== 'catalog') { setView('catalog'); reset(); }
+        refresh();
       }} />}
+    {action && <AddonActionDialog action={action} getToken={getToken} close={() => setAction(undefined)} onDone={refresh} />}
   </div>;
 }

@@ -73,9 +73,10 @@ import { providerRatesRevision } from '../lib/operations/reservation-provider.ts
 import { addonChoiceSchema } from '../lib/operations/schemas.ts';
 import { proposeAddonChange } from '../lib/operations/addon-change.ts';
 import { addonRatesRevision, globalOfferForSale, importedPackageIds, promoteManualService, reservationCatalogEntries, selectedAddonRates, serviceIdentity, validateNewServices } from '../lib/operations/addon-rates.ts';
-import { applyGlobalLink, assignmentRevision, conversionRevision, globalAddonSchema, globalCatalog, globalSourceId, type AddonLink, type GlobalAddon, type LinkableAddon } from '../lib/operations/global-addons.ts';
+import { applyGlobalLink, assignmentRevision, conversionRevision, globalAddonSchema, globalCatalog, globalSourceId, type AddonLink, type ArchivedAddon, type DeletedGlobal, type GlobalAddon, type LinkableAddon } from '../lib/operations/global-addons.ts';
 import { addonHistory } from '../lib/operations/addon-history.ts';
 import { saveGlobalService, saveGlobalSchema, saveLocalSchema, saveLocalService } from '../lib/admin/global-addons-server.ts';
+import { changeAddons, lifecycleSchema, trashItems } from '../lib/admin/addon-lifecycle.ts';
 import { readAddonConfigs } from '../lib/operations/server.ts';
 import { EMPTY_RESERVATION_OPERATIONS, type Counterparty, type LedgerEntry, type PaymentRecord } from '../lib/operations/types.ts';
 import ExcelJS from 'exceljs';
@@ -987,17 +988,192 @@ function addonDatabase() {
     get: (name: string) => records.get(key(ref))?.[name] });
   const write = (ref: Ref, body: Record<string, unknown>) => records.set(key(ref), { ...records.get(key(ref)), ...body });
   const tx = {
-    get: async (ref: Ref) => ref.name === 'query' ? { docs: [...records].flatMap(([path, row]) =>
+    get: async (ref: Ref) => ref.name === 'select' ? { docs: [...records.keys()].filter(path => path.startsWith(`${ref.id}/`))
+      .map(path => snapshot({ name: ref.id, id: path.split('/')[1] })) } : ref.name === 'query' ? { docs: [...records].flatMap(([path, row]) =>
       path.startsWith('packageOperations/') && (row.globalAddonIds as string[] | undefined)?.includes(ref.id)
         ? [snapshot({ name: 'packageOperations', id: path.split('/')[1] })] : []) } : snapshot(ref),
     getAll: async (...refs: Ref[]) => refs.filter(ref => ref.name).map(snapshot),
-    create: write, update: write, set: write,
+    create: write, update: write, set: write, delete: (ref: Ref) => records.delete(key(ref)),
   } as unknown as Transaction;
   const db = { runTransaction: (run: (transaction: Transaction) => unknown) => run(tx),
-    collection: (name: string) => ({ doc: (id = crypto.randomUUID()) => ({ name, id }), where: (_: string, op: string, id: string) => ({ name: 'query', id }) }) } as unknown as Firestore;
+    collection: (name: string) => ({ doc: (id = crypto.randomUUID()) => ({ name, id }), select: () => ({ name: 'select', id: name }),
+      where: (_: string, op: string, id: string) => ({ name: 'query', id }) }) } as unknown as Firestore;
   const actor = { role: 'admin' as const, email: null, uid: 'admin', ip: null, browser: null };
   return { db, actor, records, item, tx };
 }
+
+async function lifecycleFixture() {
+  const data = addonDatabase();
+  const { db, actor, records, item } = data;
+  records.set('paquetes/p2', { titulo: 'Lago', moneda: 'ARS', addons: [] });
+  const global = await saveGlobalService(db, actor, saveGlobalSchema.parse({ service: airport, assignments: [
+    { packageId: 'p1', enabled: true, overrides: [{ providerId: 'bus', percent: 68.25 }], price: 99000 },
+    { packageId: 'p2', enabled: false, overrides: [] },
+  ] }));
+  const key = `globalAddons/${global.id}`;
+  const current = () => records.get(key) as DeletedGlobal;
+  const items = (id: string) => records.get(`paquetes/${id}`)!.addons as LinkableAddon[];
+  const archived = (id: string) => records.get(`packageOperations/${id}`)!.archivedAddons as ArchivedAddon[];
+  const target = () => ({ id: global.id, version: current().version, links: ['p1', 'p2'].flatMap(packageId => {
+    const link = (records.get(`packageOperations/${packageId}`)!.addonLinks as AddonLink[]).find(t => t.globalId === global.id);
+    return link ? [{ packageId, expected: assignmentRevision(link, items(packageId).find(t => t.id === link.addonId)!.enabled !== false) }] : [];
+  }) });
+  const local = { local: { packageId: 'p1', addonId: item.id, expected: conversionRevision(item) } };
+  const run = (input: unknown) => changeAddons(db, actor, lifecycleSchema.parse(input));
+  return { ...data, global, key, current, target, local, items, archived, run };
+}
+
+test('papelera: un lote mixto conserva importes, excepciones, pagos, historial y restaura cada origen por separado', async () => {
+  const { db, records, tx, global, current, items, target, local, archived, run } = await lifecycleFixture();
+  const before = structuredClone([items('p1'), items('p2')]);
+  const linkedId = items('p1')[1].id;
+  const { row, catalog } = addonSale();
+  row.selectedExtras![0].source = `pkg:p1:${linkedId}`;
+  row.selectedExtras![1].source = `global:${global.id}`;
+  const ledger = [e('provider_payment', 2700000, { counterpartyId: 'bus' })];
+  const payments = [p(100000, 'cash', { movementType: 'discount' })];
+  const sale = async () => {
+    const excursions = await readAddonConfigs(db, tx, ['p1', globalSourceId(global.id)]);
+    const priced = liveCommercialRates(row, ledger, { ...catalog, excursions, excursion: { ...catalog.excursion!, ...excursions.get('p1')! } });
+    return { priced, financials: reservationFinancials(priced, payments, ledger) };
+  };
+  const original = await sale();
+  assert.deepEqual(original.priced.operations?.addonProviders?.map(t => t.percent), [68.25, 80]);
+  records.set('reservas/r1', original.priced as unknown as Record<string, unknown>);
+  const request = { action: 'trash', targets: [local, target()] };
+  await run(request);
+  assert.deepEqual(items('p1'), []);
+  assert.deepEqual(items('p2'), []);
+  assert.equal(current().active, false);
+  assert.deepEqual(await sale(), original);
+  const configs = await readAddonConfigs(db, tx, ['p1', globalSourceId(global.id)]);
+  for (const source of ['pkg:p1:old', 'catalog:p1:old', `packageAddon:${linkedId}`, `global:${global.id}`])
+    assert.throws(() => validateNewServices([{ source }], 'p1', 'ARS', configs), /no está disponible|inactivo/);
+  assert.deepEqual(validateNewServices(row.selectedExtras!, 'p1', 'ARS', configs, 2), []);
+  assert.equal(addonHistory([row], configs).uses[`global:${global.id}`], 1);
+  const trash = trashItems([current()], [{ id: 'p1', archivedAddons: archived('p1') }, { id: 'p2', archivedAddons: archived('p2') }],
+    new Map([['p2', 'Lago']]));
+  assert.equal(trash.length, 2);
+  assert.deepEqual(trash.find(t => t.globalId)?.excursions, ['p1', 'Lago']);
+  assert.equal(trash[0].deletedBy, 'admin');
+  await assert.rejects(run(request), /cambió|cambiaron/);
+  const globalTarget = { target: { id: global.id }, token: current().deletion!.token };
+  await assert.rejects(run({ action: 'purge', ...globalTarget }), /reservas o compras/);
+  await assert.rejects(run({ action: 'restore', ...globalTarget, token: crypto.randomUUID() }), /cambiaron/);
+  await run({ action: 'restore', ...globalTarget });
+  assert.equal(current().active, true);
+  assert.equal(items('p1').length, 1);
+  assert.equal(items('p2')[0].enabled, false);
+  await run({ action: 'restore', target: { packageId: 'p1', addonId: 'old' }, token: trash.find(t => !t.globalId)!.token });
+  assert.deepEqual([items('p1'), items('p2')], before);
+  assert.deepEqual(await sale(), original);
+  assert.equal([...records.values()].filter(t => t.module === 'extras' && t.action === 'restore').length, 2);
+});
+
+test('papelera: rechaza lotes obsoletos, repetidos o con proveedores inactivos sin escrituras parciales', async () => {
+  const { current, records, target, local, items, run } = await lifecycleFixture();
+  assert.equal(lifecycleSchema.safeParse({ action: 'trash', targets: [local, local] }).success, false);
+  const count = records.size;
+  await assert.rejects(run({ action: 'trash', targets: [local, { ...target(), links: [] }] }), /cambiaron/);
+  const stale = target();
+  stale.links[0].expected = 'obsoleto';
+  await assert.rejects(run({ action: 'trash', targets: [local, stale] }), /cambiaron/);
+  assert.equal(records.size, count);
+  assert.equal(items('p1').length, 2);
+  await run({ action: 'deactivate', targets: [target(), local] });
+  assert.equal(current().active, false);
+  assert.equal(items('p1')[0].enabled, false);
+  assert.equal(items('p2')[0].globalInactive, true);
+  const activate = { action: 'activate', targets: [target(), { local: { ...local.local, expected: conversionRevision(items('p1')[0]) } }] };
+  records.get('counterparties/bus')!.active = false;
+  await assert.rejects(run(activate), /inactivos/);
+  assert.equal(items('p1')[0].enabled, false);
+  records.get('counterparties/bus')!.active = true;
+  await run(activate);
+  assert.equal(items('p1')[0].enabled, true);
+  assert.equal(items('p2')[0].globalInactive, false);
+  assert.equal(items('p2')[0].enabled, false);
+});
+
+test('papelera: desvincula solo una excursión, conserva la tarifa histórica aunque se vuelva a vincular', async () => {
+  const { actor, db, tx, global, current, items, target, archived, run } = await lifecycleFixture();
+  const previous = items('p1')[1];
+  await run({ action: 'unlink', targets: [target()], packageIds: ['p1'] });
+  assert.equal(current().active, true);
+  assert.equal(items('p1').length, 1);
+  assert.equal(items('p2').length, 1);
+  assert.equal(archived('p1')[0].deletion, undefined);
+  await saveGlobalService(db, actor, saveGlobalSchema.parse({ id: global.id, version: current().version, service: airport,
+    assignments: [{ packageId: 'p1', enabled: true, overrides: [] }] }));
+  assert.notEqual(items('p1')[1].id, previous.id);
+  const configs = await readAddonConfigs(db, tx, ['p1']);
+  assert.equal(configs.get('p1')!.addonProviders?.find(t => t.addonId === previous.id)?.percent, 68.25);
+  assert.equal(serviceIdentity(`pkg:p1:${previous.id}`, 'p1', configs), `global:${global.id}`);
+  const { catalog } = addonSale();
+  const rates = selectedAddonRates([{ source: 'manualExtra', label: airport.title }], 'p1', undefined, configs.get('p1')?.addonProviders,
+    configs, { parties: catalog.parties, previous: [{ index: 0, label: airport.title, name: 'Bus', independent: true,
+      addonId: previous.id, providerId: 'bus', percent: 65 }] });
+  assert.equal(rates[0].percent, 68.25);
+  assert.throws(() => validateNewServices([{ source: `pkg:p1:${previous.id}` }], 'p1', 'ARS', configs), /no está disponible/);
+});
+
+test('papelera: sin vínculos conserva un global inactivo y exige una eliminación vigente antes de purgar', async () => {
+  const { db, records, actor } = addonDatabase();
+  const global = await saveGlobalService(db, actor, saveGlobalSchema.parse({ service: { ...airport, active: false } }));
+  const change = (input: unknown) => changeAddons(db, actor, lifecycleSchema.parse(input));
+  const current = () => records.get(`globalAddons/${global.id}`) as DeletedGlobal;
+  const trash = () => change({ action: 'trash', targets: [{ id: global.id, version: current().version, links: [] }] });
+  await trash();
+  const target = { id: global.id };
+  const token = current().deletion!.token;
+  await change({ action: 'restore', token, target });
+  assert.equal(current().active, false);
+  await trash();
+  await assert.rejects(change({ action: 'purge', token, target }), /cambiaron/);
+  const purge = () => change({ action: 'purge', token: current().deletion!.token, target });
+  current().uses = 1;
+  await assert.rejects(purge(), /usos registrados/);
+  current().uses = 0;
+  records.set('reservas/new', { selectedExtras: [{ source: `global:${global.id}` }] });
+  await assert.rejects(purge(), /reservas o compras/);
+  records.delete('reservas/new');
+  await purge();
+  assert.equal(current(), undefined);
+});
+
+test('papelera: restaura de forma atómica y bloquea la purga ante ventas archivadas, alias, pedidos y compras en curso', async () => {
+  const { actor, db, records, key, items, target, local, archived, run, current } = await lifecycleFixture();
+  await run({ action: 'trash', targets: [target(), local] });
+  const request = { target: { id: current().id }, token: current().deletion!.token };
+  await assert.rejects(saveGlobalService(db, actor, { service: airport, id: current().id, version: current().version }), /cambió/);
+  records.get('paquetes/p2')!.moneda = 'USD';
+  await assert.rejects(run({ action: 'restore', ...request }), /moneda/);
+  assert.deepEqual(items('p1'), []);
+  records.get('paquetes/p2')!.moneda = 'ARS';
+  const linked = { packageId: 'p1', selectedExtras: [{ source: `packageAddon:${archived('p1')[0].item.id}` }] };
+  for (const [path, record] of [
+    ['reservationDeletionArchives/r', { financialSnapshot: linked }],
+    ['checkoutIntents/i', linked], ['orders/o', { items: [linked] }],
+    ['reservas/r', { packageId: 'p1', selectedExtras: [{ source: 'manualExtra', label: airport.title }] }],
+    ['reservas/r', { packageId: 'p2', selectedExtras: [{ source: `catalog:p1:${archived('p1')[0].item.id}` }] }],
+  ] as const) {
+    records.set(path, record);
+    await assert.rejects(run({ action: 'purge', ...request }), /reservas o compras/);
+    records.delete(path);
+    assert.ok(records.has(key));
+  }
+  await run({ action: 'purge', ...request });
+  assert.equal(records.has(key), false);
+  assert.deepEqual(records.get('packageOperations/p1')!.addonProviders, []);
+  assert.equal(archived('p1').length, 1);
+  const purgeLocal = { action: 'purge', target: { packageId: 'p1', addonId: 'old' }, token: archived('p1')[0].deletion!.token };
+  records.set('reservas/r', { packageId: 'p1', selectedExtras: [{ source: 'packageAddon:old' }] });
+  await assert.rejects(run(purgeLocal), /reservas o compras/);
+  records.delete('reservas/r');
+  await run(purgeLocal);
+  assert.deepEqual(archived('p1'), []);
+  await assert.rejects(run(purgeLocal), /cambiaron/);
+});
 
 test('globales: la transacción convierte, sincroniza precio y tarifa, y rechaza ediciones obsoletas', async () => {
   const { db, actor, records, item, tx } = addonDatabase();

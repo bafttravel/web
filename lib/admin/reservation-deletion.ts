@@ -33,6 +33,7 @@ function financialSnapshot(reservation: Record<string, any>) {
       commissionMethod: operations.commissionMethod ?? '',
       commissions: operations.commissions ?? null,
       providers: operations.providers ?? [],
+      addonProviders: operations.addonProviders ?? [],
       costsComplete: Boolean(operations.costsComplete),
     },
     referredBy: referredBy

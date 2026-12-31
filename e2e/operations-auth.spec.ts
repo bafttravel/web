@@ -31,7 +31,7 @@ test('administrative writes reject unauthenticated requests before executing mut
     expect([401, 403, 500]).toContain(response.status());
     expect((await response.json()).error).toBeTruthy();
   }
-  for (const path of ['/api/admin/reservas', '/api/admin/reservation-operations', '/api/admin/finanzas/detalle']) {
+  for (const path of ['/api/admin/reservation-addons', '/api/admin/reservas', '/api/admin/reservation-operations', '/api/admin/finanzas/detalle']) {
     const response = await request.patch(path, { data: {} });
     expect([401, 403, 500]).toContain(response.status());
   }

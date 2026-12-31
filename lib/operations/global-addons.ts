@@ -46,6 +46,23 @@ export type LinkableAddon = {
   description?: string; image?: string; imageKey?: string | null;
 };
 
+export type AddonDeletion = {
+  token: string; deletedAt: string; deletedBy: string; active: boolean;
+};
+/** Only private operations store removed items. Their provider terms remain available to historical sales. */
+export type ArchivedAddon = {
+  item: LinkableAddon; position: number; currency: string; link?: AddonLink;
+  deletion?: AddonDeletion; // Unlinked excursions have no pending deletion to restore.
+};
+export type DeletedGlobal = GlobalAddon & { deletion?: AddonDeletion & { packageIds: string[] } };
+export type TrashItem = AddonDeletion & {
+  key: string; title: string; price: number; currency: string; excursions: string[];
+  globalId?: string; packageId?: string; addonId?: string; uses?: number;
+};
+export function availableAddonIds(items: LinkableAddon[], links: AddonLink[]) {
+  return items.filter(item => item.enabled !== false || links.some(link => link.addonId === item.id)).map(item => item.id);
+}
+
 // Reserved namespace in the commercial source index. No public excursion is created.
 export const globalSourceId = (id: string) => `@global-${id}`;
 export const globalIdFromSource = (source: string) => /^@global-([\w-]{1,128})$/.exec(source)?.[1];

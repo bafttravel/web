@@ -363,7 +363,16 @@ body[data-admin-ui='true'] .admin-hotel-commission-dialog { width: min(620px, ca
 .admin-content .addon-directory article [data-slot='button']:hover { background: var(--admin-accent-soft); color: var(--admin-primary); }
 .admin-content .addon-directory article .text-xs p { font-size: inherit; }
 .addon-editor { overflow-wrap: anywhere; }
-.addon-editor input[type='checkbox'] { width: 16px; height: 16px; flex: none; accent-color: var(--admin-primary); }
+.addon-editor input[type='checkbox'], .addon-directory input[type='checkbox'], .addon-action input:is([type='checkbox'], [type='radio']) {
+  width: 16px; height: 16px; flex: none; accent-color: var(--admin-primary); cursor: pointer;
+}
+.addon-action { overflow-wrap: anywhere; }
+body[data-admin-ui='true'] [data-slot='dialog-overlay']:has(+ .addon-action) { z-index: 1230 !important; }
+body[data-admin-ui='true'] [data-slot='dialog-content'].addon-action { z-index: 1240 !important; }
+.admin-content .addon-directory [data-slot='button'].text-rose-700 { color: #ad2341; }
+.admin-content .addon-directory [data-slot='button'].text-rose-700:hover { color: #921734; background: #fff0f2; }
+body[data-admin-ui='true'] :is(.addon-editor, .addon-action) [data-variant='destructive'] { color: white; background: #b82040; }
+body[data-admin-ui='true'] :is(.addon-editor, .addon-action) [data-variant='destructive']:hover { background: #981936; }
 .addon-editor form { scrollbar-gutter: stable; }
 .addon-editor form > fieldset { min-inline-size: 0; }
 .addon-editor form > fieldset > section > h3 { color: var(--admin-primary); font-size: 16px; }

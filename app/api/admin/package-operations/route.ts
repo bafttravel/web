@@ -7,7 +7,9 @@ import { EMPTY_PACKAGE_OPERATIONS } from '@/lib/operations/types';
 import { appendAuditEvent, auditActor } from '@/lib/admin/audit-server';
 import { enqueueCommercialSync } from '@/lib/operations/commercial-sync-server';
 import { processCommercialChanges } from '@/lib/operations/commercial-sync-after';
-import { applyGlobalLink, type GlobalAddon, type LinkableAddon } from '@/lib/operations/global-addons';
+import { applyGlobalLink, availableAddonIds, type ArchivedAddon, type DeletedGlobal, type LinkableAddon } from '@/lib/operations/global-addons';
+import { deletionInfo } from '@/lib/admin/addon-lifecycle';
+import type { PackageOperations } from '@/lib/operations/types';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -18,7 +20,9 @@ export async function GET(request: Request) {
   try {
     const snap = await guard.db.collection('packageOperations').doc(id).get();
     if (!snap.exists) return NextResponse.json({ operations: EMPTY_PACKAGE_OPERATIONS, revision: null }, { headers: { 'Cache-Control': 'private, no-store' } });
-    const parsed = packageOperationsSchema.safeParse(snap.data());
+    const data = snap.data() as PackageOperations;
+    const archived = new Set(data.archivedAddons?.map(t => t.item.id));
+    const parsed = packageOperationsSchema.safeParse({ ...data, addonProviders: data.addonProviders?.filter(t => !archived.has(t.addonId)) });
     return NextResponse.json({ operations: parsed.success ? parsed.data : EMPTY_PACKAGE_OPERATIONS, revision: snap.updateTime?.valueOf() }, { headers: { 'Cache-Control': 'private, no-store' } });
   }
   catch { return NextResponse.json({ error: 'No se pudieron cargar las condiciones comerciales' }, { status: 500 }); }
@@ -44,13 +48,16 @@ export async function POST(request: Request) {
       const sellerHotelIds = submittedOperations.sellerHotelIds ?? (id ? previousSellerIds : []);
       const operations = { ...submittedOperations, ...(sellerHotelIds ? { sellerHotelIds } : {}) };
       let addons: LinkableAddon[] = Array.isArray(publicData.addons) ? publicData.addons : existing.get('addons') ?? [];
-      const previousAddons: Array<{ id: string; title: string }> = existing.get('addons') ?? [];
+      const previousAddons: LinkableAddon[] = existing.get('addons') ?? [];
+      const archivedAddons: ArchivedAddon[] = [...previousOperations.get('archivedAddons') ?? []];
+      if (addons.some(item => archivedAddons.some(t => t.item.id === item.id)))
+        throw new Error('Un adicional fue retirado en otra pantalla. Actualizá la excursión.');
       const previousTerms = previousOperations.get('addonProviders') as typeof operations.addonProviders;
       const previousLinks = (previousOperations.get('addonLinks') ?? []) as NonNullable<typeof operations.addonLinks>;
       const links = (operations.addonLinks ?? []).filter(link => addons.some(item => item.id === link.addonId));
       operations.addonLinks = links;
       if (previousLinks.some(saved => !links.some(link => link.addonId === saved.addonId && link.globalId === saved.globalId)))
-        throw new Error('Hay vínculos globales guardados. Actualizá la excursión y ocultá los servicios que ya no ofrezcas.');
+        throw new Error('Para desvincular un global guardado, abrí Adicionales y elegí Desvincular excursiones.');
       if (addons.length > 20 || new Set(addons.map(t => t.id)).size !== addons.length)
         throw new Error('Revisá los adicionales duplicados y el máximo de 20 por excursión.');
       operations.addonProviders = (operations.addonProviders ?? previousTerms ?? []).flatMap(({ addonId, providerId, percent, independent }) => {
@@ -66,8 +73,8 @@ export async function POST(request: Request) {
         for (const doc of globals) {
           const link = links.find(row => row.globalId === doc.id)!;
           const previous = previousLinks.find(row => row.globalId === doc.id);
-          const service = doc.data() as GlobalAddon | undefined;
-          if (!service || (!previous && !service.active) || (link.version !== previous?.version && link.version !== service.version))
+          const service = doc.data() as DeletedGlobal | undefined;
+          if (!service || service.deletion || (!previous && !service.active) || (link.version !== previous?.version && link.version !== service.version))
             throw new Error('Cambió el catálogo global. Actualizá la excursión y revisá las tarifas.');
           if (String(publicData.moneda ?? existing.get('moneda') ?? 'ARS').toUpperCase() !== service.currency)
             throw new Error(`La moneda de «${service.title}» es ${service.currency}. Revisá la moneda de la excursión.`);
@@ -105,8 +112,19 @@ export async function POST(request: Request) {
           throw new Error(`El hotel ${data?.name ?? party.id} no está disponible. Revisá la selección.`);
         }
       }
+      const actor = auditActor(request, guard.user);
+      previousAddons.forEach((item, position) => {
+        if (!item.id || addons.some(t => t.id === item.id)) return;
+        archivedAddons.push({ item, position, currency: String(existing.get('moneda') || 'ARS').toUpperCase(),
+          deletion: deletionInfo(actor, item.enabled !== false) });
+        appendAuditEvent(guard.db, tx, actor, { module: 'extras', action: 'delete', recordId: `pkg:${ref.id}:${item.id}`,
+          label: item.title || item.id, before: { activo: item.enabled !== false }, after: { estado: 'Papelera' } });
+      });
+      // The form edits current terms only. Never discard historical rates on an unrelated excursion save.
+      const archivedIds = new Set(archivedAddons.map(t => t.item.id));
+      operations.addonProviders.push(...(previousTerms ?? []).filter(t => archivedIds.has(t.addonId)));
       tx.set(ref, { ...publicData, updatedAt: FieldValue.serverTimestamp(), ...(!id ? { fechaCreacion: FieldValue.serverTimestamp() } : {}), ...(removeSpecialPrice ? { precioDescuentoPrimerosCupos: FieldValue.delete(), tarifaEspecialFechaLimite: FieldValue.delete() } : {}) }, { merge: true });
-      tx.set(operationsRef, { ...operations, globalAddonIds: links.map(row => row.globalId),
+      tx.set(operationsRef, { ...operations, archivedAddons, availableAddonIds: availableAddonIds(addons, links), globalAddonIds: links.map(row => row.globalId),
         exclusiveAddonIds: addons.filter(t => t.exclusive).map(t => t.id), updatedAt: FieldValue.serverTimestamp() });
       const before = existing.data();
       const after: Record<string, unknown> = { ...before, ...publicData, operations };
@@ -114,7 +132,6 @@ export async function POST(request: Request) {
         delete after.precioDescuentoPrimerosCupos;
         delete after.tarifaEspecialFechaLimite;
       }
-      const actor = auditActor(request, guard.user);
       const eventId = enqueueCommercialSync(guard.db, tx, 'excursion', ref.id, actor);
       appendAuditEvent(guard.db, tx, actor, {
         module: 'excursions', action: existing.exists ? 'update' : 'create', recordId: ref.id, label: String(publicData.titulo ?? before?.titulo ?? ref.id),

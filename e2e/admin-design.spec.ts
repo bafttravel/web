@@ -638,6 +638,149 @@ const externalServices = {
 const airportService = { id: 'airport', title: 'Traslado aeropuerto', price: 100000, scope: 'per_booking',
   active: true, favorite: true, currency: 'ARS', version: 1, providers: [{ providerId: 'bus', percent: 80 }] };
 
+test('Adicionales: papelera desde la lista, selección filtrada completa y acciones masivas', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 950 });
+  const requests: Array<{ action: string; targets: { id: string }[] }> = [];
+  let globals = Array.from({ length: 31 }, (_, i) => ({ ...airportService, id: `lago-${i}`, title: `Lago ${i + 1}` }));
+  await page.route('**/api/admin/reservation-addons*', route => {
+    if (route.request().url().includes('history=1')) return route.fulfill({ json: { manual: [], uses: { 'global:lago-0': 2 } } });
+    if (route.request().method() === 'PATCH') {
+      expect(route.request().headers().authorization).toBe('Bearer preview-test-token');
+      const data = route.request().postDataJSON();
+      requests.push(data);
+      globals = data.action === 'trash' ? [] : globals.map(t => ({ ...t, active: data.action === 'activate', version: t.version + 1 }));
+      return route.fulfill({ json: { ok: true } });
+    }
+    return route.fulfill({ json: { ...externalServices, globals } });
+  });
+  await page.goto('/e2e/admin-design?screen=addons');
+  const dialog = page.getByRole('dialog');
+  await page.getByRole('button', { name: 'Eliminar Lago 1', exact: true }).click();
+  await expect(dialog).toContainText('Usos en reservas: 2');
+  await dialog.getByRole('button', { name: 'Cancelar' }).click();
+  expect(requests).toHaveLength(0);
+  await page.getByLabel('Seleccionar Lago 1', { exact: true }).check();
+  await page.getByRole('searchbox', { name: 'Buscar adicionales' }).fill('Lago');
+  const all = page.getByLabel('Seleccionar todos los resultados');
+  await expect(all).not.toBeChecked();
+  // The unrelated local provider is also called “Remises del Lago”.
+  await page.getByRole('button', { name: /Globales/ }).click();
+  await expect(page.getByRole('article')).toHaveCount(30);
+  await all.check();
+  await expect(page.getByText('31 de 31 seleccionados')).toBeVisible();
+  await page.screenshot({ path: info.outputPath('adicionales_seleccion.png') });
+  for (const verb of ['Desactivar', 'Activar', 'Eliminar']) {
+    await all.check();
+    await page.getByRole('button', { name: verb, exact: true }).click();
+    await dialog.getByRole('button', { name: verb === 'Eliminar' ? 'Mover a la papelera' : verb, exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    if (verb !== 'Eliminar') await expect(page.getByRole('button', { name: `${verb === 'Desactivar' ? 'Activar' : 'Desactivar'} Lago 1`, exact: true })).toBeVisible();
+  }
+  await expect(page.getByText('Sin coincidencias')).toBeVisible();
+  expect(requests.map(r => r.action)).toEqual(['deactivate', 'activate', 'trash']);
+  for (const request of requests) {
+    expect(request.targets).toHaveLength(31);
+    expect(request.targets.every(t => t.id.startsWith('lago-'))).toBeTruthy();
+  }
+  await page.getByRole('button', { name: 'Limpiar' }).click();
+  await expect(page.getByRole('article')).toContainText('Traslado a la excursión');
+});
+
+test('Adicionales: papelera en móvil, elimina desde la edición, cancela sin perder cambios, restaura y purga', async ({ page }, info) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const requests: unknown[] = [];
+  const item = { title: 'Traslado a la excursión', packageId: 'fixture-internal', addonId: 'transfer', excursions: ['Excursión interna'],
+    token: '83969aa2-565d-4dec-b423-a9b853df899a', key: 'pkg:fixture-internal:transfer', price: 80000, currency: 'ARS',
+    deletedAt: '2030-06-10T14:21:00Z', deletedBy: 'admin@example.test', active: true };
+  let state = 'live';
+  let protectedSale = false;
+  await page.route('**/api/admin/reservation-addons*', route => {
+    if (route.request().url().includes('history=1')) return route.fulfill({ json: { manual: [], uses: protectedSale ? { [item.key]: 1 } : {} } });
+    if (route.request().method() === 'PATCH') {
+      const data = route.request().postDataJSON();
+      requests.push(data);
+      state = data.action === 'restore' ? 'live' : data.action;
+      return route.fulfill({ json: { ok: true } });
+    }
+    return route.fulfill({ json: { ...externalServices, entries: state === 'live' ? externalServices.entries : [], trash: state === 'trash' ? [item] : [] } });
+  });
+  await page.goto('/e2e/admin-design?screen=addons');
+  const open = page.getByRole('button', { name: `Editar ${item.title}` });
+  await open.click();
+  await page.getByLabel('Nombre del servicio').fill('Borrador');
+  const remove = page.getByRole('button', { name: 'Eliminar adicional', exact: true });
+  await remove.click();
+  const dialog = page.getByRole('dialog', { name: 'Eliminar adicional' });
+  await expect(dialog).toContainText('se descartarán los cambios');
+  await expect(dialog).toContainText(item.title);
+  await expect(dialog.getByRole('button', { name: 'Mover a la papelera' })).toHaveCSS('background-color', 'rgb(184, 32, 64)');
+  await page.screenshot({ path: info.outputPath('adicional_eliminar_movil.png') });
+  await dialog.getByRole('button', { name: 'Cancelar' }).click();
+  await expect(page.getByLabel('Nombre del servicio')).toHaveValue('Borrador');
+  await remove.click();
+  await dialog.getByRole('button', { name: 'Mover a la papelera' }).click();
+  await expect(open).toHaveCount(0);
+  expect(requests[0]).toMatchObject({ action: 'trash', targets: [{ local: { packageId: item.packageId, addonId: item.addonId, expected: expect.any(String) } }] });
+  const trash = page.getByRole('button', { name: /^Papelera/ });
+  await trash.click();
+  await expect(page.getByRole('article')).toContainText(item.deletedBy);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('button', { name: `Restaurar ${item.title}` }).click();
+  await page.getByRole('button', { name: 'Restaurar adicional' }).click();
+  await expect(page.getByText('La papelera está vacía')).toBeVisible();
+  await page.getByRole('button', { name: 'Catálogo', exact: true }).click();
+  await page.getByRole('button', { name: `Eliminar ${item.title}` }).click();
+  await dialog.getByRole('button', { name: 'Mover a la papelera' }).click();
+  await expect(open).toHaveCount(0);
+  await trash.click();
+  const purge = page.getByRole('button', { name: `Eliminar definitivamente ${item.title}` });
+  protectedSale = true;
+  await purge.click();
+  await expect(page.getByRole('alert')).toContainText('Tiene usos registrados');
+  await page.getByRole('button', { name: 'Cancelar' }).click();
+  protectedSale = false;
+  await purge.click();
+  const confirm = page.getByRole('button', { name: 'Eliminar definitivamente', exact: true });
+  await expect(confirm).toBeDisabled();
+  await page.getByLabel(/Escribí ELIMINAR/).fill('ELIMINAR');
+  await confirm.click();
+  await expect(page.getByText('La papelera está vacía')).toBeVisible();
+  expect(requests[3]).toEqual({ action: 'purge', target: { packageId: item.packageId, addonId: item.addonId }, token: item.token });
+});
+
+test('Adicionales: papelera permite desvincular únicamente las excursiones elegidas y reintentar un conflicto', async ({ page }) => {
+  const requests: unknown[] = [];
+  const entries = ['Bosque', 'Glaciar'].map((packageTitle, i) => ({ packageId: `p${i}`, packageTitle,
+    addon: { id: `link${i}`, title: airportService.title, price: 100000 } }));
+  const excursions = entries.map(t => ({ id: t.packageId, addonLinks: [{ globalId: airportService.id, addonId: t.addon.id, version: 1 }] }));
+  await page.route('**/api/admin/reservation-addons*', route => {
+    if (route.request().url().includes('history=1')) return route.fulfill({ json: { manual: [], uses: {} } });
+    if (route.request().method() === 'PATCH') {
+      requests.push(route.request().postDataJSON());
+      if (requests.length === 1) return route.fulfill({ status: 409, json: { error: 'Revisá los vínculos.' } });
+      entries.pop(); excursions.pop();
+      return route.fulfill({ json: { ok: true } });
+    }
+    return route.fulfill({ json: { entries, providers: externalServices.providers, excursions, globals: [airportService] } });
+  });
+  await page.goto('/e2e/admin-design?screen=addons');
+  await page.getByRole('button', { name: `Eliminar ${airportService.title}` }).click();
+  await page.getByLabel('Solo desvincular de excursiones').check();
+  const confirm = page.getByRole('button', { name: 'Desvincular excursiones' });
+  await expect(confirm).toBeDisabled();
+  await page.getByRole('checkbox', { name: 'Glaciar' }).check();
+  await confirm.click();
+  await expect(page.getByRole('alert')).toContainText('Revisá los vínculos.');
+  await confirm.click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('article')).toContainText('Bosque');
+  await expect(page.getByRole('article')).not.toContainText('Glaciar');
+  expect(requests[1]).toMatchObject({ action: 'unlink', packageIds: ['p1'], targets: [{ id: 'airport', version: 1 }] });
+  await page.getByRole('button', { name: `Editar ${airportService.title}` }).click();
+  await page.getByRole('button', { name: 'Desvincular excursiones' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Bosque' })).toBeVisible();
+});
+
 test('Adicionales: catálogo global móvil, creación, edición, favoritos y conversión de un servicio existente', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const globals: typeof airportService[] = [];

@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import Image from 'next/image';
-import { ImagePlus, Trash2 } from 'lucide-react';
+import { ImagePlus, Link2Off, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -14,6 +14,7 @@ import { uploadImage, type UploadResult } from '@/lib/utils/upload';
 import AdminCatalogSelect, { normalizeCatalogSearch } from './AdminCatalogSelect';
 import AdminFilePicker from './AdminFilePicker';
 import AddonAssignments from './AddonAssignments';
+import { actionRow, AddonActionDialog, type CatalogAction } from './AddonActions';
 import { amounts, localOrigin, localService, salePrice, savedAssignments, type EditorStart, type LocalEntry } from './addon-catalog';
 import type { DirectoryState } from './ReservationAddonServices';
 
@@ -83,6 +84,7 @@ export default function AddonEditor({ initial, candidates, directory: current, g
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(!!initial?.toggleActive);
   const [discard, setDiscard] = useState(false);
+  const [action, setAction] = useState<CatalogAction>();
   const [error, setError] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [photo, setPhoto] = useState<{ file: File; preview: string }>();
@@ -112,7 +114,8 @@ export default function AddonEditor({ initial, candidates, directory: current, g
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
-  const cancel = () => { if (!lock.current) { if (dirty) setDiscard(true); else close(); } };
+  const cancel = () => { if (!lock.current && !action) { if (dirty) setDiscard(true); else close(); } };
+  const manage = (type: 'trash' | 'unlink') => setAction({ type, rows: [actionRow(directory, original, local)], dirty });
   const edit = () => { setDirty(true); setConfirmed(false); setDiscard(false); setError(''); };
   const change = (patch: Partial<GlobalAddonInput>) => {
     edit();
@@ -241,6 +244,8 @@ export default function AddonEditor({ initial, candidates, directory: current, g
           {!local && !inlineCurrency && <div ref={linkSection}>
             <AddonAssignments service={service} directory={directory} selected={selected} convert={start?.convert}
               change={rows => { edit(); setSelected(rows); }} />
+            {!!saved.size && <Button type="button" variant="outline" size="sm" className="mt-3" onClick={() => manage('unlink')}>
+              <Link2Off />Desvincular excursiones</Button>}
           </div>}
           {impact && <label className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-xs leading-relaxed text-amber-950">
             <input required type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} className="mt-0.5 shrink-0" />
@@ -260,12 +265,15 @@ export default function AddonEditor({ initial, candidates, directory: current, g
           </p>}
           {impact && !confirmed && <p className="text-xs text-amber-900">Confirmá el impacto en reservas anteriores al final del formulario.</p>}
           <div className="flex flex-wrap items-center justify-end gap-2">
+            {initialService && <Button type="button" variant="ghost" size="sm" className="mr-auto text-rose-700 hover:bg-rose-50 hover:text-rose-800"
+              aria-label="Eliminar adicional" disabled={busy} onClick={() => manage('trash')}><Trash2 />Eliminar adicional</Button>}
             <Button type="button" variant="outline" disabled={busy} onClick={cancel}>Cancelar</Button>
             {service && <Button type="submit" form={formId} disabled={busy || independent && !service.providers.length || (!!impact && !confirmed)}>
               {busy ? 'Guardando…' : converting ? 'Convertir y vincular' : inlineCurrency ? 'Crear y agregar' : 'Guardar adicional'}</Button>}
           </div>
         </>}
       </div>
+      {action && <AddonActionDialog action={action} getToken={getToken} close={() => setAction(undefined)} onDone={() => onSaved()} />}
     </DialogContent>
   </Dialog>;
 }

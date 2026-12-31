@@ -43,6 +43,8 @@ export type PackageOperations = {
   providers: PackageOperationsFormValue['providers'];
   addonProviders?: PackageOperationsFormValue['addonProviders'];
   addonLinks?: PackageOperationsFormValue['addonLinks'];
+  archivedAddons?: import('./global-addons').ArchivedAddon[];
+  availableAddonIds?: string[];
   globalAddon?: import('./global-addons').GlobalAddon;
   exclusiveAddonIds?: string[];
   costsComplete: boolean;

@@ -75,6 +75,18 @@ En **Nuevo adicional**, cargá el nombre, descripción e imagen opcionales, prec
 
 Los cambios de precio y aplicación se usan en ventas nuevas. Los porcentajes vigentes actualizan costos, márgenes, pagos pendientes, liquidaciones y reportes de ventas anteriores, respetando las excepciones de cada excursión. Los pagos registrados y sus comprobantes se conservan.
 
+### Eliminar y recuperar adicionales
+
+En **Operación → Adicionales**, usá la papelera de la fila o abrí **Editar → Eliminar adicional**. La confirmación identifica el servicio guardado y las excursiones afectadas. Si tenés cambios sin guardar, podés cancelar y seguir editando. Al confirmar, se descarta el borrador.
+
+- **En lote:** marcá varias filas o **Seleccionar todos los resultados**. La selección incluye los resultados filtrados que todavía no se muestran. Cambiar la búsqueda o los filtros limpia la selección. Podés **Activar**, **Desactivar** o **Eliminar**. Revisá el detalle antes de confirmar: si cambió una tarifa o un vínculo, se rechaza el lote completo. El límite es de 150 adicionales por operación y puede ser menor según la cantidad de excursiones.
+- **Desvincular excursiones:** en un global podés elegir las excursiones de las que querés retirarlo. Se quita la oferta de esas páginas y se conservan las condiciones de las ventas anteriores. Si el global sigue activo, se puede agregar en reservas administrativas con su tarifa general. Al volver a vincularlo podés definir nuevas excepciones.
+- **Mover a la papelera:** retira el servicio del catálogo y de todas sus excursiones. Los adicionales locales y exclusivos se retiran solo de su excursión de origen. Se conservan la configuración y los datos necesarios para liquidar las reservas. Si eliminás un local desde la edición de la excursión, pasa a la papelera al guardar.
+- **Restaurar:** en **Papelera** podés buscar por servicio, excursión o administrador y ver quién lo eliminó y cuándo. Al restaurarlo recupera su estado, identidad, visibilidad, imágenes, vínculos y excepciones. Si se alcanzó el máximo de 20 adicionales, cambió la moneda o faltan proveedores activos, revisá esas condiciones antes de reintentar.
+- **Eliminar definitivamente:** solo desde la papelera. Escribí **ELIMINAR** y confirmá. Se bloquea si hay usos registrados, referencias en reservas actuales o archivadas, pedidos o intentos de compra. La eliminación definitiva no se puede deshacer. Las operaciones quedan registradas en **Auditoría**.
+
+Las líneas del **Historial de manuales** pertenecen a la venta. Para corregirlas, abrí la reserva correspondiente. Eliminar un servicio del catálogo conserva los precios vendidos, los pagos y sus comprobantes, las comisiones y los saldos históricos.
+
 ### Condiciones de los adicionales locales
 
 En **Excursiones → Adicionales**, elegí quién presta cada servicio:
